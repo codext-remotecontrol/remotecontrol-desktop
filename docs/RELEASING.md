@@ -19,7 +19,7 @@ the workspace version) and `Cargo.lock`. The release fails at once when the tag 
 Pre-releases: a tag like `v2.1.0-rc.1` is published as a pre-release that is never marked latest, so neither the
 website nor installed apps pick it up. Its version files may say `2.1.0-rc.1` or `2.1.0`.
 
-Then watch the run under Actions, "Release". It takes about 35 to 50 minutes.
+Then watch the run under Actions, "Release". It takes about 15 minutes (measured with the first app build on 2026-12-05; tag builds start without a Rust cache, so it grows with the app).
 
 ## What the workflow does
 
