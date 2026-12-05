@@ -63,7 +63,7 @@ fn sync_launch_at_login(app: &tauri::AppHandle, backend: BackendState) {
 }
 
 fn use_mock_backend() -> bool {
-    std::env::var("RC_MOCK").is_ok_and(|v| !v.is_empty() && v != "0")
+    cfg!(debug_assertions) && std::env::var("RC_MOCK").is_ok_and(|v| !v.is_empty() && v != "0")
 }
 
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -83,7 +83,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     let state = tauri::async_runtime::block_on(backend.app_state()).ok();
     let language = tauri::async_runtime::block_on(backend.get_settings()).map(|s| s.language).unwrap_or_default();
-    tray::init(&handle, state, language, simulated_backend)?;
+    tray::init(&handle, state, language, simulated_backend && cfg!(debug_assertions))?;
     sync_launch_at_login(&handle, backend);
 
     if !launched_in_background() {

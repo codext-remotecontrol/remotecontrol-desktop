@@ -176,11 +176,15 @@ pub async fn incoming_get(backend: Backends<'_>, request_id: String) -> Result<I
 #[tauri::command]
 pub async fn incoming_respond(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     backend: Backends<'_>,
     request_id: String,
     accept: bool,
     permissions: Option<Permissions>,
 ) -> Result<()> {
+    if window.label() != windows::incoming_label(&request_id) {
+        return Err(BackendError::new(BackendError::INVALID_ARGUMENT, "Only the request's own prompt can answer it"));
+    }
     let result = backend.incoming_respond(request_id.clone(), accept, permissions).await;
     windows::close_incoming(&app, &request_id);
     result
@@ -203,6 +207,9 @@ pub async fn host_chat(backend: Backends<'_>, session_id: String, text: String) 
 
 #[tauri::command]
 pub async fn debug_action(backend: Backends<'_>, action: String) -> Result<()> {
+    if !cfg!(debug_assertions) {
+        return Err(BackendError::unsupported("Developer actions are only available in development builds"));
+    }
     backend.debug_action(&action).await
 }
 

@@ -170,10 +170,8 @@ pub fn sync_host_overlay(app: &AppHandle, show: bool) {
         (false, Some(window)) => {
             let _ = window.destroy();
         }
-        (true, Some(window)) => {
-            if !window.is_visible().unwrap_or(true) {
-                let _ = window.show();
-            }
+        (true, Some(window)) if !window.is_visible().unwrap_or(true) => {
+            let _ = window.show();
         }
         _ => {}
     }

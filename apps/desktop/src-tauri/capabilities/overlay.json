@@ -1,0 +1,23 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "host-overlay",
+  "description": "Pill shown while someone controls this computer",
+  "windows": ["host-overlay"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-set-title",
+    "core:window:allow-set-size",
+    "core:window:allow-set-position",
+    "core:window:allow-outer-position",
+    "core:window:allow-outer-size",
+    "core:window:allow-scale-factor",
+    "core:window:allow-hide",
+    "core:window:allow-start-dragging",
+    "allow-get-settings",
+    "allow-app-state",
+    "allow-host-session-update",
+    "allow-host-session-disconnect",
+    "allow-host-chat",
+    "allow-ui-ready"
+  ]
+}

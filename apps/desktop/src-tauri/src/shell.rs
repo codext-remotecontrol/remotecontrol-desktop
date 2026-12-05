@@ -1,4 +1,4 @@
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, EventTarget};
 use tauri_plugin_notification::NotificationExt;
 
 use crate::backend::{AppEvent, Shell};
@@ -24,9 +24,12 @@ impl TauriShell {
         Self { app }
     }
 
-    fn send<S: serde::Serialize + Clone>(&self, name: &str, payload: S) {
-        if let Err(e) = self.app.emit(name, payload) {
-            tracing::warn!("could not emit {name}: {e}");
+    /// Events go only to the windows that use them (main, the overlay or one prompt).
+    fn send_to<S: serde::Serialize + Clone>(&self, labels: &[&str], name: &str, payload: S) {
+        for label in labels {
+            if let Err(e) = self.app.emit_to(EventTarget::webview_window(*label), name, payload.clone()) {
+                tracing::warn!("could not emit {name} to {label}: {e}");
+            }
         }
     }
 }
@@ -35,24 +38,29 @@ impl Shell for TauriShell {
     fn emit(&self, event: AppEvent) {
         match event {
             AppEvent::AppState(state) => {
-                self.send(events::APP_STATE, &*state);
+                self.send_to(&[windows::MAIN, windows::HOST_OVERLAY], events::APP_STATE, &*state);
                 tray::update_state(&self.app, &state);
                 windows::sync_host_overlay(&self.app, !state.host_sessions.is_empty());
             }
             AppEvent::IncomingRequest { request_id } => {
-                self.send(events::INCOMING_REQUEST, RequestIdPayload { request_id: request_id.clone() });
+                self.send_to(&[windows::MAIN], events::INCOMING_REQUEST, RequestIdPayload { request_id: request_id.clone() });
                 windows::open_incoming(&self.app, &request_id);
             }
             AppEvent::IncomingCancelled { request_id } => {
-                self.send(events::INCOMING_CANCELLED, RequestIdPayload { request_id: request_id.clone() });
+                let prompt = windows::incoming_label(&request_id);
+                self.send_to(
+                    &[windows::MAIN, &prompt],
+                    events::INCOMING_CANCELLED,
+                    RequestIdPayload { request_id: request_id.clone() },
+                );
                 windows::close_incoming_later(&self.app, request_id);
             }
-            AppEvent::HostChat(chat) => self.send(events::HOST_CHAT, chat),
-            AppEvent::HostFile(file) => self.send(events::HOST_FILE, file),
+            AppEvent::HostChat(chat) => self.send_to(&[windows::MAIN, windows::HOST_OVERLAY], events::HOST_CHAT, chat),
+            AppEvent::HostFile(file) => self.send_to(&[windows::MAIN, windows::HOST_OVERLAY], events::HOST_FILE, file),
             AppEvent::HostError(error) => {
                 windows::show_host_error(&self.app);
                 notify(&self.app, &error.message);
-                self.send(events::HOST_ERROR, error);
+                self.send_to(&[windows::MAIN, windows::HOST_OVERLAY], events::HOST_ERROR, error);
             }
         }
     }
