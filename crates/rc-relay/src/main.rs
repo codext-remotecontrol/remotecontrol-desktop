@@ -10,11 +10,15 @@ Usage: rc-relay [options]
 
 Options:
   --bind <addr>       Listen address [default: 0.0.0.0:8080] (env RC_RELAY_BIND)
-  --data <dir>        Directory for relay.json (id -> public key, last seen); in memory if unset (env RC_RELAY_DATA)
+  --data <dir>        Directory for relay.json (id -> public key, last seen) (env RC_RELAY_DATA)
+  --ephemeral         Keep ids in memory only, instead of --data: after a restart anyone can claim
+                      them again. For tests (env RC_RELAY_EPHEMERAL=1)
   --tls-cert <file>   PEM certificate chain, serves wss:// directly (env RC_RELAY_TLS_CERT)
   --tls-key <file>    PEM private key (env RC_RELAY_TLS_KEY)
   --trust-proxy       Take the client IP from the last X-Forwarded-For entry (only behind a
                       reverse proxy that sets it) (env RC_RELAY_TRUST_PROXY=1)
+  --public-host <h>   host[:port] clients connect to, when a proxy rewrites the Host header
+                      (env RC_RELAY_PUBLIC_HOST)
   --healthcheck       Check that the relay on --bind answers /v1/health (plain HTTP), then exit
   -h, --help          Show this help
   -V, --version       Show the version
@@ -26,6 +30,10 @@ fn main() -> ExitCode {
     let healthcheck = args.iter().any(|a| a == "--healthcheck");
     let config = match parse(args.into_iter().filter(|a| a != "--healthcheck")) {
         Ok(Some(c)) if healthcheck => return check_health(c.bind, c.tls.is_some()),
+        Ok(Some(c)) if c.data_dir.is_none() && !c.ephemeral => {
+            eprintln!("rc-relay: --data <dir> is required (or --ephemeral for tests)\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
         Ok(Some(c)) => c,
         Ok(None) => return ExitCode::SUCCESS,
         Err(e) => {
@@ -39,6 +47,12 @@ fn main() -> ExitCode {
         )
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
         .init();
+    if config.data_dir.is_none() {
+        tracing::warn!(
+            "EPHEMERAL MODE: ids are kept in memory only. After a restart every id is free again and anyone can \
+             claim it. Use --data <dir> in production."
+        );
+    }
     let rt = match tokio::runtime::Runtime::new() {
         Ok(rt) => rt,
         Err(e) => {
@@ -62,7 +76,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Config>, Strin
     let mut data = env("RC_RELAY_DATA");
     let mut cert = env("RC_RELAY_TLS_CERT");
     let mut key = env("RC_RELAY_TLS_KEY");
-    config.trust_proxy = env("RC_RELAY_TRUST_PROXY").is_some_and(|v| v == "1" || v == "true");
+    let mut public_host = env("RC_RELAY_PUBLIC_HOST");
+    let flag = |k: &str| env(k).is_some_and(|v| v == "1" || v == "true");
+    config.ephemeral = flag("RC_RELAY_EPHEMERAL");
+    config.trust_proxy = flag("RC_RELAY_TRUST_PROXY");
 
     while let Some(arg) = args.next() {
         let (name, inline) = match arg.split_once('=') {
@@ -81,6 +98,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Config>, Strin
             "--tls-cert" => cert = Some(value()?),
             "--tls-key" => key = Some(value()?),
             "--trust-proxy" => config.trust_proxy = true,
+            "--ephemeral" => config.ephemeral = true,
+            "--public-host" => public_host = Some(value()?),
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(None);
@@ -97,6 +116,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Config>, Strin
         config.bind = b.parse().map_err(|_| format!("invalid address {b}"))?;
     }
     config.data_dir = data.map(PathBuf::from);
+    config.public_host = public_host;
     config.tls = match (cert, key) {
         (Some(cert), Some(key)) => Some(TlsFiles {
             cert: cert.into(),
