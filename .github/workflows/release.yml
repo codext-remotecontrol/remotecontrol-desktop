@@ -436,7 +436,9 @@ jobs:
           installer=$(ls "$BUNDLE"/nsis/*-setup.exe)
           7z x -y -o"$(cygpath -w "$WORK/installed")" "$(cygpath -w "$installer")" > /dev/null
           (cd "$WORK/installed" && find . -type f)
-          mapfile -t exes < <(find "$WORK/installed" -type f \( -iname '*.exe' -o -iname '*.dll' \) -not -path '*PLUGINSDIR*')
+          # What the installer puts into the install folder; $PLUGINSDIR and $TEMP hold installer helpers
+          # (NSIS plugins, signed by the bundler; the WebView2 bootstrapper, signed by Microsoft).
+          mapfile -t exes < <(find "$WORK/installed" -type f \( -iname '*.exe' -o -iname '*.dll' \) -not -path '*/$*')
           [ "${#exes[@]}" -gt 0 ] || { echo "::error::no exe found in $installer"; exit 1; }
           files=("$(cygpath -w "$installer")")
           for f in "${exes[@]}"; do files+=("$(cygpath -w "$f")"); done
