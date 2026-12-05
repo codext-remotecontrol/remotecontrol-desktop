@@ -11,6 +11,23 @@ use tokio::sync::mpsc;
 
 pub use relay::TestRelay;
 
+/// A relay the tests can point hosts and viewers at: the in-test relay or the real `rc-relay` server.
+pub trait RelayUrl {
+    fn ws_url(&self) -> String;
+}
+
+impl RelayUrl for TestRelay {
+    fn ws_url(&self) -> String {
+        self.url.clone()
+    }
+}
+
+impl RelayUrl for rc_relay::RelayHandle {
+    fn ws_url(&self) -> String {
+        self.url()
+    }
+}
+
 pub const T: Duration = Duration::from_secs(10);
 
 /// Direct connections over 127.0.0.1 only.
@@ -41,14 +58,14 @@ pub struct Host {
 
 /// Default test host: synthetic media, password "secret!" as permanent password, direct connections off.
 pub async fn start_host(
-    relay: &TestRelay,
+    relay: &impl RelayUrl,
     f: impl FnOnce(&mut HostConfig, &mut SyntheticOptions),
 ) -> Host {
     init_tracing();
     let downloads = tempfile::tempdir().unwrap();
     let mut synth = SyntheticOptions::default();
     let mut cfg = HostConfig {
-        relay_url: relay.url.clone(),
+        relay_url: relay.ws_url(),
         device_name: "Test Host".into(),
         accept_mode: AcceptMode::Ask,
         one_time_password: true,
@@ -75,11 +92,7 @@ pub async fn start_host(
         }),
     );
     let s = service.clone();
-    let r = relay.clone();
-    wait_until(T, move || {
-        s.relay_status().status == RelayState::Online && r.host_online(&s.device_id())
-    })
-    .await;
+    wait_until(T, move || s.relay_status().status == RelayState::Online).await;
     let id = service.device_id();
     Host {
         service,
@@ -97,10 +110,10 @@ pub struct Viewer {
     pub handles: SyntheticHandles,
 }
 
-pub fn connect(relay: &TestRelay, id: &str, f: impl FnOnce(&mut ViewerOptions)) -> Viewer {
+pub fn connect(relay: &impl RelayUrl, id: &str, f: impl FnOnce(&mut ViewerOptions)) -> Viewer {
     init_tracing();
     let (platform, handles) = Platform::synthetic_with(SyntheticOptions::default());
-    let mut o = ViewerOptions::new(&relay.url, id);
+    let mut o = ViewerOptions::new(&relay.ws_url(), id);
     o.name = "Test Viewer".into();
     o.direct = false;
     f(&mut o);

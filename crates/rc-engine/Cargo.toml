@@ -37,4 +37,5 @@ gethostname = "1"
 
 [dev-dependencies]
 tempfile = "3"
+rc-relay = { workspace = true, default-features = false }
 tracing-subscriber.workspace = true

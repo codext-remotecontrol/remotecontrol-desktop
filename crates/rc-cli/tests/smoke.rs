@@ -1,4 +1,4 @@
-//! Runs the real `rc-cli` binary: a synthetic host and viewers against the in-test relay.
+//! Runs the real `rc-cli` binary: a synthetic host and viewers against the in-test relay and against rc-relay.
 
 #[path = "../../rc-engine/tests/common/relay.rs"]
 #[allow(dead_code)]
@@ -38,15 +38,43 @@ async fn run(args: &[&str]) -> (i32, String, String) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn host_connect_and_relay_check() {
+async fn with_test_relay() {
     let relay = relay::TestRelay::start().await;
-    let data = std::env::temp_dir().join(format!("rc-cli-smoke-{}", std::process::id()));
+    let r = relay.clone();
+    smoke(&relay.url, &relay.http_url, move |id| r.host_online(id)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn with_rc_relay() {
+    let relay = rc_relay::start(rc_relay::Config::ephemeral())
+        .await
+        .unwrap();
+    let url = relay.url();
+    let http = format!("http://{}", relay.local_addr());
+    let check = url.clone();
+    smoke(&url, &http, move |id| {
+        let rt = tokio::runtime::Handle::current();
+        let ids = [id.to_string()];
+        tokio::task::block_in_place(|| rt.block_on(rc_engine::relay::presence(&check, &ids)))
+            .map(|p| p.get(id).is_some_and(|p| p.online))
+            .unwrap_or(false)
+    })
+    .await;
+    relay.shutdown().await;
+}
+
+async fn smoke(url: &str, http_url: &str, host_online: impl Fn(&str) -> bool) {
+    let data = std::env::temp_dir().join(format!(
+        "rc-cli-smoke-{}-{}",
+        std::process::id(),
+        url.rsplit(':').next().unwrap_or("")
+    ));
     let mut child = Command::new(BIN)
         .args([
             "host",
             "--synthetic",
             "--relay",
-            &relay.url,
+            url,
             "--password",
             "pw-123",
             "--no-direct",
@@ -79,7 +107,7 @@ async fn host_connect_and_relay_check() {
     assert_eq!(id.len(), 9);
     assert_eq!(otp.len(), 6);
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while !relay.host_online(&id) {
+    while !host_online(&id) {
         assert!(
             std::time::Instant::now() < deadline,
             "host did not come online"
@@ -93,7 +121,7 @@ async fn host_connect_and_relay_check() {
         "--password",
         "pw-123",
         "--relay",
-        &relay.url,
+        url,
         "--frames",
         "30",
         "--synthetic",
@@ -115,7 +143,7 @@ async fn host_connect_and_relay_check() {
         "--password",
         &otp,
         "--relay",
-        &relay.url,
+        url,
         "--frames",
         "5",
         "--synthetic",
@@ -130,7 +158,7 @@ async fn host_connect_and_relay_check() {
         "--password",
         "nope",
         "--relay",
-        &relay.url,
+        url,
         "--frames",
         "5",
         "--synthetic",
@@ -144,7 +172,7 @@ async fn host_connect_and_relay_check() {
         "connect",
         &id,
         "--relay",
-        &relay.url,
+        url,
         "--frames",
         "5",
         "--synthetic",
@@ -153,12 +181,12 @@ async fn host_connect_and_relay_check() {
     assert_eq!(code, 2);
     assert!(err.contains("PasswordRequired"), "{err}");
 
-    let (code, out, _) = run(&["relay-check", "--relay", &relay.http_url]).await;
+    let (code, out, _) = run(&["relay-check", "--relay", http_url]).await;
     assert_eq!(code, 0);
     assert!(out.starts_with("ok"), "{out}");
     let (code, _, _) = run(&["relay-check", "--relay", "ws://127.0.0.1:1"]).await;
     assert_eq!(code, 1);
-    let (code, _, _) = run(&["connect", "12", "--relay", &relay.url]).await;
+    let (code, _, _) = run(&["connect", "12", "--relay", url]).await;
     assert_eq!(code, 1);
     let _ = std::fs::remove_dir_all(&data);
 }
