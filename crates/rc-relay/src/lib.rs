@@ -1,1 +1,573 @@
+//! Standalone RemoteControl relay: the same protocol as the Cloudflare Worker in `relay/`
+//! (`docs/PROTOCOL.md`, section 1), for self-hosting.
+//!
+//! ```no_run
+//! # async fn run() -> std::io::Result<()> {
+//! let relay = rc_relay::start(rc_relay::Config::ephemeral()).await?;
+//! println!("relay at {}", relay.url());
+//! relay.shutdown().await;
+//! # Ok(()) }
+//! ```
 
+mod hub;
+mod store;
+
+use std::convert::Infallible;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use http_body_util::Full;
+use hyper::body::Incoming;
+use hyper::header::{self, HeaderMap, HeaderValue};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use rc_proto::relay::{PATH_ACCEPT, PATH_CONNECT, PATH_HEALTH, PATH_HOST, PATH_PRESENCE};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
+
+use crate::hub::{Hub, MAX_FRAME, Viewer};
+use crate::store::Store;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+const MAX_IDS: usize = 100;
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// Address to listen on. Port 0 picks a free port (see [`RelayHandle::local_addr`]).
+    pub bind: SocketAddr,
+    /// Directory for `relay.json` (id -> public key, last_seen). `None` keeps it in memory.
+    pub data_dir: Option<PathBuf>,
+    /// PEM certificate chain and private key; serves `wss://` directly when set.
+    pub tls: Option<TlsFiles>,
+    /// Rate-limit by the last `X-Forwarded-For` entry instead of the TCP peer. Only enable behind a reverse
+    /// proxy that sets it.
+    pub trust_proxy: bool,
+    /// Time a host control socket has to authenticate (protocol: 10 s).
+    pub auth_timeout: Duration,
+    /// Time a host has to accept a viewer (protocol: 20 s).
+    pub session_timeout: Duration,
+}
+
+#[derive(Clone, Debug)]
+pub struct TlsFiles {
+    pub cert: PathBuf,
+    pub key: PathBuf,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            bind: SocketAddr::from(([0, 0, 0, 0], 8080)),
+            data_dir: None,
+            tls: None,
+            trust_proxy: false,
+            auth_timeout: Duration::from_secs(10),
+            session_timeout: Duration::from_secs(20),
+        }
+    }
+}
+
+impl Config {
+    /// In-memory relay on 127.0.0.1 with a free port, for tests.
+    pub fn ephemeral() -> Self {
+        Self {
+            bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            ..Self::default()
+        }
+    }
+}
+
+/// A running relay. Dropping it stops the relay.
+pub struct RelayHandle {
+    addr: SocketAddr,
+    tls: bool,
+    stop: watch::Sender<bool>,
+    task: Option<JoinHandle<()>>,
+    flusher: JoinHandle<()>,
+    store: Arc<Store>,
+}
+
+impl RelayHandle {
+    pub fn local_addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// `ws://127.0.0.1:<port>` (or `wss://`), usable as the relay URL of a client.
+    pub fn url(&self) -> String {
+        let ip = match self.addr.ip() {
+            IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+            ip => ip,
+        };
+        let scheme = if self.tls { "wss" } else { "ws" };
+        format!("{scheme}://{}", SocketAddr::new(ip, self.addr.port()))
+    }
+
+    /// Stops accepting, closes all sockets (1001) and writes the store.
+    pub async fn shutdown(mut self) {
+        let _ = self.stop.send(true);
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+        self.flusher.abort();
+        if let Err(e) = self.store.flush().await {
+            tracing::error!("writing the relay store failed: {e}");
+        }
+    }
+}
+
+impl Drop for RelayHandle {
+    fn drop(&mut self) {
+        let _ = self.stop.send(true);
+        self.flusher.abort();
+    }
+}
+
+/// Binds and starts the relay in the background.
+pub async fn start(config: Config) -> io::Result<RelayHandle> {
+    let store = Store::open(config.data_dir.as_deref())?;
+    let tls = config.tls.as_ref().map(load_tls).transpose()?;
+    let listener = TcpListener::bind(config.bind).await?;
+    let addr = listener.local_addr()?;
+    let (stop, stop_rx) = watch::channel(false);
+    let hub = Arc::new(Hub::new(
+        store.clone(),
+        config.auth_timeout,
+        config.session_timeout,
+        stop_rx.clone(),
+    ));
+    let server = Server {
+        hub,
+        trust_proxy: config.trust_proxy,
+    };
+    let task = tokio::spawn(accept_loop(
+        listener,
+        tls.clone(),
+        Arc::new(server),
+        stop_rx,
+    ));
+    let flusher = tokio::spawn(store.clone().run_flusher());
+    tracing::info!(
+        "rc-relay {VERSION} listening on {}://{addr}",
+        if tls.is_some() { "wss" } else { "ws" }
+    );
+    Ok(RelayHandle {
+        addr,
+        tls: tls.is_some(),
+        stop,
+        task: Some(task),
+        flusher,
+        store,
+    })
+}
+
+/// Runs the relay until Ctrl-C or SIGTERM, then shuts down cleanly.
+pub async fn serve(config: Config) -> io::Result<()> {
+    let relay = start(config).await?;
+    shutdown_signal().await;
+    tracing::info!("shutting down");
+    relay.shutdown().await;
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = term.recv() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+#[cfg(feature = "tls")]
+type TlsAcceptor = tokio_rustls::TlsAcceptor;
+#[cfg(not(feature = "tls"))]
+#[derive(Clone)]
+enum TlsAcceptor {}
+
+#[cfg(not(feature = "tls"))]
+fn load_tls(_: &TlsFiles) -> io::Result<TlsAcceptor> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "rc-relay was built without the tls feature",
+    ))
+}
+
+#[cfg(feature = "tls")]
+fn load_tls(files: &TlsFiles) -> io::Result<TlsAcceptor> {
+    use tokio_rustls::rustls::ServerConfig;
+    use tokio_rustls::rustls::crypto::{CryptoProvider, ring};
+    use tokio_rustls::rustls::pki_types::pem::PemObject;
+    use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+    let bad = |what: &str, e: &dyn std::fmt::Display| {
+        io::Error::new(io::ErrorKind::InvalidInput, format!("{what}: {e}"))
+    };
+    let certs = CertificateDer::pem_file_iter(&files.cert)
+        .and_then(|it| it.collect::<Result<Vec<_>, _>>())
+        .map_err(|e| bad(&files.cert.display().to_string(), &e))?;
+    let key = PrivateKeyDer::from_pem_file(&files.key)
+        .map_err(|e| bad(&files.key.display().to_string(), &e))?;
+    #[allow(deprecated)]
+    let provider = CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(ring::default_provider()));
+    let mut cfg = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| bad("tls", &e))?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|e| bad("tls", &e))?;
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(tokio_rustls::TlsAcceptor::from(Arc::new(cfg)))
+}
+
+struct Server {
+    hub: Arc<Hub>,
+    trust_proxy: bool,
+}
+
+async fn accept_loop(
+    listener: TcpListener,
+    tls: Option<TlsAcceptor>,
+    server: Arc<Server>,
+    mut stop: watch::Receiver<bool>,
+) {
+    loop {
+        let (stream, peer) = tokio::select! {
+            r = listener.accept() => match r {
+                Ok(c) => c,
+                Err(e) => {
+                    // Usually out of file descriptors; back off instead of spinning.
+                    tracing::warn!("accept failed: {e}");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+            },
+            _ = stop.changed() => return,
+        };
+        tune(&stream);
+        let server = server.clone();
+        let tls = tls.clone();
+        let stop = stop.clone();
+        tokio::spawn(async move {
+            match tls {
+                #[cfg(feature = "tls")]
+                Some(tls) => {
+                    if let Ok(Ok(s)) =
+                        tokio::time::timeout(Duration::from_secs(10), tls.accept(stream)).await
+                    {
+                        serve_http(s, peer, server, stop).await;
+                    }
+                }
+                #[cfg(not(feature = "tls"))]
+                Some(never) => match never {},
+                None => serve_http(stream, peer, server, stop).await,
+            }
+        });
+    }
+}
+
+fn tune(stream: &TcpStream) {
+    let _ = stream.set_nodelay(true);
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(Duration::from_secs(60))
+        .with_interval(Duration::from_secs(15));
+    let _ = socket2::SockRef::from(stream).set_tcp_keepalive(&keepalive);
+}
+
+async fn serve_http<I>(
+    io: I,
+    peer: SocketAddr,
+    server: Arc<Server>,
+    mut stop: watch::Receiver<bool>,
+) where
+    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let svc = service_fn(move |req| {
+        let server = server.clone();
+        async move { Ok::<_, Infallible>(server.handle(req, peer)) }
+    });
+    let conn = http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(Duration::from_secs(15))
+        .serve_connection(TokioIo::new(io), svc)
+        .with_upgrades();
+    tokio::pin!(conn);
+    tokio::select! {
+        _ = conn.as_mut() => {}
+        _ = stop.changed() => {
+            conn.as_mut().graceful_shutdown();
+            let _ = tokio::time::timeout(Duration::from_secs(5), conn).await;
+        }
+    }
+}
+
+type Body = Full<Bytes>;
+
+enum Route {
+    Host {
+        id: String,
+    },
+    Connect(Viewer),
+    Accept {
+        id: String,
+        sid: String,
+        sig: String,
+    },
+    BadRequest,
+}
+
+impl Server {
+    fn handle(&self, req: Request<Incoming>, peer: SocketAddr) -> Response<Body> {
+        if req.method() == Method::OPTIONS {
+            return cors(Response::builder().status(StatusCode::NO_CONTENT))
+                .body(Body::default())
+                .unwrap();
+        }
+        if req.method() != Method::GET {
+            return not_found();
+        }
+        match req.uri().path() {
+            PATH_HEALTH => json(
+                StatusCode::OK,
+                &serde_json::json!({ "ok": true, "version": VERSION }),
+            ),
+            PATH_PRESENCE => self.presence(req.uri().query().unwrap_or("")),
+            PATH_HOST | PATH_CONNECT | PATH_ACCEPT => self.websocket(req, peer),
+            _ => not_found(),
+        }
+    }
+
+    fn presence(&self, query: &str) -> Response<Body> {
+        let mut ids: Vec<String> = Vec::new();
+        for id in param(query, "ids")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !ids.iter().any(|x| x == id) {
+                ids.push(id.to_owned());
+            }
+        }
+        if ids.len() > MAX_IDS {
+            return json(
+                StatusCode::BAD_REQUEST,
+                &serde_json::json!({ "error": "too_many_ids" }),
+            );
+        }
+        let body: serde_json::Map<String, serde_json::Value> = ids
+            .into_iter()
+            .map(|id| {
+                let p = if rc_proto::id::normalize_id(&id).as_deref() == Some(id.as_str()) {
+                    self.hub.presence(&id)
+                } else {
+                    rc_proto::relay::Presence {
+                        online: false,
+                        last_seen: None,
+                    }
+                };
+                (id, serde_json::to_value(p).expect("presence serializes"))
+            })
+            .collect();
+        json(StatusCode::OK, &body)
+    }
+
+    fn websocket(&self, mut req: Request<Incoming>, peer: SocketAddr) -> Response<Body> {
+        let h = req.headers();
+        let upgrade = h
+            .get(header::UPGRADE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
+        let connection = h
+            .get(header::CONNECTION)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| {
+                v.split(',')
+                    .any(|t| t.trim().eq_ignore_ascii_case("upgrade"))
+            });
+        if !upgrade || !connection {
+            return Response::builder()
+                .status(StatusCode::UPGRADE_REQUIRED)
+                .header(header::UPGRADE, "websocket")
+                .body(Body::from("expected a WebSocket upgrade"))
+                .unwrap();
+        }
+        if h.get(header::SEC_WEBSOCKET_VERSION)
+            .is_none_or(|v| v != "13")
+        {
+            return Response::builder()
+                .status(StatusCode::UPGRADE_REQUIRED)
+                .header(header::SEC_WEBSOCKET_VERSION, "13")
+                .body(Body::default())
+                .unwrap();
+        }
+        let Some(key) = h.get(header::SEC_WEBSOCKET_KEY) else {
+            return Response::builder()
+                .status(StatusCode::BAD_REQUEST)
+                .body(Body::default())
+                .unwrap();
+        };
+        let accept = derive_accept_key(key.as_bytes());
+        let route = self.route(req.uri().path(), req.uri().query().unwrap_or(""), h, peer);
+
+        let on_upgrade = hyper::upgrade::on(&mut req);
+        let hub = self.hub.clone();
+        tokio::spawn(async move {
+            let Ok(upgraded) = on_upgrade.await else {
+                return;
+            };
+            let ws = WebSocketStream::from_raw_socket(
+                TokioIo::new(upgraded),
+                Role::Server,
+                Some(ws_config()),
+            )
+            .await;
+            match route {
+                Route::Host { id } => hub.host(ws, id).await,
+                Route::Connect(v) => hub.viewer(ws, v).await,
+                Route::Accept { id, sid, sig } => hub.accept(ws, id, sid, sig).await,
+                Route::BadRequest => hub.bad_request(ws).await,
+            }
+        });
+
+        Response::builder()
+            .status(StatusCode::SWITCHING_PROTOCOLS)
+            .header(header::CONNECTION, "upgrade")
+            .header(header::UPGRADE, "websocket")
+            .header(header::SEC_WEBSOCKET_ACCEPT, accept)
+            .body(Body::default())
+            .unwrap()
+    }
+
+    fn route(&self, path: &str, query: &str, headers: &HeaderMap, peer: SocketAddr) -> Route {
+        let id = param(query, "id").unwrap_or_default();
+        if rc_proto::id::normalize_id(&id).as_deref() != Some(id.as_str()) {
+            return Route::BadRequest;
+        }
+        match path {
+            PATH_HOST => Route::Host { id },
+            PATH_CONNECT => Route::Connect(Viewer {
+                id,
+                name: param(query, "name").unwrap_or_default(),
+                os: param(query, "os").unwrap_or_default(),
+                ip: rate_key(self.client_ip(headers, peer)),
+            }),
+            _ => Route::Accept {
+                id,
+                sid: param(query, "sid").unwrap_or_default(),
+                sig: param(query, "sig").unwrap_or_default(),
+            },
+        }
+    }
+
+    /// Behind a trusted reverse proxy: the last `X-Forwarded-For` entry, the address the proxy itself saw.
+    /// Entries before it come from the client and can be forged.
+    fn client_ip(&self, headers: &HeaderMap, peer: SocketAddr) -> IpAddr {
+        if self.trust_proxy {
+            let last = headers
+                .get_all("x-forwarded-for")
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .flat_map(|v| v.split(','))
+                .next_back();
+            if let Some(ip) = last.and_then(|v| v.trim().parse().ok()) {
+                return ip;
+            }
+        }
+        peer.ip()
+    }
+}
+
+/// IPv6 clients are rate-limited per /64, the smallest block one subscriber usually gets.
+fn rate_key(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(_) => ip,
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(Ipv6Addr::from(v6.to_bits() & !0u128 << 64)),
+        },
+    }
+}
+
+fn ws_config() -> WebSocketConfig {
+    // Frames above MAX_FRAME are read and refused with 4006; this is only the hard cap.
+    WebSocketConfig::default()
+        .max_message_size(Some(4 * MAX_FRAME))
+        .max_frame_size(Some(4 * MAX_FRAME))
+}
+
+fn param(query: &str, name: &str) -> Option<String> {
+    url::form_urlencoded::parse(query.as_bytes())
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.into_owned())
+}
+
+fn cors(b: hyper::http::response::Builder) -> hyper::http::response::Builder {
+    b.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, OPTIONS")
+        .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "*")
+        .header(header::ACCESS_CONTROL_MAX_AGE, "86400")
+}
+
+fn json(status: StatusCode, body: &impl serde::Serialize) -> Response<Body> {
+    cors(Response::builder().status(status))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))
+        .body(Body::from(
+            serde_json::to_vec(body).expect("json serializes"),
+        ))
+        .unwrap()
+}
+
+fn not_found() -> Response<Body> {
+    cors(Response::builder().status(StatusCode::NOT_FOUND))
+        .body(Body::default())
+        .unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rate_keys() {
+        let k = |s: &str| rate_key(s.parse().unwrap()).to_string();
+        assert_eq!(k("203.0.113.7"), "203.0.113.7");
+        assert_eq!(k("2001:db8:1:2:3:4:5:6"), "2001:db8:1:2::");
+        assert_eq!(k("2001:db8:1:2::9"), "2001:db8:1:2::");
+        assert_eq!(k("::ffff:203.0.113.7"), "203.0.113.7");
+    }
+
+    #[test]
+    fn params() {
+        assert_eq!(
+            param("id=1&name=Anna%27s+PC", "name").as_deref(),
+            Some("Anna's PC")
+        );
+        assert_eq!(param("id=1", "name"), None);
+    }
+}

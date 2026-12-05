@@ -26,11 +26,7 @@ pub fn nal_units(annex_b: &[u8]) -> impl Iterator<Item = &[u8]> {
         })
         .chain(std::iter::once(annex_b.len()))
         .collect();
-    starts
-        .into_iter()
-        .zip(ends)
-        .filter(|(s, e)| s < e)
-        .map(move |(s, e)| &annex_b[s..e])
+    starts.into_iter().zip(ends).filter(|(s, e)| s < e).map(move |(s, e)| &annex_b[s..e])
 }
 
 /// NAL unit types of an Annex B buffer, in order.
@@ -50,11 +46,7 @@ pub fn push_nal(out: &mut Vec<u8>, nal: &[u8]) {
 }
 
 /// Converts length-prefixed NAL units (AVCC / MP4 style) to Annex B.
-pub fn avcc_to_annex_b(
-    avcc: &[u8],
-    len_size: usize,
-    out: &mut Vec<u8>,
-) -> Result<(), &'static str> {
+pub fn avcc_to_annex_b(avcc: &[u8], len_size: usize, out: &mut Vec<u8>) -> Result<(), &'static str> {
     if !(1..=4).contains(&len_size) {
         return Err("bad NAL length size");
     }
@@ -63,9 +55,7 @@ pub fn avcc_to_annex_b(
         if i + len_size > avcc.len() {
             return Err("truncated NAL length");
         }
-        let len = avcc[i..i + len_size]
-            .iter()
-            .fold(0usize, |a, &b| (a << 8) | b as usize);
+        let len = avcc[i..i + len_size].iter().fold(0usize, |a, &b| (a << 8) | b as usize);
         i += len_size;
         if len == 0 || i + len > avcc.len() {
             return Err("bad NAL length");
@@ -140,11 +130,7 @@ impl Bits {
 
     fn se(&mut self) -> Option<i32> {
         let v = self.ue()? as i64;
-        Some(if v % 2 == 1 {
-            ((v + 1) / 2) as i32
-        } else {
-            -(v / 2) as i32
-        })
+        Some(if v % 2 == 1 { ((v + 1) / 2) as i32 } else { -(v / 2) as i32 })
     }
 }
 
@@ -221,15 +207,7 @@ pub fn parse_sps(nal: &[u8]) -> Option<SpsInfo> {
     let crop_y = sub_h * (2 - frame_mbs_only);
     let width = w_mbs * 16 - sub_w * (cl + cr);
     let height = h_units * 16 * (2 - frame_mbs_only) - crop_y * (ct + cb);
-    let mut info = SpsInfo {
-        profile_idc,
-        constraints,
-        level_idc,
-        width,
-        height,
-        color: None,
-        max_reorder: None,
-    };
+    let mut info = SpsInfo { profile_idc, constraints, level_idc, width, height, color: None, max_reorder: None };
     if r.bit()? == 0 {
         return Some(info);
     }
@@ -248,12 +226,7 @@ pub fn parse_sps(nal: &[u8]) -> Option<SpsInfo> {
             transfer = r.bits(8)? as u8;
             matrix = r.bits(8)? as u8;
         }
-        info.color = Some(ColorInfo {
-            full_range,
-            primaries,
-            transfer,
-            matrix,
-        });
+        info.color = Some(ColorInfo { full_range, primaries, transfer, matrix });
     }
     let Some(chroma_loc) = r.bit() else {
         return Some(info);
@@ -301,33 +274,23 @@ mod tests {
 
     #[test]
     fn split_and_convert() {
-        let avcc = [
-            0, 0, 0, 2, 0x67, 0xAA, 0, 0, 0, 1, 0x68, 0, 0, 0, 3, 0x65, 0, 0,
-        ];
+        let avcc = [0, 0, 0, 2, 0x67, 0xAA, 0, 0, 0, 1, 0x68, 0, 0, 0, 3, 0x65, 0, 0];
         let mut out = Vec::new();
         avcc_to_annex_b(&avcc, 4, &mut out).unwrap();
-        assert_eq!(
-            out,
-            [
-                0, 0, 0, 1, 0x67, 0xAA, 0, 0, 0, 1, 0x68, 0, 0, 0, 1, 0x65, 0, 0
-            ]
-        );
+        assert_eq!(out, [0, 0, 0, 1, 0x67, 0xAA, 0, 0, 0, 1, 0x68, 0, 0, 0, 1, 0x65, 0, 0]);
         assert_eq!(nal_types(&out), vec![7, 8, 5]);
         assert_eq!(find_nal(&out, 8), Some(&[0x68][..]));
         assert!(avcc_to_annex_b(&[0, 0, 0, 9, 1], 4, &mut out).is_err());
         let three = [0, 0, 1, 0x41, 7, 0, 0, 1, 0x41, 8];
-        assert_eq!(
-            nal_units(&three).collect::<Vec<_>>(),
-            vec![&[0x41, 7][..], &[0x41, 8][..]]
-        );
+        assert_eq!(nal_units(&three).collect::<Vec<_>>(), vec![&[0x41, 7][..], &[0x41, 8][..]]);
     }
 
     #[test]
     fn parses_known_sps() {
         // 1280x720 baseline SPS from x264 without VUI
         let sps = [
-            0x67, 0x42, 0xc0, 0x1f, 0xda, 0x01, 0x40, 0x16, 0xec, 0x04, 0x40, 0x00, 0x00, 0x03,
-            0x00, 0x40, 0x00, 0x00, 0x0f, 0x03, 0xc6, 0x0c, 0xa8,
+            0x67, 0x42, 0xc0, 0x1f, 0xda, 0x01, 0x40, 0x16, 0xec, 0x04, 0x40, 0x00, 0x00, 0x03, 0x00, 0x40, 0x00, 0x00,
+            0x0f, 0x03, 0xc6, 0x0c, 0xa8,
         ];
         let info = parse_sps(&sps).unwrap();
         assert_eq!((info.profile_idc, info.level_idc), (66, 31));

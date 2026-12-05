@@ -1,0 +1,41 @@
+name: Bug report
+description: Something doesn't work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, what happened instead?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: RemoteControl version
+      placeholder: "2.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: role
+    attributes:
+      label: Where does it happen?
+      options: [On the computer I control (viewer), On the computer being controlled (host), Both]
+  - type: input
+    id: os
+    attributes:
+      label: Operating systems
+      placeholder: "Viewer: macOS 15.2, Host: Windows 11 24H2"
+    validations:
+      required: true
+  - type: dropdown
+    id: path
+    attributes:
+      label: Connection
+      options: [Relay, LAN, Tailscale, Not sure]
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Settings -> About -> Copy diagnostics, if you can.
+      render: text
