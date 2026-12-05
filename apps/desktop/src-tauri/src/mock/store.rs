@@ -31,11 +31,15 @@ pub struct Store {
 
 impl Store {
     pub fn new(dir: Option<PathBuf>) -> Self {
-        Self { path: dir.map(|d| d.join("state.json")) }
+        Self {
+            path: dir.map(|d| d.join("state.json")),
+        }
     }
 
     pub fn load(&self) -> Persisted {
-        let Some(path) = &self.path else { return Persisted::default() };
+        let Some(path) = &self.path else {
+            return Persisted::default();
+        };
         let mut data = match std::fs::read(path) {
             Ok(bytes) => serde_json::from_slice::<Persisted>(&bytes).unwrap_or_else(|e| {
                 tracing::warn!("ignoring unreadable {}: {e}", path.display());
@@ -46,7 +50,8 @@ impl Store {
         if rc_proto::id::normalize_id(&data.device_id).as_deref() != Some(data.device_id.as_str()) {
             data.device_id = rc_proto::id::generate_id();
         }
-        data.devices.retain(|d| rc_proto::id::normalize_id(&d.id).as_deref() == Some(d.id.as_str()));
+        data.devices
+            .retain(|d| rc_proto::id::normalize_id(&d.id).as_deref() == Some(d.id.as_str()));
         data
     }
 
@@ -63,7 +68,11 @@ fn write_atomic(path: &Path, data: &Persisted) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(data).map_err(std::io::Error::other)?)?;
+    std::fs::write(
+        &tmp,
+        serde_json::to_vec_pretty(data).map_err(std::io::Error::other)?,
+    )?;
+    crate::engine_backend::restrict_to_owner(&tmp)?;
     std::fs::rename(&tmp, path)
 }
 
@@ -81,16 +90,47 @@ pub struct SeedDevice {
 }
 
 pub const SEEDS: [SeedDevice; 5] = [
-    SeedDevice { id: "482913675", name: "Studio iMac", os: Os::Macos, hostname: "studio-imac.local" },
-    SeedDevice { id: "731204586", name: "Office PC", os: Os::Windows, hostname: "OFFICE-PC" },
-    SeedDevice { id: "915538207", name: "Build Server", os: Os::Linux, hostname: "build-01" },
-    SeedDevice { id: "264810931", name: "Mom's Laptop", os: Os::Windows, hostname: "LAPTOP-7Q2M" },
-    SeedDevice { id: "350672140", name: "Design MacBook", os: Os::Macos, hostname: "design-macbook.local" },
+    SeedDevice {
+        id: "482913675",
+        name: "Studio iMac",
+        os: Os::Macos,
+        hostname: "studio-imac.local",
+    },
+    SeedDevice {
+        id: "731204586",
+        name: "Office PC",
+        os: Os::Windows,
+        hostname: "OFFICE-PC",
+    },
+    SeedDevice {
+        id: "915538207",
+        name: "Build Server",
+        os: Os::Linux,
+        hostname: "build-01",
+    },
+    SeedDevice {
+        id: "264810931",
+        name: "Mom's Laptop",
+        os: Os::Windows,
+        hostname: "LAPTOP-7Q2M",
+    },
+    SeedDevice {
+        id: "350672140",
+        name: "Design MacBook",
+        os: Os::Macos,
+        hostname: "design-macbook.local",
+    },
 ];
 
 fn seed_devices(now: u64) -> Vec<SavedDevice> {
     const HOUR: u64 = 3_600_000;
-    let last = [Some(now - 2 * HOUR), Some(now - 26 * HOUR), Some(now - 74 * HOUR), Some(now - 15 * 24 * HOUR), None];
+    let last = [
+        Some(now - 2 * HOUR),
+        Some(now - 26 * HOUR),
+        Some(now - 74 * HOUR),
+        Some(now - 15 * 24 * HOUR),
+        None,
+    ];
     SEEDS
         .iter()
         .zip(last)

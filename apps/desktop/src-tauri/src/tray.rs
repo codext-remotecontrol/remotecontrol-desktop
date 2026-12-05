@@ -23,8 +23,14 @@ impl Lang {
             Language::En => Lang::En,
             Language::De => Lang::De,
             Language::System => {
-                let locale = sys_locale::get_locale().or_else(|| std::env::var("LANG").ok()).unwrap_or_default();
-                if locale.to_lowercase().starts_with("de") { Lang::De } else { Lang::En }
+                let locale = sys_locale::get_locale()
+                    .or_else(|| std::env::var("LANG").ok())
+                    .unwrap_or_default();
+                if locale.to_lowercase().starts_with("de") {
+                    Lang::De
+                } else {
+                    Lang::En
+                }
             }
         }
     }
@@ -77,13 +83,24 @@ fn labels(lang: Lang) -> Labels {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Entry {
-    Item { id: String, label: String, enabled: bool },
+    Item {
+        id: String,
+        label: String,
+        enabled: bool,
+    },
     Separator,
-    Submenu { label: String, items: Vec<(String, String)> },
+    Submenu {
+        label: String,
+        items: Vec<(String, String)>,
+    },
 }
 
 fn item(id: impl Into<String>, label: impl Into<String>) -> Entry {
-    Entry::Item { id: id.into(), label: label.into(), enabled: true }
+    Entry::Item {
+        id: id.into(),
+        label: label.into(),
+        enabled: true,
+    }
 }
 
 pub struct TrayState {
@@ -100,17 +117,31 @@ struct TrayInner {
 fn model(t: &TrayInner) -> Vec<Entry> {
     let l = labels(t.lang);
     let mut entries = Vec::new();
-    let id = t.state.as_ref().map(|s| rc_proto::id::format_id(&s.device_id)).unwrap_or_else(|| "...".into());
-    entries.push(Entry::Item { id: "device-id".into(), label: format!("ID {id}"), enabled: false });
+    let id = t
+        .state
+        .as_ref()
+        .map(|s| rc_proto::id::format_id(&s.device_id))
+        .unwrap_or_else(|| "...".into());
+    entries.push(Entry::Item {
+        id: "device-id".into(),
+        label: format!("ID {id}"),
+        enabled: false,
+    });
     entries.push(item("copy-id", l.copy_id));
     entries.push(item("open", l.open));
     entries.push(Entry::Separator);
     if let Some(state) = &t.state {
         for v in &state.viewer_sessions {
-            entries.push(item(format!("viewer:{}", v.session_id), format!("{} - {}", v.name, l.disconnect)));
+            entries.push(item(
+                format!("viewer:{}", v.session_id),
+                format!("{} - {}", v.name, l.disconnect),
+            ));
         }
         for h in &state.host_sessions {
-            entries.push(item(format!("host:{}", h.session_id), format!("{} {} - {}", h.viewer_name, l.controlling, l.disconnect)));
+            entries.push(item(
+                format!("host:{}", h.session_id),
+                format!("{} {} - {}", h.viewer_name, l.controlling, l.disconnect),
+            ));
         }
         if !state.viewer_sessions.is_empty() || !state.host_sessions.is_empty() {
             entries.push(Entry::Separator);
@@ -138,7 +169,13 @@ fn build_menu(app: &AppHandle, entries: &[Entry]) -> tauri::Result<Menu<Wry>> {
     for entry in entries {
         match entry {
             Entry::Item { id, label, enabled } => {
-                owned.push(Box::new(MenuItem::with_id(app, id, label, *enabled, None::<&str>)?));
+                owned.push(Box::new(MenuItem::with_id(
+                    app,
+                    id,
+                    label,
+                    *enabled,
+                    None::<&str>,
+                )?));
             }
             Entry::Separator => owned.push(Box::new(PredefinedMenuItem::separator(app)?)),
             Entry::Submenu { label, items } => {
@@ -146,7 +183,8 @@ fn build_menu(app: &AppHandle, entries: &[Entry]) -> tauri::Result<Menu<Wry>> {
                     .iter()
                     .map(|(id, label)| MenuItem::with_id(app, id, label, true, None::<&str>))
                     .collect::<tauri::Result<Vec<_>>>()?;
-                let refs: Vec<&dyn IsMenuItem<Wry>> = children.iter().map(|c| c as &dyn IsMenuItem<Wry>).collect();
+                let refs: Vec<&dyn IsMenuItem<Wry>> =
+                    children.iter().map(|c| c as &dyn IsMenuItem<Wry>).collect();
                 owned.push(Box::new(Submenu::with_items(app, label, true, &refs)?));
             }
         }
@@ -163,28 +201,56 @@ fn tray_icon() -> tauri::Result<Image<'static>> {
     Image::from_bytes(bytes)
 }
 
-pub fn init(app: &AppHandle, state: Option<AppState>, language: Language, developer: bool) -> tauri::Result<()> {
-    let inner = TrayInner { lang: Lang::resolve(language), developer, state, built: None };
+pub fn init(
+    app: &AppHandle,
+    state: Option<AppState>,
+    language: Language,
+    developer: bool,
+) -> tauri::Result<()> {
+    let inner = TrayInner {
+        lang: Lang::resolve(language),
+        developer,
+        state,
+        built: None,
+    };
     let entries = model(&inner);
     let menu = build_menu(app, &entries)?;
-    app.manage(TrayState { inner: Mutex::new(TrayInner { built: Some(entries), ..inner }) });
+    app.manage(TrayState {
+        inner: Mutex::new(TrayInner {
+            built: Some(entries),
+            ..inner
+        }),
+    });
 
-    let builder = TrayIconBuilder::with_id(TRAY_ID).tooltip("RemoteControl").menu(&menu).on_menu_event(on_menu_event);
+    let builder = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip("RemoteControl")
+        .menu(&menu)
+        .on_menu_event(on_menu_event);
     #[cfg(target_os = "macos")]
     let builder = builder.icon_templated(tray_icon()?);
     #[cfg(not(target_os = "macos"))]
-    let builder = builder.icon(tray_icon()?).show_menu_on_left_click(false).on_tray_icon_event(|tray, event| {
-        use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
-        if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-            windows::show_main(tray.app_handle());
-        }
-    });
+    let builder = builder
+        .icon(tray_icon()?)
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                windows::show_main(tray.app_handle());
+            }
+        });
     builder.build(app)?;
     Ok(())
 }
 
 fn refresh(app: &AppHandle, change: impl FnOnce(&mut TrayInner)) {
-    let Some(tray_state) = app.try_state::<TrayState>() else { return };
+    let Some(tray_state) = app.try_state::<TrayState>() else {
+        return;
+    };
     let entries = {
         let mut inner = tray_state.inner.lock();
         change(&mut inner);
@@ -197,7 +263,9 @@ fn refresh(app: &AppHandle, change: impl FnOnce(&mut TrayInner)) {
     };
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        let Some(tray) = handle.tray_by_id(TRAY_ID) else { return };
+        let Some(tray) = handle.tray_by_id(TRAY_ID) else {
+            return;
+        };
         match build_menu(&handle, &entries) {
             Ok(menu) => {
                 let _ = tray.set_menu(Some(menu));
@@ -210,6 +278,13 @@ fn refresh(app: &AppHandle, change: impl FnOnce(&mut TrayInner)) {
 pub fn update_state(app: &AppHandle, state: &AppState) {
     let state = state.clone();
     refresh(app, move |t| t.state = Some(state));
+}
+
+pub fn current_language(app: &AppHandle) -> Language {
+    match app.try_state::<TrayState>().map(|t| t.inner.lock().lang) {
+        Some(Lang::De) => Language::De,
+        _ => Language::En,
+    }
 }
 
 pub fn set_language(app: &AppHandle, language: Language) {
@@ -230,11 +305,15 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
             }
         }
         _ => {
-            let Some(backend) = app.try_state::<BackendState>().map(|s| s.inner().clone()) else { return };
+            let Some(backend) = app.try_state::<BackendState>().map(|s| s.inner().clone()) else {
+                return;
+            };
             let id = id.to_string();
             tauri::async_runtime::spawn(async move {
                 let result = if let Some(sid) = id.strip_prefix("viewer:") {
-                    backend.session_command(sid.to_string(), SessionCommand::Disconnect).await
+                    backend
+                        .session_command(sid.to_string(), SessionCommand::Disconnect)
+                        .await
                 } else if let Some(sid) = id.strip_prefix("host:") {
                     backend.host_session_disconnect(sid.to_string()).await
                 } else if let Some(action) = id.strip_prefix("dev:") {

@@ -27,6 +27,7 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::{self, Message, Utf8Bytes};
 
+use crate::limits::{Kind, RateLimiter};
 use crate::store::{Claim, Store};
 
 pub(crate) type Ws = WebSocketStream<TokioIo<Upgraded>>;
@@ -37,9 +38,13 @@ pub const MAX_FRAME: usize = 256 * 1024;
 const MAX_NAME: usize = 64;
 const MAX_OS: usize = 32;
 
+/// Viewers waiting for one host at a time.
+const MAX_PENDING: usize = 10;
 const RATE_WINDOW: Duration = Duration::from_secs(60);
-const RATE_PER_ID: usize = 30;
+/// Connects from one IP to one id per minute.
 const RATE_PER_IP: usize = 10;
+/// Bound of the per-id log; when exceeded the oldest entries go.
+const RATE_LOG: usize = 200;
 
 /// Frames queued per socket before the sender has to wait (backpressure to the other side).
 const OUTBOX: usize = 32;
@@ -67,8 +72,10 @@ const B64URL_ANY: GeneralPurpose = GeneralPurpose::new(
 
 pub(crate) struct Hub {
     store: Arc<Store>,
+    limiter: Arc<RateLimiter>,
     auth_timeout: Duration,
     session_timeout: Duration,
+    linger: Duration,
     devices: Mutex<HashMap<String, Device>>,
     next_conn: AtomicU64,
     shutdown: watch::Receiver<bool>,
@@ -93,10 +100,13 @@ impl Device {
     fn admit(&mut self, ip: IpAddr, now: Instant) -> bool {
         self.rate
             .retain(|(t, _)| now.duration_since(*t) < RATE_WINDOW);
-        if self.rate.len() >= RATE_PER_ID
+        if self.pending.len() >= MAX_PENDING
             || self.rate.iter().filter(|(_, a)| *a == ip).count() >= RATE_PER_IP
         {
             return false;
+        }
+        if self.rate.len() >= RATE_LOG {
+            self.rate.remove(0);
         }
         self.rate.push((now, ip));
         true
@@ -117,14 +127,18 @@ pub(crate) struct Viewer {
 impl Hub {
     pub fn new(
         store: Arc<Store>,
+        limiter: Arc<RateLimiter>,
         auth_timeout: Duration,
         session_timeout: Duration,
+        linger: Duration,
         shutdown: watch::Receiver<bool>,
     ) -> Self {
         Self {
             store,
+            limiter,
             auth_timeout,
             session_timeout,
+            linger,
             devices: Mutex::new(HashMap::new()),
             next_conn: AtomicU64::new(1),
             shutdown,
@@ -137,7 +151,7 @@ impl Hub {
             .lock()
             .get(id)
             .is_some_and(|d| d.control.is_some());
-        let last_seen = self.store.get(id).and_then(|r| r.last_seen);
+        let last_seen = self.store.last_seen(id);
         rc_proto::relay::Presence { online, last_seen }
     }
 
@@ -145,12 +159,13 @@ impl Hub {
         Conn::new(ws, self.shutdown.clone())
     }
 
-    pub async fn bad_request(&self, ws: Ws) {
-        self.conn(ws).fail("bad_request", close::BAD_REQUEST).await;
+    /// Refuses a request before it got anywhere: waits [`Limits::linger`](crate::Limits), sends the error, closes.
+    pub async fn refuse(&self, ws: Ws, code: &str, close_code: u16) {
+        self.conn(ws).refuse(self.linger, code, close_code).await;
     }
 
     /// `/v1/host`: challenge, auth, then keep the control socket registered until it closes.
-    pub async fn host(&self, ws: Ws, id: String, relay_host: String) {
+    pub async fn host(&self, ws: Ws, id: String, ip: IpAddr, relay_host: String) {
         let mut conn = self.conn(ws);
         let nonce = B64.encode(rand::random::<[u8; 32]>());
         conn.push(server_msg(&ServerMsg::Challenge {
@@ -170,7 +185,7 @@ impl Hub {
                 In::Text(t) => match serde_json::from_str::<ClientMsg>(&t) {
                     Ok(ClientMsg::Auth { key, sig, .. }) => break (key, sig),
                     _ if is_ping(&t) => conn.push(Message::text(PONG)),
-                    _ => return conn.fail("bad_auth", close::BAD_AUTH).await,
+                    _ => return conn.refuse(self.linger, "bad_auth", close::BAD_AUTH).await,
                 },
             }
         };
@@ -181,18 +196,21 @@ impl Hub {
             .and_then(|k| <[u8; 32]>::try_from(k).ok());
         let sig = B64_ANY.decode(sig).ok();
         let (Some(key), Some(sig)) = (key, sig) else {
-            return conn.fail("bad_auth", close::BAD_AUTH).await;
+            return conn.refuse(self.linger, "bad_auth", close::BAD_AUTH).await;
         };
         if !verify(&key, &relay_auth_message(&relay_host, &id, &nonce), &sig) {
-            return conn.fail("bad_auth", close::BAD_AUTH).await;
+            return conn.refuse(self.linger, "bad_auth", close::BAD_AUTH).await;
+        }
+        if self.store.get(&id).is_none() && !self.limiter.take(Kind::Claim, ip) {
+            return conn
+                .refuse(self.linger, "rate_limited", close::RATE_LIMITED)
+                .await;
         }
         let claimed = match self.store.claim(&id, &B64.encode(key), now_ms()) {
-            Claim::Taken => return conn.fail("id_taken", close::ID_TAKEN).await,
+            Claim::Taken => return conn.refuse(self.linger, "id_taken", close::ID_TAKEN).await,
             Claim::Known => false,
-            Claim::Claimed => {
-                if let Err(e) = self.store.flush().await {
-                    tracing::error!("persisting a new id failed: {e}");
-                }
+            Claim::Claimed(version) => {
+                self.store.committed(version).await;
                 true
             }
         };
@@ -284,7 +302,8 @@ impl Hub {
         };
         let sid = match admitted {
             Ok(sid) => sid,
-            Err((code, close_code)) => return conn.fail(code, close_code).await,
+            Err(("offline", close_code)) => return conn.fail("offline", close_code).await,
+            Err((code, close_code)) => return conn.refuse(self.linger, code, close_code).await,
         };
 
         let deadline = sleep(self.session_timeout);
@@ -337,7 +356,7 @@ impl Hub {
             _ => false,
         };
         if !valid {
-            return conn.fail("bad_auth", close::BAD_AUTH).await;
+            return conn.refuse(self.linger, "bad_auth", close::BAD_AUTH).await;
         }
         let pending = {
             let mut devices = self.devices.lock();
@@ -348,11 +367,11 @@ impl Hub {
             p
         };
         let Some(p) = pending else {
-            return conn.fail("bad_auth", close::BAD_AUTH).await;
+            return conn.refuse(self.linger, "bad_auth", close::BAD_AUTH).await;
         };
         // Dropping an expired entry makes the viewer time out.
         if p.deadline <= Instant::now() || p.pair.send(conn.tx.clone()).is_err() {
-            return conn.fail("bad_auth", close::BAD_AUTH).await;
+            return conn.refuse(self.linger, "bad_auth", close::BAD_AUTH).await;
         }
         conn.push(Message::text(PAIRED));
         let _ = p.viewer.send(Message::text(PAIRED)).await;
@@ -412,6 +431,8 @@ struct Conn {
     writer: Option<JoinHandle<()>>,
     grace: Option<Pin<Box<Sleep>>>,
     shutdown: watch::Receiver<bool>,
+    /// The stream stopped inside an oversized frame; reading on would only parse its payload as garbage.
+    unreadable: bool,
 }
 
 impl Conn {
@@ -424,6 +445,7 @@ impl Conn {
             tx,
             writer: Some(writer),
             grace: None,
+            unreadable: false,
             shutdown,
         }
     }
@@ -441,13 +463,18 @@ impl Conn {
         }
         loop {
             tokio::select! {
-                m = self.stream.next() => match m {
+                // After an oversized frame the socket stays open (unread) until the close frame had time to reach
+                // the client; closing it with unread data would reset it and could swallow the close frame.
+                m = self.stream.next(), if !self.unreadable => match m {
                     Some(Ok(Message::Binary(b))) if b.len() > MAX_FRAME => return Some(In::TooLarge),
                     Some(Ok(Message::Binary(b))) => return Some(In::Binary(b)),
                     Some(Ok(Message::Text(t))) if t.len() > MAX_FRAME => return Some(In::TooLarge),
                     Some(Ok(Message::Text(t))) => return Some(In::Text(t)),
                     Some(Ok(Message::Close(_))) | None => return None,
-                    Some(Err(tungstenite::Error::Capacity(_))) => return Some(In::TooLarge),
+                    Some(Err(tungstenite::Error::Capacity(_))) => {
+                        self.unreadable = true;
+                        return Some(In::TooLarge);
+                    }
                     Some(Err(_)) => return None,
                     Some(Ok(_)) => {}
                 },
@@ -459,6 +486,12 @@ impl Conn {
                 _ = self.shutdown.changed() => return None,
             }
         }
+    }
+
+    /// [`Conn::fail`] after `linger`, so refusals can't be used to probe quickly.
+    async fn refuse(self, linger: Duration, code: &str, close_code: u16) {
+        sleep(linger).await;
+        self.fail(code, close_code).await;
     }
 
     /// Sends `{"t":"error","code":code}`, closes with `close_code` and waits for the client to go.

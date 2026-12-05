@@ -2,6 +2,7 @@ import type { InputEvent } from '../types'
 
 export type Scheduler = (cb: () => void) => void
 
+/** Pointer motion and wheel are coalesced per frame; keys and buttons go out at once, after what is queued. */
 export class InputBatcher {
   private queue: InputEvent[] = []
   private scheduled = false
@@ -20,7 +21,9 @@ export class InputBatcher {
     } else {
       this.queue.push(event)
     }
-    if (!this.scheduled) {
+    if (event.t !== 'move' && event.t !== 'wheel') {
+      this.flush()
+    } else if (!this.scheduled) {
       this.scheduled = true
       this.schedule(() => this.flush())
     }

@@ -67,7 +67,8 @@ pub(crate) fn pointer_location() -> CGPoint {
 
 impl MacInjector {
     pub fn new() -> Result<Self> {
-        let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+        // A private source: our events carry exactly the flags we set and never change the system's modifier state.
+        let source = CGEventSource::new(CGEventSourceStateID::Private)
             .ok_or_else(|| MediaError::Other(anyhow::anyhow!("CGEventSourceCreate failed")))?;
         let interval = NSEvent::doubleClickInterval();
         let double_click = if interval > 0.05 && interval < 5.0 { interval } else { 0.5 };

@@ -1,5 +1,6 @@
 export const FLAG_KEY = 1
 export const FLAG_I420 = 2
+export const FLAG_OPUS = 4
 export const H264_HEADER_LEN = 16
 export const I420_HEADER_LEN = 24
 
@@ -22,7 +23,14 @@ export type I420Packet = {
   v: Uint8Array
 }
 
-export type VideoPacket = H264Packet | I420Packet
+export type AudioPacket = {
+  kind: 'opus'
+  seq: number
+  tsUs: number
+  data: Uint8Array
+}
+
+export type VideoPacket = H264Packet | I420Packet | AudioPacket
 
 export class PacketError extends Error {}
 
@@ -45,6 +53,9 @@ export function parseVideoPacket(input: ArrayBuffer | Uint8Array): VideoPacket {
   const seq = view.getUint32(0, true)
   const flags = view.getUint8(4)
   const tsUs = readU64(view, 8)
+  if (flags & FLAG_OPUS) {
+    return { kind: 'opus', seq, tsUs, data: bytes.subarray(H264_HEADER_LEN) }
+  }
   if (flags & FLAG_I420) {
     if (bytes.byteLength < I420_HEADER_LEN) throw new PacketError('i420 header too short')
     const width = view.getUint32(16, true)
@@ -101,5 +112,16 @@ export function buildI420Packet(
   out.set(y, I420_HEADER_LEN)
   out.set(u, I420_HEADER_LEN + y.byteLength)
   out.set(v, I420_HEADER_LEN + y.byteLength + u.byteLength)
+  return out
+}
+
+export function buildOpusPacket(seq: number, tsUs: number, data: Uint8Array): Uint8Array {
+  const out = new Uint8Array(H264_HEADER_LEN + data.byteLength)
+  const view = new DataView(out.buffer)
+  view.setUint32(0, seq >>> 0, true)
+  view.setUint8(4, FLAG_OPUS)
+  view.setUint32(8, tsUs % 0x1_0000_0000, true)
+  view.setUint32(12, Math.floor(tsUs / 0x1_0000_0000), true)
+  out.set(data, H264_HEADER_LEN)
   return out
 }

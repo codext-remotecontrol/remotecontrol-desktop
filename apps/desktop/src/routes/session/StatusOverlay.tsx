@@ -84,8 +84,8 @@ function OverlayCard({ actions, t }: { actions: OverlayActions; t: TFn }) {
     return (
       <Card>
         <Pulse os={os} />
-        <Title>{t('session.connecting', { name })}</Title>
-        <Sub>{t('session.handshaking')}</Sub>
+        <Title>{t('session.waitingPicture')}</Title>
+        <Sub>{t('session.connectedTo', { name })}</Sub>
       </Card>
     )
   }

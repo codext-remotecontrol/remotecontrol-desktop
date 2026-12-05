@@ -12,6 +12,7 @@ import { cn } from '@/lib/utils'
 
 export async function connectTo(id: string, t: TFn, password?: string, remember?: boolean): Promise<string | null> {
   try {
+    localStorage.setItem('rc.connectAt', String(Date.now()))
     await api.connect(id, password || undefined, remember)
     return null
   } catch (e) {

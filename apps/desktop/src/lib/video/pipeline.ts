@@ -21,6 +21,7 @@ export type PipelineHooks = {
   onModeChange: (mode: DecodeMode) => void
   onFirstFrame: () => void
   onFrameSize: (width: number, height: number) => void
+  onAudio: (tsUs: number, data: Uint8Array) => void
   onStats: (s: PipelineStats) => void
 }
 
@@ -118,6 +119,10 @@ export class VideoPipeline {
       pkt = parseVideoPacket(buffer)
     } catch {
       this.requestKeyframe()
+      return
+    }
+    if (pkt.kind === 'opus') {
+      this.hooks.onAudio(pkt.tsUs, pkt.data)
       return
     }
     if (pkt.kind === 'i420') {

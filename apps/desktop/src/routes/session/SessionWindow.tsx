@@ -12,6 +12,8 @@ import { formatId } from '@/lib/id'
 import { useApp, useT } from '@/lib/store'
 import type { Quality, SessionCommand, SessionEvent } from '@/lib/types'
 import { VideoPipeline, type DecodeMode } from '@/lib/video/pipeline'
+import { AudioPlayer } from '@/lib/audio/player'
+import { Samples } from '@/lib/samples'
 import { applyEvent, applySnapshot, useSession } from './store'
 import { Toolbar, type ToolbarActions } from './Toolbar'
 import { StatusOverlay, type OverlayActions } from './StatusOverlay'
@@ -26,6 +28,7 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
   const keyboardRef = useRef<HTMLTextAreaElement>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const pipelineRef = useRef<VideoPipeline | null>(null)
+  const audioRef = useRef<AudioPlayer | null>(null)
   const controllerRef = useRef<InputController | null>(null)
   const localPointer = useRef({ localX: 0.5, localY: 0.5, localAt: 0, pointerInside: false })
   const [mode, setMode] = useState<DecodeMode>('webcodecs')
@@ -62,6 +65,18 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
     return () => forceDark(false)
   }, [])
 
+  useEffect(() => {
+    const player = new AudioPlayer(
+      (audioState) => useSession.setState({ audioState }),
+      (ms) => void api.logMetric('sound_on_to_first_sound', ms),
+    )
+    audioRef.current = player
+    return () => {
+      player.destroy()
+      audioRef.current = null
+    }
+  }, [])
+
   const quiet = useCallback(
     (c: SessionCommand) => {
       if (useSession.getState().status !== 'connected') return
@@ -79,14 +94,27 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
       transfers: {},
       firstFrame: false,
       frameSize: undefined,
+      audioConfig: undefined,
+      audioOn: false,
+      audioState: 'off',
     })
     const pipeline = new VideoPipeline({
       requestKeyframe: () => quiet({ t: 'keyframe' }),
       setDecodeMode: (m) => quiet({ t: 'decode-mode', mode: m }),
       onModeChange: (m) => setMode(m),
-      onFirstFrame: () => useSession.setState({ firstFrame: true }),
+      onFirstFrame: () => {
+        useSession.setState({ firstFrame: true })
+        const at = Number(localStorage.getItem('rc.connectAt') ?? 0)
+        if (at && Date.now() - at < 60_000) {
+          localStorage.removeItem('rc.connectAt')
+          const ms = Date.now() - at
+          useSession.setState({ timeToPicture: ms })
+          void api.logMetric('connect_to_first_frame', ms)
+        }
+      },
       onFrameSize: (width, height) => useSession.setState({ frameSize: { width, height } }),
       onStats: (s) => useSession.setState({ local: s }),
+      onAudio: (tsUs, data) => audioRef.current?.push(tsUs, data),
     })
     pipelineRef.current = pipeline
     setMode(pipeline.mode)
@@ -98,6 +126,7 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
       const before = useSession.getState().status
       applyEvent(e)
       if (e.type === 'video-config') pipeline.resetForNewStream()
+      else if (e.type === 'audio-config') audioRef.current?.configure(e.sampleRate, e.channels)
       else if (e.type === 'clipboard' && e.direction === 'received') {
         toast(t('clip.received', { name: useSession.getState().host?.name ?? '' }))
       } else if (e.type === 'error') toast(e.message, 'error')
@@ -107,6 +136,10 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
           setTimeout(() => controllerRef.current?.capture(), 50)
         } else if (e.status !== 'connected' && before === 'connected') {
           pipeline.onDisconnected()
+          if (e.status === 'closed') {
+            void audioRef.current?.setEnabled(false)
+            useSession.setState({ audioOn: false })
+          }
         }
       }
     }
@@ -190,12 +223,27 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
     const keyboard = keyboardRef.current
     if (!surface || !keyboard) return
     let inputChain: Promise<void> = Promise.resolve()
+    // How long input takes from the DOM event until the engine has queued it for the network.
+    const lag = new Samples()
+    const report = () => {
+      const r = lag.take()
+      if (!r) return
+      void api.logMetric('input_to_engine_p50', r.p50)
+      void api.logMetric('input_to_engine_p95', r.p95)
+    }
     const c = new InputController({
       surface,
       keyboard,
       getRect: () => canvasRef.current?.getBoundingClientRect() ?? null,
       send: (events) => {
-        inputChain = inputChain.then(() => api.sessionInput(sessionId, events)).catch(() => {})
+        const at = performance.now()
+        inputChain = inputChain
+          .then(() => api.sessionInput(sessionId, events))
+          .then(() => {
+            lag.add(performance.now() - at)
+            if (lag.size >= 200) report()
+          })
+          .catch(() => {})
       },
       isMac,
       onReleaseFocus: () => toast(t('kb.released')),
@@ -208,6 +256,7 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
     return () => {
       c.destroy()
       controllerRef.current = null
+      report()
     }
   }, [sessionId])
 
@@ -310,6 +359,14 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
       const v = !useSession.getState().viewOnly
       useSession.setState({ viewOnly: v })
       if (v) toast(t('tb.viewOnlyOn'))
+    },
+    toggleAudio: () => {
+      const on = !useSession.getState().audioOn
+      useSession.setState({ audioOn: on })
+      const cfg = useSession.getState().audioConfig
+      if (cfg) audioRef.current?.configure(cfg.sampleRate, cfg.channels)
+      void audioRef.current?.setEnabled(on)
+      command({ t: 'audio', enabled: on })
     },
     toggleClipboard: () => {
       const v = !useSession.getState().clipboardSync

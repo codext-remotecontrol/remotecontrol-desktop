@@ -28,7 +28,13 @@ pub struct I420 {
 impl I420 {
     pub fn new(width: usize, height: usize) -> Self {
         let (cw, ch) = chroma_size(width, height);
-        Self { width, height, y: vec![16; width * height], u: vec![128; cw * ch], v: vec![128; cw * ch] }
+        Self {
+            width,
+            height,
+            y: vec![16; width * height],
+            u: vec![128; cw * ch],
+            v: vec![128; cw * ch],
+        }
     }
 
     pub fn chroma_width(&self) -> usize {
@@ -57,7 +63,11 @@ impl BitWriter {
     }
 
     pub fn with_capacity(bytes: usize) -> Self {
-        Self { out: Vec::with_capacity(bytes), acc: 0, used: 0 }
+        Self {
+            out: Vec::with_capacity(bytes),
+            acc: 0,
+            used: 0,
+        }
     }
 
     pub fn bit(&mut self, on: bool) {
@@ -84,7 +94,11 @@ impl BitWriter {
     }
 
     pub fn se(&mut self, value: i32) {
-        let mapped = if value > 0 { 2 * value as i64 - 1 } else { -2 * value as i64 };
+        let mapped = if value > 0 {
+            2 * value as i64 - 1
+        } else {
+            -2 * value as i64
+        };
         self.ue(mapped as u32);
     }
 
@@ -153,7 +167,10 @@ pub fn split_nals(stream: &[u8]) -> Vec<&[u8]> {
     }
     let mut nals = Vec::with_capacity(starts.len());
     for (k, &(_, body)) in starts.iter().enumerate() {
-        let mut end = starts.get(k + 1).map(|&(code, _)| code).unwrap_or(stream.len());
+        let mut end = starts
+            .get(k + 1)
+            .map(|&(code, _)| code)
+            .unwrap_or(stream.len());
         while end > body && stream[end - 1] == 0 {
             end -= 1;
         }
@@ -319,7 +336,11 @@ impl H264TestEncoder {
             write_nal(&mut out, NAL_PPS, &self.pps());
         }
 
-        let coded = if key { self.mb_w * self.mb_h } else { changed.iter().filter(|&&c| c).count() };
+        let coded = if key {
+            self.mb_w * self.mb_h
+        } else {
+            changed.iter().filter(|&&c| c).count()
+        };
         let mut w = BitWriter::with_capacity(coded * 388 + 32);
         w.ue(0);
         w.ue(if key { SLICE_I } else { SLICE_P });
@@ -409,7 +430,8 @@ impl H264TestEncoder {
                 let x1 = (x0 + 16).min(w);
                 let cx0 = mx * 8;
                 let cx1 = (cx0 + 8).min(cw);
-                let luma = (y0..y1).any(|y| cur.y[y * w + x0..y * w + x1] != prev.y[y * w + x0..y * w + x1]);
+                let luma = (y0..y1)
+                    .any(|y| cur.y[y * w + x0..y * w + x1] != prev.y[y * w + x0..y * w + x1]);
                 let chroma = || {
                     (cy0..cy1).any(|y| {
                         let r = y * cw + cx0..y * cw + cx1;
@@ -454,7 +476,11 @@ pub fn rgb_to_yuv(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
     let y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
     let u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
     let v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-    (y.clamp(16, 235) as u8, u.clamp(16, 240) as u8, v.clamp(16, 240) as u8)
+    (
+        y.clamp(16, 235) as u8,
+        u.clamp(16, 240) as u8,
+        v.clamp(16, 240) as u8,
+    )
 }
 
 #[cfg(test)]
@@ -487,7 +513,11 @@ mod tests {
         }
         fn se(&mut self) -> i32 {
             let k = self.ue() as i64;
-            if k % 2 == 1 { ((k + 1) / 2) as i32 } else { (-(k / 2)) as i32 }
+            if k % 2 == 1 {
+                ((k + 1) / 2) as i32
+            } else {
+                (-(k / 2)) as i32
+            }
         }
     }
 
@@ -548,14 +578,23 @@ mod tests {
     #[test]
     fn emulation_prevention() {
         let mut out = Vec::new();
-        write_nal(&mut out, 0x65, &[0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 4, 0x80]);
+        write_nal(
+            &mut out,
+            0x65,
+            &[0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 4, 0x80],
+        );
         assert_eq!(
             out,
-            vec![0, 0, 0, 1, 0x65, 0, 0, 3, 0, 0, 3, 0, 1, 0, 0, 3, 2, 0, 0, 3, 3, 0, 0, 4, 0x80]
+            vec![
+                0, 0, 0, 1, 0x65, 0, 0, 3, 0, 0, 3, 0, 1, 0, 0, 3, 2, 0, 0, 3, 3, 0, 0, 4, 0x80
+            ]
         );
         let nals = split_nals(&out);
         assert_eq!(nals.len(), 1);
-        assert_eq!(unescape(&nals[0][1..]), vec![0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 4, 0x80]);
+        assert_eq!(
+            unescape(&nals[0][1..]),
+            vec![0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 4, 0x80]
+        );
     }
 
     #[test]
@@ -654,7 +693,10 @@ mod tests {
         assert_eq!(r.bit(), 1);
         let forced = enc.encode(&f, true).unwrap();
         assert!(forced.key);
-        let types: Vec<u8> = split_nals(&forced.data).iter().map(|n| n[0] & 0x1f).collect();
+        let types: Vec<u8> = split_nals(&forced.data)
+            .iter()
+            .map(|n| n[0] & 0x1f)
+            .collect();
         assert_eq!(types, vec![7, 8, 5]);
     }
 
@@ -670,12 +712,17 @@ mod tests {
     }
 
     fn ffmpeg_available() -> bool {
-        std::process::Command::new("ffmpeg").arg("-version").output().map(|o| o.status.success()).unwrap_or(false)
+        std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
     }
 
     fn roundtrip_with_ffmpeg(width: usize, height: usize, frames: usize, key_at: usize) {
         use crate::mock::scene::{Dot, Scene, SceneInput};
-        let dir = std::env::temp_dir().join(format!("rc-h264-{}-{width}x{height}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rc-h264-{}-{width}x{height}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut scene = Scene::new(width, height);
         let mut enc = H264TestEncoder::new(width, height);
@@ -684,9 +731,18 @@ mod tests {
         let mut dots = Vec::new();
         for i in 0..frames {
             if i % 5 == 3 {
-                dots.push(Dot { x: (i as f64 * 0.07) % 1.0, y: 0.4, color: i as u8 });
+                dots.push(Dot {
+                    x: (i as f64 * 0.07) % 1.0,
+                    y: 0.4,
+                    color: i as u8,
+                });
             }
-            let input = SceneInput { t: i as f64 / 30.0, clock: (9, 41, (i / 10) as u32 % 60), dots: &dots, typed: i / 3 };
+            let input = SceneInput {
+                t: i as f64 / 30.0,
+                clock: (9, 41, (i / 10) as u32 % 60),
+                dots: &dots,
+                typed: i / 3,
+            };
             let frame = scene.render(&input);
             if let Some(out) = enc.encode(frame, i == key_at) {
                 assert_eq!(out.key, i == 0 || i == key_at);
@@ -705,15 +761,28 @@ mod tests {
         let run = std::process::Command::new("ffmpeg")
             .args(["-v", "error", "-y", "-i"])
             .arg(&input)
-            .args(["-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "yuv420p"])
+            .args([
+                "-fps_mode",
+                "passthrough",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "yuv420p",
+            ])
             .arg(&output)
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&run.stderr);
-        assert!(run.status.success() && stderr.trim().is_empty(), "ffmpeg: {stderr}");
+        assert!(
+            run.status.success() && stderr.trim().is_empty(),
+            "ffmpeg: {stderr}"
+        );
         let decoded = std::fs::read(&output).unwrap();
         assert_eq!(decoded.len(), expected.len());
-        assert!(decoded == expected, "decoded pictures differ from the input");
+        assert!(
+            decoded == expected,
+            "decoded pictures differ from the input"
+        );
         let _ = std::fs::remove_file(&output);
         eprintln!("stream kept at {}", input.display());
     }

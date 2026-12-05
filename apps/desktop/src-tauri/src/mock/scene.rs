@@ -20,11 +20,21 @@ struct Rect {
 
 impl Rect {
     fn new(x: f64, y: f64, w: f64, h: f64) -> Self {
-        Self { x: x.round() as i32, y: y.round() as i32, w: w.round().max(1.0) as i32, h: h.round().max(1.0) as i32 }
+        Self {
+            x: x.round() as i32,
+            y: y.round() as i32,
+            w: w.round().max(1.0) as i32,
+            h: h.round().max(1.0) as i32,
+        }
     }
 
     fn inset(self, d: i32) -> Self {
-        Self { x: self.x + d, y: self.y + d, w: (self.w - 2 * d).max(1), h: (self.h - 2 * d).max(1) }
+        Self {
+            x: self.x + d,
+            y: self.y + d,
+            w: (self.w - 2 * d).max(1),
+            h: (self.h - 2 * d).max(1),
+        }
     }
 }
 
@@ -57,15 +67,25 @@ pub struct Scene {
     layout: Layout,
 }
 
-const DOT_COLORS: [(u8, u8, u8); 6] =
-    [(239, 68, 68), (59, 130, 246), (16, 185, 129), (245, 158, 11), (168, 85, 247), (236, 72, 153)];
+const DOT_COLORS: [(u8, u8, u8); 6] = [
+    (239, 68, 68),
+    (59, 130, 246),
+    (16, 185, 129),
+    (245, 158, 11),
+    (168, 85, 247),
+    (236, 72, 153),
+];
 
 impl Scene {
     pub fn new(width: usize, height: usize) -> Self {
         let mut base = I420::new(width, height);
         let layout = paint_base(&mut base);
         let frame = base.clone();
-        Self { base, frame, layout }
+        Self {
+            base,
+            frame,
+            layout,
+        }
     }
 
     pub fn width(&self) -> usize {
@@ -90,7 +110,10 @@ impl Scene {
 
         let period = 4.0;
         let p = (input.t % period) / period;
-        let fill = Rect { w: ((l.progress.w as f64) * p).round().max(1.0) as i32, ..l.progress };
+        let fill = Rect {
+            w: ((l.progress.w as f64) * p).round().max(1.0) as i32,
+            ..l.progress
+        };
         fill_rect(f, fill, rgb(59, 130, 246));
 
         let char_w = (11.0 * s).round().max(3.0) as i32;
@@ -101,11 +124,29 @@ impl Scene {
         let cy = l.field.y + (l.field.h - char_h) / 2;
         for i in 0..visible {
             let x = l.field.x + pad + i as i32 * char_w;
-            fill_rect(f, Rect { x, y: cy, w: char_w - (3.0 * s).round().max(1.0) as i32, h: char_h }, rgb(55, 65, 81));
+            fill_rect(
+                f,
+                Rect {
+                    x,
+                    y: cy,
+                    w: char_w - (3.0 * s).round().max(1.0) as i32,
+                    h: char_h,
+                },
+                rgb(55, 65, 81),
+            );
         }
         if (input.t * 2.0) as i64 % 2 == 0 {
             let x = l.field.x + pad + visible as i32 * char_w;
-            fill_rect(f, Rect { x, y: cy - 2, w: (2.0 * s).round().max(2.0) as i32, h: char_h + 4 }, rgb(37, 99, 235));
+            fill_rect(
+                f,
+                Rect {
+                    x,
+                    y: cy - 2,
+                    w: (2.0 * s).round().max(2.0) as i32,
+                    h: char_h + 4,
+                },
+                rgb(37, 99, 235),
+            );
         }
 
         let body = l.window_b_body;
@@ -114,7 +155,12 @@ impl Scene {
         let span_y = (body.h - size).max(1) as f64;
         let bx = bounce(input.t * 190.0 * s, span_x);
         let by = bounce(input.t * 130.0 * s + span_y * 0.3, span_y);
-        let square = Rect { x: body.x + bx as i32, y: body.y + by as i32, w: size, h: size };
+        let square = Rect {
+            x: body.x + bx as i32,
+            y: body.y + by as i32,
+            w: size,
+            h: size,
+        };
         fill_rect(f, square, rgb(249, 115, 22));
         fill_rect(f, square.inset((6.0 * s).round() as i32), rgb(251, 146, 60));
 
@@ -146,8 +192,21 @@ fn paint_base(f: &mut I420) -> Layout {
     for y in 0..f.height {
         let t = y as f64 / (f.height.max(2) - 1) as f64;
         let mix = |a: f64, b: f64| (a + (b - a) * t).round() as u8;
-        let c = rgb(mix(top.0, bottom.0), mix(top.1, bottom.1), mix(top.2, bottom.2));
-        fill_rect(f, Rect { x: 0, y: y as i32, w: f.width as i32, h: 1 }, c);
+        let c = rgb(
+            mix(top.0, bottom.0),
+            mix(top.1, bottom.1),
+            mix(top.2, bottom.2),
+        );
+        fill_rect(
+            f,
+            Rect {
+                x: 0,
+                y: y as i32,
+                w: f.width as i32,
+                h: 1,
+            },
+            c,
+        );
     }
     let glow = rgb(140, 170, 205);
     fill_circle(f, w * 0.78, h * 0.86, h * 0.32, rgb(104, 136, 176));
@@ -160,65 +219,173 @@ fn paint_base(f: &mut I420) -> Layout {
         fill_rect(f, Rect::new(x, 9.0 * s, len * s, 10.0 * s), rgb(75, 85, 99));
         x += (len + 22.0) * s;
     }
-    fill_rect(f, Rect::new(w - 150.0 * s, 9.0 * s, 132.0 * s, 10.0 * s), rgb(75, 85, 99));
+    fill_rect(
+        f,
+        Rect::new(w - 150.0 * s, 9.0 * s, 132.0 * s, 10.0 * s),
+        rgb(75, 85, 99),
+    );
 
     let window_a = Rect::new(w * 0.07, h * 0.11, w * 0.47, h * 0.56);
     let body_a = draw_window(f, window_a, s, rgb(250, 250, 252));
     let mut ly = body_a.y as f64 + 26.0 * s;
     for (i, frac) in [0.62, 0.84, 0.75, 0.9, 0.48].iter().enumerate() {
         let lh = if i == 0 { 18.0 } else { 10.0 };
-        let c = if i == 0 { rgb(31, 41, 55) } else { rgb(156, 163, 175) };
-        fill_rect(f, Rect::new(body_a.x as f64 + 28.0 * s, ly, (body_a.w as f64 - 56.0 * s) * frac, lh * s), c);
+        let c = if i == 0 {
+            rgb(31, 41, 55)
+        } else {
+            rgb(156, 163, 175)
+        };
+        fill_rect(
+            f,
+            Rect::new(
+                body_a.x as f64 + 28.0 * s,
+                ly,
+                (body_a.w as f64 - 56.0 * s) * frac,
+                lh * s,
+            ),
+            c,
+        );
         ly += (lh + 16.0) * s;
     }
-    let field = Rect::new(body_a.x as f64 + 28.0 * s, ly + 14.0 * s, body_a.w as f64 - 56.0 * s, 44.0 * s);
+    let field = Rect::new(
+        body_a.x as f64 + 28.0 * s,
+        ly + 14.0 * s,
+        body_a.w as f64 - 56.0 * s,
+        44.0 * s,
+    );
     fill_rect(f, field, rgb(147, 197, 253));
     let field_inner = field.inset((2.0 * s).round().max(1.0) as i32);
     fill_rect(f, field_inner, rgb(255, 255, 255));
     let progress_y = (body_a.y + body_a.h) as f64 - 48.0 * s;
-    let progress = Rect::new(body_a.x as f64 + 28.0 * s, progress_y, body_a.w as f64 - 56.0 * s, 12.0 * s);
+    let progress = Rect::new(
+        body_a.x as f64 + 28.0 * s,
+        progress_y,
+        body_a.w as f64 - 56.0 * s,
+        12.0 * s,
+    );
     fill_rect(f, progress, rgb(226, 232, 240));
-    fill_rect(f, Rect::new(progress.x as f64, progress_y - 26.0 * s, 120.0 * s, 10.0 * s), rgb(107, 114, 128));
+    fill_rect(
+        f,
+        Rect::new(
+            progress.x as f64,
+            progress_y - 26.0 * s,
+            120.0 * s,
+            10.0 * s,
+        ),
+        rgb(107, 114, 128),
+    );
 
     let window_b = Rect::new(w * 0.58, h * 0.31, w * 0.35, h * 0.44);
     let body_b = draw_window(f, window_b, s, rgb(24, 27, 34));
     for i in 0..4 {
         let y = body_b.y as f64 + (18.0 + i as f64 * 22.0) * s;
         let len = [0.5, 0.35, 0.62, 0.28][i];
-        fill_rect(f, Rect::new(body_b.x as f64 + 18.0 * s, y, body_b.w as f64 * len, 9.0 * s), rgb(52, 211, 153));
+        fill_rect(
+            f,
+            Rect::new(
+                body_b.x as f64 + 18.0 * s,
+                y,
+                body_b.w as f64 * len,
+                9.0 * s,
+            ),
+            rgb(52, 211, 153),
+        );
     }
-    let window_b_body = Rect { y: body_b.y + (110.0 * s) as i32, h: body_b.h - (110.0 * s) as i32, ..body_b };
+    let window_b_body = Rect {
+        y: body_b.y + (110.0 * s) as i32,
+        h: body_b.h - (110.0 * s) as i32,
+        ..body_b
+    };
 
     let clock = Rect::new(w * 0.6, h * 0.075, w * 0.33, h * 0.18);
     fill_rect(f, clock, rgb(17, 24, 39));
-    fill_rect(f, clock.inset((3.0 * s).round().max(1.0) as i32), rgb(24, 32, 50));
+    fill_rect(
+        f,
+        clock.inset((3.0 * s).round().max(1.0) as i32),
+        rgb(24, 32, 50),
+    );
 
     let dock_w = 520.0 * s;
     let dock = Rect::new((w - dock_w) / 2.0, h - 84.0 * s, dock_w, 70.0 * s);
     fill_rect(f, dock, rgb(226, 232, 240));
-    let icons = [(59, 130, 246), (16, 185, 129), (245, 158, 11), (239, 68, 68), (139, 92, 246), (20, 184, 166), (100, 116, 139)];
+    let icons = [
+        (59, 130, 246),
+        (16, 185, 129),
+        (245, 158, 11),
+        (239, 68, 68),
+        (139, 92, 246),
+        (20, 184, 166),
+        (100, 116, 139),
+    ];
     let gap = dock_w / icons.len() as f64;
     for (i, (r, g, b)) in icons.iter().enumerate() {
         let x = dock.x as f64 + gap * i as f64 + (gap - 50.0 * s) / 2.0;
-        fill_rect(f, Rect::new(x, dock.y as f64 + 10.0 * s, 50.0 * s, 50.0 * s), rgb(*r, *g, *b));
+        fill_rect(
+            f,
+            Rect::new(x, dock.y as f64 + 10.0 * s, 50.0 * s, 50.0 * s),
+            rgb(*r, *g, *b),
+        );
     }
 
-    Layout { s, field: field_inner, progress, window_b_body, clock }
+    Layout {
+        s,
+        field: field_inner,
+        progress,
+        window_b_body,
+        clock,
+    }
 }
 
 fn draw_window(f: &mut I420, r: Rect, s: f64, body: Yuv) -> Rect {
-    fill_rect(f, Rect { x: r.x + 4, y: r.y + 6, ..r }, rgb(30, 41, 59));
+    fill_rect(
+        f,
+        Rect {
+            x: r.x + 4,
+            y: r.y + 6,
+            ..r
+        },
+        rgb(30, 41, 59),
+    );
     fill_rect(f, r, rgb(203, 213, 225));
     let inner = r.inset(1);
     let title_h = (34.0 * s).round() as i32;
-    fill_rect(f, Rect { h: title_h, ..inner }, rgb(229, 231, 235));
+    fill_rect(
+        f,
+        Rect {
+            h: title_h,
+            ..inner
+        },
+        rgb(229, 231, 235),
+    );
     let cy = inner.y as f64 + title_h as f64 / 2.0;
-    for (i, c) in [rgb(239, 68, 68), rgb(245, 158, 11), rgb(34, 197, 94)].into_iter().enumerate() {
-        fill_circle(f, inner.x as f64 + (18.0 + 20.0 * i as f64) * s, cy, 6.0 * s, c);
+    for (i, c) in [rgb(239, 68, 68), rgb(245, 158, 11), rgb(34, 197, 94)]
+        .into_iter()
+        .enumerate()
+    {
+        fill_circle(
+            f,
+            inner.x as f64 + (18.0 + 20.0 * i as f64) * s,
+            cy,
+            6.0 * s,
+            c,
+        );
     }
     let tw = inner.w as f64 * 0.22;
-    fill_rect(f, Rect::new(inner.x as f64 + (inner.w as f64 - tw) / 2.0, cy - 5.0 * s, tw, 10.0 * s), rgb(107, 114, 128));
-    let body_r = Rect { y: inner.y + title_h, h: inner.h - title_h, ..inner };
+    fill_rect(
+        f,
+        Rect::new(
+            inner.x as f64 + (inner.w as f64 - tw) / 2.0,
+            cy - 5.0 * s,
+            tw,
+            10.0 * s,
+        ),
+        rgb(107, 114, 128),
+    );
+    let body_r = Rect {
+        y: inner.y + title_h,
+        h: inner.h - title_h,
+        ..inner
+    };
     fill_rect(f, body_r, body);
     body_r
 }
@@ -242,8 +409,16 @@ fn draw_clock(f: &mut I420, area: Rect, (hh, mm, ss): (u32, u32, u32)) {
         if i == 1 || i == 3 {
             let cx = x + colon / 2.0;
             let sq = t * 1.2;
-            fill_rect(f, Rect::new(cx - sq / 2.0, y + dh * 0.3 - sq / 2.0, sq, sq), on);
-            fill_rect(f, Rect::new(cx - sq / 2.0, y + dh * 0.7 - sq / 2.0, sq, sq), on);
+            fill_rect(
+                f,
+                Rect::new(cx - sq / 2.0, y + dh * 0.3 - sq / 2.0, sq, sq),
+                on,
+            );
+            fill_rect(
+                f,
+                Rect::new(cx - sq / 2.0, y + dh * 0.7 - sq / 2.0, sq, sq),
+                on,
+            );
             x += colon;
         } else {
             x += gap;
@@ -331,11 +506,34 @@ mod tests {
     #[test]
     fn renders_changes_over_time() {
         let mut scene = Scene::new(640, 360);
-        let a = scene.render(&SceneInput { t: 0.0, clock: (12, 34, 56), dots: &[], typed: 0 }).clone();
-        let b = scene.render(&SceneInput { t: 0.5, clock: (12, 34, 57), dots: &[], typed: 3 }).clone();
+        let a = scene
+            .render(&SceneInput {
+                t: 0.0,
+                clock: (12, 34, 56),
+                dots: &[],
+                typed: 0,
+            })
+            .clone();
+        let b = scene
+            .render(&SceneInput {
+                t: 0.5,
+                clock: (12, 34, 57),
+                dots: &[],
+                typed: 3,
+            })
+            .clone();
         assert_ne!(a.y, b.y);
         let c = scene
-            .render(&SceneInput { t: 0.5, clock: (12, 34, 57), dots: &[Dot { x: 0.5, y: 0.5, color: 1 }], typed: 3 })
+            .render(&SceneInput {
+                t: 0.5,
+                clock: (12, 34, 57),
+                dots: &[Dot {
+                    x: 0.5,
+                    y: 0.5,
+                    color: 1,
+                }],
+                typed: 3,
+            })
             .clone();
         assert_ne!(b.y, c.y);
         assert!(c.y.iter().all(|&v| (16..=235).contains(&v)));

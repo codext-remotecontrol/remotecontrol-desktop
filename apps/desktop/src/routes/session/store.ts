@@ -17,6 +17,7 @@ import type {
 import type { CursorShape } from '@/lib/input/cursor'
 import type { ScaleMode } from '@/lib/input/coords'
 import type { PipelineStats } from '@/lib/video/pipeline'
+import type { AudioPlayerState } from '@/lib/audio/player'
 
 export type Panel = 'files' | 'chat' | null
 
@@ -36,6 +37,7 @@ export type SessionState = {
   stats?: StatsEvent
   local?: PipelineStats
   frameSize?: { width: number; height: number }
+  timeToPicture?: number
   permissions?: Permissions
   everConnected: boolean
   firstFrame: boolean
@@ -53,6 +55,9 @@ export type SessionState = {
   viewOnly: boolean
   clipboardSync: boolean
   captured: boolean
+  audioConfig?: { sampleRate: number; channels: number }
+  audioOn: boolean
+  audioState: AudioPlayerState
 }
 
 export const useSession = create<SessionState>(() => ({
@@ -75,6 +80,8 @@ export const useSession = create<SessionState>(() => ({
   viewOnly: false,
   clipboardSync: true,
   captured: false,
+  audioOn: false,
+  audioState: 'off',
 }))
 
 export function applySnapshot(s: SessionSnapshot) {
@@ -84,6 +91,8 @@ export function applySnapshot(s: SessionSnapshot) {
     deviceId: s.deviceId,
     status: s.status,
     sas: s.sas,
+    closeCode: s.status === 'closed' ? s.code : undefined,
+    reason: s.reason,
     host: s.host,
     video: s.video,
     permissions: s.host?.permissions,
@@ -112,6 +121,9 @@ export function applyEvent(e: SessionEvent): void {
       break
     case 'video-config':
       set({ video: e })
+      break
+    case 'audio-config':
+      set({ audioConfig: { sampleRate: e.sampleRate, channels: e.channels } })
       break
     case 'cursor-pos':
       set({ cursorPos: { x: e.x, y: e.y, visible: e.visible } })

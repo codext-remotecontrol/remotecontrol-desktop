@@ -2,6 +2,7 @@ import { exports } from "cloudflare:workers";
 import { expect } from "vitest";
 
 export const BASE = "https://relay.test";
+export const RELAY_HOST = "relay.test";
 
 export type Frame = string | ArrayBuffer;
 
@@ -78,9 +79,15 @@ export class Client {
   }
 }
 
-export async function open(path: string, ip = "198.51.100.1"): Promise<Client> {
+/** A fresh documentation-range address, so the per-IP limits of one test don't spill into another. */
+export function randomIp(): string {
+  const n = () => Math.floor(Math.random() * 256);
+  return `10.${n()}.${n()}.${n()}`;
+}
+
+export async function open(path: string, ip = randomIp(), extra: Record<string, string> = {}): Promise<Client> {
   const res = await exports.default.fetch(BASE + path, {
-    headers: { Upgrade: "websocket", "CF-Connecting-IP": ip },
+    headers: { Upgrade: "websocket", "CF-Connecting-IP": ip, ...extra },
   });
   expect(res.status).toBe(101);
   return new Client(res.webSocket!);
@@ -110,13 +117,13 @@ export class Identity {
     return crypto.subtle.sign("Ed25519", this.pair.privateKey, new TextEncoder().encode(msg));
   }
 
-  async authMsg(id: string, nonce: string): Promise<string> {
-    const sig = await this.sign(`rc-relay-auth-v1:${id}:${nonce}`);
+  async authMsg(id: string, nonce: string, relayHost = RELAY_HOST): Promise<string> {
+    const sig = await this.sign(`rc-relay-auth-v1:${relayHost}:${id}:${nonce}`);
     return JSON.stringify({ t: "auth", key: this.publicB64, sig: b64(sig), name: "Test Mac", os: "macos", ver: "2.0.0" });
   }
 
   async acceptSig(id: string, sid: string): Promise<string> {
-    return b64url(await this.sign(`rc-relay-accept-v1:${id}:${sid}`));
+    return b64url(await this.sign(`rc-relay-accept-v1:${RELAY_HOST}:${id}:${sid}`));
   }
 }
 

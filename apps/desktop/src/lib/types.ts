@@ -31,6 +31,8 @@ export type AppState = {
   permissions: { screenRecording: PermissionState; accessibility: PermissionState }
   hostSessions: HostSession[]
   viewerSessions: ViewerSessionInfo[]
+  /** A host session that just failed, shown by the overlay for a few seconds. */
+  hostError?: HostErrorEvent
 }
 
 export type AcceptIncoming = 'ask' | 'password-only' | 'off'
@@ -141,6 +143,8 @@ export type HostEvent = {
   fingerprint: string
 }
 
+export type AudioConfigEvent = { type: 'audio-config'; sampleRate: number; channels: number; codec: 'opus' }
+
 export type VideoConfigEvent = {
   type: 'video-config'
   display: number
@@ -164,6 +168,7 @@ export type SessionEvent =
   | { type: 'status'; status: SessionStatus; sas?: string; reason?: string; code?: CloseCode }
   | HostEvent
   | VideoConfigEvent
+  | AudioConfigEvent
   | { type: 'cursor-pos'; x: number; y: number; visible: boolean }
   | { type: 'cursor-shape'; id: number; width: number; height: number; hotX: number; hotY: number; png: string }
   | { type: 'cursor-ref'; id: number }
@@ -180,6 +185,8 @@ export type SessionSnapshot = {
   deviceId: string
   status: SessionStatus
   sas?: string
+  code?: CloseCode
+  reason?: string
   host?: HostEvent
   video?: VideoConfigEvent
 }
@@ -191,12 +198,15 @@ export type IncomingRequest = {
   viewerDeviceId: string | null
   sas: string
   permissions: Permissions
+  fingerprint?: string | null
+  known?: boolean
 }
 
 export type RelayTestResult = { ok: boolean; latencyMs?: number; error?: string }
 
 export type HostChatEvent = { sessionId: string } & ChatMessage
 export type HostFileEvent = { sessionId: string; transfer: FileTransfer }
+export type HostErrorEvent = { sessionId: string | null; message: string }
 
 export type AppEvents = {
   'app-state': AppState
@@ -204,6 +214,7 @@ export type AppEvents = {
   'incoming-cancelled': { requestId: string }
   'host-chat': HostChatEvent
   'host-file': HostFileEvent
+  'host-error': HostErrorEvent
 }
 
 export type DebugAction = 'incoming' | 'relay-offline' | 'relay-online' | 'permissions-denied' | 'host-session'

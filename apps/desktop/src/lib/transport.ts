@@ -16,10 +16,13 @@ let transport: Promise<Transport> | null = null
 async function tauriTransport(): Promise<Transport> {
   const core = await import('@tauri-apps/api/core')
   const event = await import('@tauri-apps/api/event')
+  const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow')
+  const label = getCurrentWebviewWindow().label
   return {
     isTauri: true,
     invoke: (cmd, args) => core.invoke(cmd, args),
-    listen: async (name, cb) => event.listen(name, (e) => cb(e.payload as never)),
+    listen: async (name, cb) =>
+      event.listen(name, (e) => cb(e.payload as never), { target: { kind: 'WebviewWindow', label } }),
     channel: <T>(onmessage: (m: T) => void) => {
       const ch = new core.Channel<T>()
       ch.onmessage = onmessage

@@ -100,6 +100,7 @@ const en = {
   'settings.connection': 'Connection',
   'settings.about': 'About',
   'settings.saveError': 'Could not save the setting: {message}',
+  'settings.locked': 'Someone is connected to this computer. Security settings are locked until the session ends.',
 
   'general.deviceName': 'Device name',
   'general.deviceNameHint': 'Shown to people who connect to this computer.',
@@ -194,6 +195,8 @@ const en = {
 
   'session.connecting': 'Connecting to {name}',
   'session.handshaking': 'Securing the connection',
+  'session.waitingPicture': 'Waiting for the picture',
+  'session.connectedTo': 'Connected to {name}',
   'session.reconnecting': 'Reconnecting',
   'session.awaitingTitle': 'Waiting for approval',
   'session.awaitingBody': 'Ask them to confirm this code on their screen.',
@@ -246,6 +249,10 @@ const en = {
   'tb.keyboard': 'Keyboard',
   'tb.files': 'Files',
   'tb.chat': 'Chat',
+  'tb.sound': 'Play sound',
+  'tb.soundOff': 'Mute sound',
+  'tb.soundUnavailable': 'Sound is not available',
+  'tb.soundNotShared': '{name} does not share sound',
   'tb.fullscreen': 'Full screen',
   'tb.exitFullscreen': 'Exit full screen',
   'tb.disconnect': 'Disconnect',
@@ -272,6 +279,7 @@ const en = {
   'stats.decoderNative': 'Native',
   'stats.encryption': 'Encryption',
   'stats.encryptionValue': 'End-to-end',
+  'stats.firstPicture': 'Time to first picture',
 
   'kb.title': 'Keyboard',
   'kb.body': 'While the remote screen is focused, every key and shortcut goes to {name}.',
@@ -323,6 +331,9 @@ const en = {
   'incoming.allow': 'Allow',
   'incoming.accept': 'Accept',
   'incoming.decline': 'Decline',
+  'incoming.unverified': 'Unverified',
+  'incoming.unverifiedHint': 'This computer has not connected before. Only accept if you expect this request.',
+  'incoming.known': 'Known device',
   'incoming.withdrawn': 'The request was withdrawn.',
   'incoming.notFound': 'This request is no longer available.',
 
@@ -335,6 +346,8 @@ const en = {
   'overlay.stopAll': 'Stop all',
   'overlay.chat': 'Chat',
   'overlay.collapse': 'Hide chat',
+  'overlay.error': 'Sharing stopped: {message}',
+  'overlay.errorScreen': 'Sharing stopped: allow Screen Recording in System Settings.',
 
   'dev.title': 'Developer',
   'dev.incoming': 'Simulate incoming request',
@@ -454,6 +467,8 @@ const de: Record<MessageKey, string> = {
   'settings.connection': 'Verbindung',
   'settings.about': 'Über',
   'settings.saveError': 'Die Einstellung konnte nicht gespeichert werden: {message}',
+  'settings.locked':
+    'Jemand ist mit diesem Computer verbunden. Sicherheitseinstellungen sind bis zum Ende der Sitzung gesperrt.',
 
   'general.deviceName': 'Gerätename',
   'general.deviceNameHint': 'Wird Personen angezeigt, die sich mit diesem Computer verbinden.',
@@ -551,6 +566,8 @@ const de: Record<MessageKey, string> = {
 
   'session.connecting': 'Verbinde mit {name}',
   'session.handshaking': 'Verbindung wird abgesichert',
+  'session.waitingPicture': 'Warten auf das Bild',
+  'session.connectedTo': 'Verbunden mit {name}',
   'session.reconnecting': 'Verbindung wird wiederhergestellt',
   'session.awaitingTitle': 'Warten auf Bestätigung',
   'session.awaitingBody': 'Bitten Sie die Person, diesen Code auf ihrem Bildschirm zu bestätigen.',
@@ -603,6 +620,10 @@ const de: Record<MessageKey, string> = {
   'tb.keyboard': 'Tastatur',
   'tb.files': 'Dateien',
   'tb.chat': 'Chat',
+  'tb.sound': 'Ton abspielen',
+  'tb.soundOff': 'Ton stummschalten',
+  'tb.soundUnavailable': 'Ton ist nicht verfügbar',
+  'tb.soundNotShared': '{name} teilt keinen Ton',
   'tb.fullscreen': 'Vollbild',
   'tb.exitFullscreen': 'Vollbild beenden',
   'tb.disconnect': 'Trennen',
@@ -629,6 +650,7 @@ const de: Record<MessageKey, string> = {
   'stats.decoderNative': 'Nativ',
   'stats.encryption': 'Verschlüsselung',
   'stats.encryptionValue': 'Ende-zu-Ende',
+  'stats.firstPicture': 'Zeit bis zum ersten Bild',
 
   'kb.title': 'Tastatur',
   'kb.body': 'Solange der entfernte Bildschirm fokussiert ist, gehen alle Tasten und Kurzbefehle an {name}.',
@@ -680,6 +702,10 @@ const de: Record<MessageKey, string> = {
   'incoming.allow': 'Erlauben',
   'incoming.accept': 'Annehmen',
   'incoming.decline': 'Ablehnen',
+  'incoming.unverified': 'Nicht bestätigt',
+  'incoming.unverifiedHint':
+    'Dieser Computer hat sich noch nie verbunden. Nehmen Sie nur an, wenn Sie diese Anfrage erwarten.',
+  'incoming.known': 'Bekanntes Gerät',
   'incoming.withdrawn': 'Die Anfrage wurde zurückgezogen.',
   'incoming.notFound': 'Diese Anfrage ist nicht mehr verfügbar.',
 
@@ -692,6 +718,8 @@ const de: Record<MessageKey, string> = {
   'overlay.stopAll': 'Alle beenden',
   'overlay.chat': 'Chat',
   'overlay.collapse': 'Chat ausblenden',
+  'overlay.error': 'Teilen beendet: {message}',
+  'overlay.errorScreen': 'Teilen beendet: Bildschirmaufnahme in den Systemeinstellungen erlauben.',
 
   'dev.title': 'Entwickler',
   'dev.incoming': 'Eingehende Anfrage simulieren',

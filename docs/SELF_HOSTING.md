@@ -80,6 +80,10 @@ curl https://relay.example.com/v1/health
 `RC_RELAY_TRUST_PROXY=1` makes the relay rate-limit by the client address the proxy reports in `X-Forwarded-For`
 (last entry) instead of the proxy's own address. Only set it when a proxy is in front.
 
+Hosts sign their login for the relay's hostname (`relay.example.com`), and the relay checks it against the `Host`
+header the proxy passes on. Caddy, nginx and Traefik keep it by default; if your proxy rewrites it, set
+`RC_RELAY_PUBLIC_HOST=relay.example.com`.
+
 To build the image yourself: `docker build -f crates/rc-relay/Dockerfile -t rc-relay .` from the repository root.
 
 ## Option 3: Plain binary
@@ -96,13 +100,17 @@ cargo build --release -p rc-relay
 | Option | Environment | Default |
 |---|---|---|
 | `--bind <addr>` | `RC_RELAY_BIND` | `0.0.0.0:8080` |
-| `--data <dir>` | `RC_RELAY_DATA` | none: ids are kept in memory and lost on restart |
+| `--data <dir>` | `RC_RELAY_DATA` | required |
+| `--ephemeral` | `RC_RELAY_EPHEMERAL=1` | off. Instead of `--data`, for tests: ids live in memory and anyone can claim them again after a restart |
 | `--tls-cert <file>`, `--tls-key <file>` | `RC_RELAY_TLS_CERT`, `RC_RELAY_TLS_KEY` | none: plain `ws://` |
 | `--trust-proxy` | `RC_RELAY_TRUST_PROXY=1` | off |
+| `--public-host <host[:port]>` | `RC_RELAY_PUBLIC_HOST` | the request's `Host` header |
 
 Port 443 needs root or `sudo setcap cap_net_bind_service=+ep target/release/rc-relay`. Certificates are read at
 start; restart the relay after renewing them. `RUST_LOG=debug` logs more detail.
-The relay stores only `relay.json` in the data directory: each id with its public key and when it was last online.
+The relay stores only `relay.json` in the data directory: each id with its public key and the day it was last online.
+It enforces the per-IP limits of [PROTOCOL.md](PROTOCOL.md) ("Limits"), e.g. 5 new ids per IP per hour and 64 open
+sockets per IP.
 
 ## Pointing the app at your relay
 

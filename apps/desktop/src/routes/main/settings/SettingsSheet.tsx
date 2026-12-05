@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
-import { Info, Network, ShieldCheck, SlidersHorizontal, X } from 'lucide-react'
-import { useT } from '@/lib/store'
+import { Info, Lock, Network, ShieldCheck, SlidersHorizontal, X } from 'lucide-react'
+import { useApp, useT } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { GeneralSection } from './GeneralSection'
 import { SecuritySection } from './SecuritySection'
@@ -32,6 +32,7 @@ export function SettingsSheet({
 }) {
   const t = useT()
   const [tab, setTab] = useState<SettingsTab>(initialTab)
+  const locked = useApp((s) => (s.state?.hostSessions.length ?? 0) > 0)
   useEffect(() => {
     if (open) setTab(initialTab)
   }, [open, initialTab])
@@ -94,6 +95,15 @@ export function SettingsSheet({
             aria-labelledby={`settings-tab-${tab}`}
             className="relative min-w-0 flex-1 overflow-y-auto px-6 pt-4 pb-2"
           >
+            {locked && tab !== 'about' && (
+              <div
+                role="status"
+                className="mb-4 flex items-start gap-2 rounded-[10px] bg-warning/12 px-3 py-2 text-xs leading-[16px] text-foreground"
+              >
+                <Lock className="mt-px size-3.5 shrink-0 text-warning" />
+                {t('settings.locked')}
+              </div>
+            )}
             {tab !== 'about' && (
               <h2 className="pb-4 text-[17px] leading-[22px] font-semibold">
                 {t(TABS.find((x) => x.id === tab)!.label)}

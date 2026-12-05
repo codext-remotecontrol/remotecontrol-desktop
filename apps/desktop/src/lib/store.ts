@@ -53,11 +53,13 @@ export function bootstrap(): Promise<void> {
       useApp.setState({ locale: resolveLocale(language) })
     }
   })
+  const route = window.location.hash.replace(/^#\/?/, '')
+  const needsState = route === '' || route.startsWith('host-overlay')
   booted = (async () => {
-    await listen('app-state', (s) => useApp.getState().setState(s))
+    if (needsState) await listen('app-state', (s) => useApp.getState().setState(s))
     try {
-      const [state, settings] = await Promise.all([api.appState(), api.getSettings()])
-      useApp.getState().setState(state)
+      const [state, settings] = await Promise.all([needsState ? api.appState() : null, api.getSettings()])
+      if (state) useApp.getState().setState(state)
       useApp.getState().setSettings(settings)
     } catch (e) {
       useApp.setState({ loadError: e instanceof Error ? e.message : String(e) })
