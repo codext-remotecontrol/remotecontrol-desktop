@@ -20,6 +20,18 @@ type MResult<T> = rc_media::Result<T>;
 pub trait ClipboardAccess: Send + Sync {
     fn get_text(&self) -> Option<String>;
     fn set_text(&self, text: &str) -> Result<(), String>;
+    /// The clipboard image as PNG, when it holds an image.
+    fn get_image_png(&self) -> Option<Vec<u8>> {
+        None
+    }
+    fn set_image_png(&self, _png: &[u8]) -> Result<(), String> {
+        Err("images are not supported".into())
+    }
+    /// A cheap value that changes whenever the content changes; `None` when the implementation has none (the
+    /// content is then read on every poll).
+    fn change_token(&self) -> Option<u64> {
+        None
+    }
 }
 
 type Factory<T> = Arc<dyn Fn() -> MResult<T> + Send + Sync>;
@@ -76,6 +88,7 @@ impl Platform {
         let displays = opts.displays.clone();
         let displays2 = opts.displays.clone();
         let static_screen = opts.static_screen;
+        let unsupported = opts.capture_unsupported;
         let opened = handles.capturers_opened.clone();
         let captured = handles.frames_captured.clone();
         let injector = handles.input.clone();
@@ -83,9 +96,13 @@ impl Platform {
         let platform = Self {
             displays: Arc::new(move || Ok(displays.clone())),
             open_capturer: Arc::new(move |o: &CaptureOptions| {
+                if let Some(msg) = unsupported {
+                    return Err(MediaError::Unsupported(msg));
+                }
+                // Display 0 is the primary display.
                 let d = displays2
                     .iter()
-                    .find(|d| d.id == o.display)
+                    .find(|d| d.id == o.display || (o.display == 0 && d.primary))
                     .ok_or(MediaError::NoDisplay(o.display))?;
                 let (w, h) = scaled_size(d.width, d.height, o.max_width);
                 opened.lock().push(o.clone());
@@ -139,6 +156,8 @@ pub struct SyntheticOptions {
     pub displays: Vec<DisplayInfo>,
     /// After the first frame the screen never changes (every capture reports `Unchanged`).
     pub static_screen: bool,
+    /// Opening the capture fails with `MediaError::Unsupported(this)` (like a Wayland session).
+    pub capture_unsupported: Option<&'static str>,
     pub device_name: String,
 }
 
@@ -147,6 +166,7 @@ impl Default for SyntheticOptions {
         Self {
             displays: vec![rc_media::synthetic::display()],
             static_screen: false,
+            capture_unsupported: None,
             device_name: "Synthetic".into(),
         }
     }
@@ -302,16 +322,26 @@ impl VideoDecoder for SyntheticDecoder {
 /// Clipboard in memory, one per platform instance.
 #[derive(Default)]
 pub struct MemoryClipboard {
-    text: Mutex<Option<String>>,
+    content: Mutex<(Option<String>, Option<Vec<u8>>, u64)>,
 }
 
 impl MemoryClipboard {
     pub fn text(&self) -> Option<String> {
-        self.text.lock().clone()
+        self.content.lock().0.clone()
+    }
+
+    pub fn image(&self) -> Option<Vec<u8>> {
+        self.content.lock().1.clone()
     }
 
     pub fn set(&self, text: &str) {
-        *self.text.lock() = Some(text.to_string());
+        let mut c = self.content.lock();
+        *c = (Some(text.to_string()), None, c.2 + 1);
+    }
+
+    pub fn set_image(&self, png: &[u8]) {
+        let mut c = self.content.lock();
+        *c = (None, Some(png.to_vec()), c.2 + 1);
     }
 }
 
@@ -323,6 +353,19 @@ impl ClipboardAccess for MemoryClipboard {
     fn set_text(&self, text: &str) -> Result<(), String> {
         self.set(text);
         Ok(())
+    }
+
+    fn get_image_png(&self) -> Option<Vec<u8>> {
+        self.image()
+    }
+
+    fn set_image_png(&self, png: &[u8]) -> Result<(), String> {
+        self.set_image(png);
+        Ok(())
+    }
+
+    fn change_token(&self) -> Option<u64> {
+        Some(self.content.lock().2)
     }
 }
 
@@ -360,6 +403,19 @@ impl ClipboardAccess for SystemClipboard {
     fn set_text(&self, text: &str) -> Result<(), String> {
         self.with(|c| c.set_text(text).map_err(|e| e.to_string()))
             .unwrap_or_else(|| Err("clipboard unavailable".into()))
+    }
+
+    fn get_image_png(&self) -> Option<Vec<u8>> {
+        self.with(|c| c.image_png()).flatten()
+    }
+
+    fn set_image_png(&self, png: &[u8]) -> Result<(), String> {
+        self.with(|c| c.set_image_png(png).map_err(|e| e.to_string()))
+            .unwrap_or_else(|| Err("clipboard unavailable".into()))
+    }
+
+    fn change_token(&self) -> Option<u64> {
+        self.with(|c| c.change_token())
     }
 }
 

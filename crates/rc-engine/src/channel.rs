@@ -91,6 +91,10 @@ impl Outbox {
         self.video.blocking_send(m).is_ok()
     }
 
+    pub fn bulk_blocking(&self, m: Msg) -> bool {
+        self.bulk.blocking_send(m).is_ok()
+    }
+
     pub async fn bulk(&self, m: Msg) -> bool {
         self.bulk.send(m).await.is_ok()
     }

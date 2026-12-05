@@ -292,16 +292,34 @@ async fn clipboard_sync_both_ways_without_echo() {
         Some("from the host ✓")
     );
 
+    // images (PNG) travel too
+    let png = vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4];
+    v.handles.clipboard.set_image(&png);
+    let h = host.handles.clone();
+    let p2 = png.clone();
+    wait_until(T, move || h.clipboard.image() == Some(p2.clone())).await;
+    next_matching(&mut v.events, T, "image sent", |e| match e {
+        SessionEvent::Clipboard {
+            direction: ClipboardDirection::Sent,
+            kind: ClipboardKind::Image,
+        } => Some(()),
+        _ => None,
+    })
+    .await;
+    host.handles.clipboard.set("text again");
+    let vh = v.handles.clone();
+    wait_until(T, move || {
+        vh.clipboard.text().as_deref() == Some("text again")
+    })
+    .await;
+
     // turned off by the viewer
     v.session
         .command(SessionCommand::ClipboardSync { enabled: false });
     tokio::time::sleep(Duration::from_millis(100)).await;
     v.handles.clipboard.set("private");
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    assert_eq!(
-        host.handles.clipboard.text().as_deref(),
-        Some("from the host ✓")
-    );
+    assert_eq!(host.handles.clipboard.text().as_deref(), Some("text again"));
     v.session
         .command(SessionCommand::ClipboardSync { enabled: true });
 

@@ -11,7 +11,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use parking_lot::Mutex;
 use rc_proto::cipher::Role;
 use rc_proto::handshake::{HandshakeError, PeerInfo};
-use rc_proto::msg::{ClipboardData, FileDest, Msg, Permissions};
+use rc_proto::msg::{FileDest, Msg, Permissions};
 use rc_proto::relay::ServerMsg;
 use rc_proto::{ViewerHandshake, relay::close};
 use tokio::sync::{mpsc, watch};
@@ -392,6 +392,9 @@ fn proto_error(e: rc_proto::Error) -> Closed {
 }
 
 fn bye_code(reason: &str) -> Closed {
+    if let Some(message) = reason.strip_prefix("error: ") {
+        return closed(CloseCode::ClosedByHost, message);
+    }
     match reason {
         "denied" => closed(CloseCode::Denied, "the session was declined"),
         "timeout" => closed(CloseCode::Timeout, "nobody answered the request"),
@@ -839,18 +842,15 @@ impl Live {
         {
             let weak = Arc::downgrade(&me);
             let weak2 = weak.clone();
-            let emit = move |weak: &std::sync::Weak<ViewerInner>, direction| {
+            let emit = move |weak: &std::sync::Weak<ViewerInner>, direction, kind| {
                 if let Some(me) = weak.upgrade() {
-                    me.emit(SessionEvent::Clipboard {
-                        direction,
-                        kind: ClipboardKind::Text,
-                    });
+                    me.emit(SessionEvent::Clipboard { direction, kind });
                 }
             };
             clip.spawn(
                 outbox.clone(),
-                move || emit(&weak, ClipboardDirection::Sent),
-                move || emit(&weak2, ClipboardDirection::Received),
+                move |k| emit(&weak, ClipboardDirection::Sent, k),
+                move |k| emit(&weak2, ClipboardDirection::Received, k),
             );
         }
         Self {
@@ -1085,8 +1085,7 @@ impl Live {
                 }
                 self.me.emit(SessionEvent::Permissions { permissions: p });
             }
-            Msg::Clipboard(ClipboardData::Text(text)) => self.clip.push_remote(text),
-            Msg::Clipboard(ClipboardData::Image(_)) => {}
+            Msg::Clipboard(data) => self.clip.push_remote(data),
             Msg::Chat { text } => self.me.emit(SessionEvent::Chat {
                 from: ChatFrom::Peer,
                 text,

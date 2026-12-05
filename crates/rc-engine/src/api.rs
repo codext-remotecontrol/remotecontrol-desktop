@@ -510,6 +510,11 @@ pub enum HostEvent {
         session_id: String,
         reason: String,
     },
+    /// A session could not work (e.g. no screen recording permission, Wayland); it ends right after.
+    SessionError {
+        session_id: String,
+        message: String,
+    },
     Chat {
         session_id: String,
         from: ChatFrom,

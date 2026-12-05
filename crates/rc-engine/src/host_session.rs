@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 use rc_media::DisplayInfo;
 use rc_proto::cipher::SessionKeys;
-use rc_proto::msg::{ClipboardData, Codec, DirEntry, FileDest, Msg, Permissions};
+use rc_proto::msg::{Codec, DirEntry, FileDest, Msg, Permissions};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::api::{ChatFrom, HostEvent, HostSession, Quality};
@@ -265,16 +265,14 @@ pub(crate) async fn run(
         listings: Arc::new(tokio::sync::Semaphore::new(2)),
     });
     let pipeline = Pipeline::new(active_id, Quality::Balanced);
-    {
-        let sid = sid.clone();
-        pipeline.spawn(platform.clone(), outbox.clone(), Instant::now(), move |e| {
-            tracing::debug!(session = %sid, "video: {e}");
-        });
-    }
+    let (fatal_tx, mut fatal_rx) = mpsc::unbounded_channel::<String>();
+    pipeline.spawn(platform.clone(), outbox.clone(), Instant::now(), move |e| {
+        let _ = fatal_tx.send(e);
+    });
     spawn_cursor(&platform, outbox.clone(), shared.clone());
     let input = InputWorker::spawn(&platform, shared.clone());
     let clip = ClipSync::new(platform.clipboard.clone(), info.permissions.clipboard);
-    clip.spawn(outbox.clone(), || {}, || {});
+    clip.spawn(outbox.clone(), |_| {}, |_| {});
     let mut files = {
         let inner = inner.clone();
         let sid = sid.clone();
@@ -383,6 +381,13 @@ pub(crate) async fn run(
                 }
                 Some(SessionCmd::KillDirect) => channel.kill_direct(),
             },
+            Some(message) = fatal_rx.recv() => {
+                // The screen can't be shared (no permission, unsupported session): tell both sides why.
+                tracing::warn!(session = %sid, "ending the session: {message}");
+                inner.emit(HostEvent::SessionError { session_id: sid.clone(), message: message.clone() });
+                close_with = Some(format!("error: {message}"));
+                break "error".into();
+            }
             Some((stream, kind)) = route_rx.recv() => {
                 drop(channel.add_direct(stream, kind));
             }
@@ -486,12 +491,11 @@ async fn handle_msg(
         | Msg::Key { .. }
         | Msg::Text { .. }
         | Msg::SecureAttention => {}
-        Msg::Clipboard(ClipboardData::Text(text)) => {
+        Msg::Clipboard(data) => {
             if perms.clipboard {
-                clip.push_remote(text);
+                clip.push_remote(data);
             }
         }
-        Msg::Clipboard(ClipboardData::Image(_)) => {}
         Msg::Chat { text } => {
             let text: String = text.chars().take(MAX_CHAT).collect();
             inner.emit(chat_event(&info.session_id, ChatFrom::Peer, text));

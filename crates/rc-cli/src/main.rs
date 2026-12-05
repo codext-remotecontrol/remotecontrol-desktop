@@ -215,6 +215,7 @@ async fn host(
                 Some(HostEvent::SessionChanged(s)) => println!("session {} path {:?}", s.session_id, s.path),
                 Some(HostEvent::SessionEnded { session_id, reason }) => println!("session {session_id} ended: {reason}"),
                 Some(HostEvent::Chat { session_id, text, .. }) => println!("chat from {session_id}: {text}"),
+                Some(HostEvent::SessionError { session_id, message }) => eprintln!("session {session_id}: {message}"),
                 Some(HostEvent::File { transfer, .. }) if transfer.status.is_final() => {
                     println!("file {}: {:?} {}", transfer.name, transfer.status, transfer.path.unwrap_or_default())
                 }

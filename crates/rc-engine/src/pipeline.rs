@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
-use rc_media::{CaptureOptions, Captured, Capturer, EncoderConfig, VideoEncoder};
+use rc_media::{CaptureOptions, Captured, Capturer, EncoderConfig, MediaError, VideoEncoder};
 use rc_proto::msg::{Codec, Msg};
 
 use crate::api::Quality;
@@ -28,6 +28,25 @@ pub(crate) struct Preset {
     pub max_width: u32,
     pub fps: u32,
     pub max_bitrate: u32,
+}
+
+/// Errors that retrying will not fix (no permission, unsupported session such as Wayland).
+fn is_fatal(e: &MediaError) -> bool {
+    matches!(e, MediaError::Permission(_) | MediaError::Unsupported(_))
+}
+
+/// Largest picture any encoder gets (OpenH264 refuses more, hardware encoders may fail at 5K+).
+pub(crate) const MAX_ENCODE: (u32, u32) = (3840, 2160);
+
+/// `max_width` for the capturer: the preset's width, reduced so the scaled picture also fits [`MAX_ENCODE`]
+/// (portrait and ultrawide displays); 0 (native) when the display already fits.
+pub(crate) fn capture_width(preset_width: u32, display: Option<(u32, u32)>) -> u32 {
+    let Some((w, h)) = display.filter(|(w, h)| *w > 0 && *h > 0) else {
+        return preset_width;
+    };
+    let fit = (w as u64 * MAX_ENCODE.1 as u64 / h as u64).min(MAX_ENCODE.0 as u64) as u32;
+    let limit = preset_width.min(fit).max(2);
+    if w <= limit { 0 } else { limit }
 }
 
 pub(crate) fn preset(q: Quality) -> Preset {
@@ -198,18 +217,18 @@ impl Pipeline {
         platform: Platform,
         outbox: Outbox,
         epoch: Instant,
-        on_error: impl Fn(String) + Send + 'static,
+        on_fatal: impl Fn(String) + Send + 'static,
     ) {
         let me = self.clone();
         let r = std::thread::Builder::new()
             .name("rc-capture".into())
-            .spawn(move || me.run(platform, outbox, epoch, on_error));
+            .spawn(move || me.run(platform, outbox, epoch, on_fatal));
         if let Err(e) = r {
             tracing::error!("capture thread failed to start: {e}");
         }
     }
 
-    fn run(&self, platform: Platform, outbox: Outbox, epoch: Instant, on_error: impl Fn(String)) {
+    fn run(&self, platform: Platform, outbox: Outbox, epoch: Instant, on_fatal: impl Fn(String)) {
         let mut cap: Option<Box<dyn Capturer>> = None;
         let mut enc: Option<Box<dyn VideoEncoder>> = None;
         let mut enc_size = (0, 0);
@@ -261,9 +280,13 @@ impl Pipeline {
                 };
                 cap = None;
                 enc = None;
+                let size = (platform.displays)()
+                    .ok()
+                    .and_then(|ds| ds.into_iter().find(|d| d.id == display))
+                    .map(|d| (d.width, d.height));
                 let opts = CaptureOptions {
                     display,
-                    max_width: p.max_width,
+                    max_width: capture_width(p.max_width, size),
                     fps,
                     show_cursor: false,
                 };
@@ -273,11 +296,22 @@ impl Pipeline {
                         failures = 0;
                         self.state.lock().want_key = true;
                     }
+                    Err(MediaError::NoDisplay(id)) if id != 0 => {
+                        tracing::info!(id, "display is gone, showing the primary display");
+                        let mut s = self.state.lock();
+                        s.display = 0;
+                        s.reconfigure = true;
+                        continue;
+                    }
+                    Err(e) if is_fatal(&e) => {
+                        tracing::warn!("screen capture unavailable: {e}");
+                        on_fatal(e.to_string());
+                        return;
+                    }
                     Err(e) => {
                         failures += 1;
                         if failures == 1 || failures.is_power_of_two() {
                             tracing::warn!("opening the screen capture failed: {e}");
-                            on_error(format!("screen capture failed: {e}"));
                         }
                         self.state.lock().reconfigure = true;
                         self.sleep_unless_stopped(Duration::from_millis(
@@ -356,7 +390,10 @@ impl Pipeline {
                     }
                     Err(e) => {
                         tracing::warn!("opening the video encoder failed: {e}");
-                        on_error(format!("video encoder failed: {e}"));
+                        if is_fatal(&e) {
+                            on_fatal(e.to_string());
+                            return;
+                        }
                         self.sleep_unless_stopped(Duration::from_secs(1));
                         continue;
                     }
@@ -528,6 +565,34 @@ mod tests {
                 max_bitrate: 30_000_000
             }
         );
+    }
+
+    #[test]
+    fn capture_never_exceeds_4k() {
+        let q = preset(Quality::Quality).max_width;
+        assert_eq!(capture_width(q, Some((3024, 1964))), 0, "MacBook native");
+        assert_eq!(
+            capture_width(q, Some((5120, 2880))),
+            3840,
+            "5K scales to 3840x2160"
+        );
+        assert_eq!(
+            capture_width(q, Some((5120, 1440))),
+            3840,
+            "ultrawide: 3840x1080"
+        );
+        assert_eq!(
+            capture_width(q, Some((2160, 3840))),
+            1215,
+            "portrait 4K: height 2160"
+        );
+        assert_eq!(capture_width(q, Some((3840, 2160))), 0);
+        let b = preset(Quality::Balanced).max_width;
+        assert_eq!(capture_width(b, Some((3024, 1964))), 1920);
+        assert_eq!(capture_width(b, Some((1920, 1080))), 0);
+        assert_eq!(capture_width(b, None), 1920);
+        let (w, h) = crate::platform::scaled_size(2160, 3840, capture_width(q, Some((2160, 3840))));
+        assert!(w <= 3840 && h <= 2160, "{w}x{h}");
     }
 
     #[test]

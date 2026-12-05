@@ -147,7 +147,7 @@ async fn video_flows_and_displays_switch() {
         h.capturers_opened
             .lock()
             .iter()
-            .any(|o| o.fps == 30 && o.max_width == 1600)
+            .any(|o| o.fps == 30 && o.max_width == 0)
     })
     .await;
     host.service.shutdown().await;
@@ -381,5 +381,23 @@ async fn cursor_position_and_shape() {
         xs.len() > 5,
         "only changes are sent and the synthetic cursor moves"
     );
+    host.service.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unsupported_screen_capture_is_reported_to_both_sides() {
+    let relay = TestRelay::start().await;
+    let msg = "Wayland sessions are not supported yet, log in with X11";
+    let mut host = start_host(&relay, |_, s| s.capture_unsupported = Some(msg)).await;
+    let mut v = connect(&relay, &host.id, |o| o.password = Some("secret!".into()));
+    let (code, reason) = wait_closed(&mut v).await;
+    assert_eq!(code, CloseCode::ClosedByHost);
+    assert!(reason.contains(msg), "{reason}");
+    let err = next_matching(&mut host.events, T, "session error", |e| match e {
+        HostEvent::SessionError { message, .. } => Some(message.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(err.contains(msg), "{err}");
     host.service.shutdown().await;
 }
