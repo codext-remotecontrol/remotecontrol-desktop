@@ -8,6 +8,8 @@ mod capture;
 mod cursor;
 mod display;
 mod encoder;
+#[cfg(test)]
+mod fake_mft;
 mod input;
 mod keymap;
 #[path = "../scale.rs"]

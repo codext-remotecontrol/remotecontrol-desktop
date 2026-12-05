@@ -634,6 +634,15 @@ impl Pipeline {
                     continue;
                 }
             };
+            // A hardware encoder that failed hands over to software within the session.
+            if encoder.name() != enc_name {
+                enc_name = encoder.name();
+                if !outbox.video_blocking(Msg::EncoderInfo {
+                    name: enc_name.to_string(),
+                }) {
+                    return;
+                }
+            }
             seq = seq.wrapping_add(1);
             let ts_us = frame
                 .captured_at

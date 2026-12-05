@@ -67,6 +67,15 @@ pub async fn start_host(
     relay: &impl RelayUrl,
     f: impl FnOnce(&mut HostConfig, &mut SyntheticOptions),
 ) -> Host {
+    start_host_with(relay, f, |_| {}).await
+}
+
+/// [`start_host`] with a change to the synthetic platform.
+pub async fn start_host_with(
+    relay: &impl RelayUrl,
+    f: impl FnOnce(&mut HostConfig, &mut SyntheticOptions),
+    p: impl FnOnce(&mut Platform),
+) -> Host {
     init_tracing();
     let downloads = tempfile::tempdir().unwrap();
     let mut synth = SyntheticOptions::default();
@@ -87,7 +96,8 @@ pub async fn start_host(
         ..HostConfig::default()
     };
     f(&mut cfg, &mut synth);
-    let (platform, handles) = Platform::synthetic_with(synth);
+    let (mut platform, handles) = Platform::synthetic_with(synth);
+    p(&mut platform);
     let (tx, events) = mpsc::unbounded_channel();
     let service = HostService::start(
         Identity::ephemeral(),

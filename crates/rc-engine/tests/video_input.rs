@@ -1,5 +1,6 @@
 mod common;
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::raw::RawViewer;
@@ -414,5 +415,75 @@ async fn unsupported_screen_capture_is_reported_to_both_sides() {
     })
     .await;
     assert!(err.contains(msg), "{err}");
+    host.service.shutdown().await;
+}
+
+/// A hardware encoder that fails mid-stream hands over to software within the encoder (rc-media on Windows): the
+/// session goes on, the switch comes with a key frame and the viewer learns the new encoder's name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn encoder_handover_keeps_the_session() {
+    struct HandsOver {
+        inner: Box<dyn rc_media::VideoEncoder>,
+        frames: u32,
+    }
+    impl rc_media::VideoEncoder for HandsOver {
+        fn encode(
+            &mut self,
+            frame: &rc_media::FrameRef<'_>,
+            force_key: bool,
+        ) -> rc_media::Result<Option<rc_media::EncodedFrame>> {
+            self.frames += 1;
+            self.inner.encode(frame, force_key || self.frames == 20)
+        }
+        fn set_bitrate(&mut self, bps: u32) {
+            self.inner.set_bitrate(bps);
+        }
+        fn name(&self) -> &'static str {
+            if self.frames >= 20 {
+                "openh264"
+            } else {
+                "mediafoundation"
+            }
+        }
+    }
+
+    let relay = TestRelay::start().await;
+    let host = start_host_with(
+        &relay,
+        |_, _| {},
+        |p| {
+            let open = p.open_encoder.clone();
+            p.open_encoder = Arc::new(move |cfg| {
+                Ok(Box::new(HandsOver {
+                    inner: open(cfg)?,
+                    frames: 0,
+                }) as Box<dyn rc_media::VideoEncoder>)
+            });
+        },
+    )
+    .await;
+    let mut v = connect(&relay, &host.id, |o| o.password = Some("secret!".into()));
+    wait_status(&mut v, SessionStatus::Connected).await;
+    let mut keys = Vec::new();
+    for i in 0..40 {
+        if video::parse_header(&next_frame(&mut v).await).unwrap().key {
+            keys.push(i);
+        }
+    }
+    assert_eq!(keys.first(), Some(&0));
+    assert!(keys.contains(&19), "key frame at the handover: {keys:?}");
+    next_matching(
+        &mut v.events,
+        T,
+        "stats naming the new encoder",
+        |e| match e {
+            SessionEvent::Status { status, .. } if *status == SessionStatus::Closed => {
+                panic!("the session ended")
+            }
+            SessionEvent::Stats { encoder, .. } if encoder == "openh264" => Some(()),
+            _ => None,
+        },
+    )
+    .await;
     host.service.shutdown().await;
 }

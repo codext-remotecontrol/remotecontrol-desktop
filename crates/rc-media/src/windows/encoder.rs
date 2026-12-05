@@ -1,10 +1,24 @@
 //! H.264 encoding: the Media Foundation hardware encoder MFT (NVENC / Quick Sync / AMF behind one API) when asked
-//! for and working, OpenH264 otherwise. A hardware encoder has to pass a short self test before it is used, and a
-//! runtime failure switches the session to OpenH264 with a key frame instead of ending it.
+//! for and working, OpenH264 otherwise. A hardware encoder has to pass a short self test before it is used. Any
+//! failure while encoding (an error, an error event, no output any more, key frame requests ignored) switches the
+//! session to OpenH264 with a key frame instead of ending it, and new encoders skip the hardware for a while.
+//!
+//! No CI runner has a GPU: the asynchronous path runs in CI against an emulated hardware MFT (`fake_mft`). Verified
+//! only by review, against the Media Foundation documentation and the MFT encoders of Chromium and FFmpeg:
+//! * hardware MFTs are asynchronous: unlocked with `MF_TRANSFORM_ASYNC_UNLOCK`, one `ProcessInput` per
+//!   `METransformNeedInput`, one `ProcessOutput` per `METransformHaveOutput`, a new `METransformHaveOutput` after
+//!   `MF_E_TRANSFORM_STREAM_CHANGE`, outputs may lag inputs or be dropped, an event with a failure status or
+//!   `MEError` ends the encoder;
+//! * the NVIDIA, Intel and AMD encoder MFTs accept NV12 samples in system memory at any even size without a D3D
+//!   device manager (Chromium falls back to that when `MFT_MESSAGE_SET_D3D_MANAGER` fails, FFmpeg's `h264_mf`
+//!   always works that way), so frames never have to be GPU textures here;
+//! * `CODECAPI_AVLowLatencyMode`, `CODECAPI_AVEncVideoForceKeyFrame` and the baseline profile are honoured; where a
+//!   driver doesn't, the self test (profile, size, a requested IDR) or the watchdog in `encode` catches it.
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use ::windows::Win32::Foundation::{E_NOTIMPL, RPC_E_CHANGED_MODE};
@@ -17,13 +31,34 @@ use super::win_err;
 use crate::*;
 
 const START_CODE: [u8; 4] = [0, 0, 0, 1];
+/// After a hardware encoder failed, new encoders use OpenH264 for this long instead of finding out again.
+const HW_REST: Duration = Duration::from_secs(600);
+/// An encoder that returned nothing for this many frames in a row, over at least `STALL_TIME`, has stalled.
+const STALL_FRAMES: u32 = 4;
+const STALL_TIME: Duration = Duration::from_secs(1);
+/// Frames by which an IDR must have come out after it was asked for.
+const KEY_LATE_FRAMES: u32 = 8;
+const SELF_TEST_TIME: Duration = Duration::from_secs(2);
 
 thread_local! {
     static COM_READY: Cell<bool> = const { Cell::new(false) };
 }
 
+static HW_FAILED_AT: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn hardware_failed() {
+    *HW_FAILED_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+}
+
+fn hardware_resting() -> bool {
+    HW_FAILED_AT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some_and(|t| t.elapsed() < HW_REST)
+}
+
 /// COM (multithreaded apartment) on this thread and Media Foundation in this process.
-fn ensure_mf() -> Result<()> {
+pub(super) fn ensure_mf() -> Result<()> {
     COM_READY.with(|ready| {
         if !ready.get() {
             let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
@@ -46,21 +81,36 @@ fn ensure_mf() -> Result<()> {
         })
 }
 
+/// Opens a hardware encoder for a configuration (tests put an emulated one here).
+pub(super) type Opener = Box<dyn Fn(&EncoderConfig) -> Result<MfEncoder> + Send>;
+
 pub fn open(cfg: &EncoderConfig) -> Result<Box<dyn VideoEncoder>> {
-    if cfg.hardware && std::env::var_os("RC_NO_HW_ENCODER").is_none() {
-        match MfEncoder::new(cfg, true) {
-            Ok(enc) => {
-                tracing::info!("H.264 encoder: {} (Media Foundation)", enc.friendly);
-                return Ok(Box::new(WithFallback {
-                    hw: Some(enc),
-                    sw: None,
-                    cfg: cfg.clone(),
-                }));
-            }
-            Err(e) => tracing::info!("no usable hardware H.264 encoder, using OpenH264: {e}"),
+    if !cfg.hardware || std::env::var_os("RC_NO_HW_ENCODER").is_some() {
+        return software(cfg);
+    }
+    if hardware_resting() {
+        tracing::info!("the hardware H.264 encoder failed recently, using OpenH264");
+        return software(cfg);
+    }
+    open_with(cfg, Box::new(|c| MfEncoder::new(c, true)))
+}
+
+fn open_with(cfg: &EncoderConfig, opener: Opener) -> Result<Box<dyn VideoEncoder>> {
+    match opener(cfg) {
+        Ok(enc) => {
+            tracing::info!("H.264 encoder: {} (Media Foundation)", enc.friendly);
+            Ok(Box::new(WithFallback {
+                hw: Some(enc),
+                sw: None,
+                cfg: cfg.clone(),
+                opener,
+            }))
+        }
+        Err(e) => {
+            tracing::info!("no usable hardware H.264 encoder, using OpenH264: {e}");
+            software(cfg)
         }
     }
-    software(cfg)
 }
 
 fn software(cfg: &EncoderConfig) -> Result<Box<dyn VideoEncoder>> {
@@ -80,6 +130,23 @@ struct WithFallback {
     hw: Option<MfEncoder>,
     sw: Option<Box<dyn VideoEncoder>>,
     cfg: EncoderConfig,
+    opener: Opener,
+}
+
+impl WithFallback {
+    fn drop_hardware(&mut self, e: MediaError) {
+        tracing::warn!("hardware encoder failed, switching to OpenH264: {e}");
+        hardware_failed();
+        if let Some(hw) = self.hw.take() {
+            // A driver that hangs while shutting down must not take the session with it.
+            let _ = std::thread::Builder::new()
+                .name("rc-encoder-drop".into())
+                .spawn(move || {
+                    let _ = ensure_mf();
+                    drop(hw);
+                });
+        }
+    }
 }
 
 impl VideoEncoder for WithFallback {
@@ -90,7 +157,7 @@ impl VideoEncoder for WithFallback {
             let mut cfg = self.cfg.clone();
             cfg.width = frame.width;
             cfg.height = frame.height;
-            match MfEncoder::new(&cfg, true) {
+            match (self.opener)(&cfg) {
                 Ok(e) => *hw = e,
                 Err(e) => {
                     tracing::warn!(
@@ -105,10 +172,7 @@ impl VideoEncoder for WithFallback {
         if let Some(hw) = &mut self.hw {
             match hw.encode(frame, force_key) {
                 Ok(out) => return Ok(out),
-                Err(e) => {
-                    tracing::warn!("hardware encoder failed, switching to OpenH264: {e}");
-                    self.hw = None;
-                }
+                Err(e) => self.drop_hardware(e),
             }
         }
         let first = self.sw.is_none();
@@ -148,35 +212,112 @@ fn pack(hi: u32, lo: u32) -> u64 {
     ((hi as u64) << 32) | lo as u64
 }
 
+/// Checks the SPS of the first IDR: the configured size, and a stream a baseline decoder (the viewer's OpenH264
+/// fallback) can decode.
+pub(super) fn check_sps(annex_b: &[u8], width: u32, height: u32) -> Result<()> {
+    let bad = |what: String| Err(MediaError::Other(anyhow::anyhow!("encoder output: {what}")));
+    let Some(sps) = h264::find_nal(annex_b, 7).and_then(h264::parse_sps) else {
+        return bad("no readable SPS".into());
+    };
+    if (sps.width, sps.height) != (width, height) {
+        return bad(format!(
+            "{}x{} instead of {width}x{height}",
+            sps.width, sps.height
+        ));
+    }
+    // constraint_set0_flag: the stream keeps to the baseline profile whatever profile it names.
+    if sps.profile_idc != 66 && sps.constraints & 0x80 == 0 {
+        return bad(format!("profile {} is not baseline", sps.profile_idc));
+    }
+    Ok(())
+}
+
+/// What one `ProcessOutput` call brought.
+pub(super) enum Output {
+    Sample(IMFSample),
+    NeedInput,
+    /// The output type changed and was set again.
+    TypeChanged,
+    Nothing,
+}
+
+/// One `ProcessOutput` call, with a sample of at least `min_size` bytes when the MFT doesn't provide its own.
+pub(super) fn process_output(mft: &IMFTransform, out_id: u32, min_size: u32) -> Result<Output> {
+    unsafe {
+        let info = mft
+            .GetOutputStreamInfo(out_id)
+            .map_err(|e| win_err("GetOutputStreamInfo", e))?;
+        let provides = info.dwFlags
+            & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0)
+                as u32
+            != 0;
+        let sample = if provides {
+            None
+        } else {
+            let s = MFCreateSample().map_err(|e| win_err("MFCreateSample", e))?;
+            let b = MFCreateMemoryBuffer(info.cbSize.max(min_size))
+                .map_err(|e| win_err("MFCreateMemoryBuffer", e))?;
+            s.AddBuffer(&b).map_err(|e| win_err("AddBuffer", e))?;
+            Some(s)
+        };
+        let mut db = [MFT_OUTPUT_DATA_BUFFER {
+            dwStreamID: out_id,
+            pSample: ManuallyDrop::new(sample),
+            dwStatus: 0,
+            pEvents: ManuallyDrop::new(None),
+        }];
+        let mut status = 0u32;
+        let r = mft.ProcessOutput(0, &mut db, &mut status);
+        let sample = ManuallyDrop::take(&mut db[0].pSample);
+        drop(ManuallyDrop::take(&mut db[0].pEvents));
+        match r {
+            Ok(()) => Ok(sample.map_or(Output::Nothing, Output::Sample)),
+            Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => Ok(Output::NeedInput),
+            Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
+                let t = mft
+                    .GetOutputAvailableType(out_id, 0)
+                    .map_err(|e| win_err("stream change", e))?;
+                mft.SetOutputType(out_id, &t, 0)
+                    .map_err(|e| win_err("stream change", e))?;
+                Ok(Output::TypeChanged)
+            }
+            Err(e) => Err(win_err("ProcessOutput", e)),
+        }
+    }
+}
+
+/// An access unit and the time stamp of its input frame (if the MFT keeps it).
+struct Unit {
+    data: Vec<u8>,
+    key: bool,
+    ts: Option<i64>,
+}
+
 /// One Media Foundation H.264 encoder MFT fed with NV12 system memory samples.
 pub(super) struct MfEncoder {
-    activate: IMFActivate,
+    activate: Option<IMFActivate>,
     mft: IMFTransform,
-    codec: Option<ICodecAPI>,
+    codec: ICodecAPI,
     events: Option<IMFMediaEventGenerator>,
     in_id: u32,
     out_id: u32,
+    in_align: u32,
     pub width: u32,
     pub height: u32,
     fps: u32,
     need_input: u32,
-    have_output: u32,
     started: Instant,
     last_ts: i64,
-    frames: u64,
     force_next_key: bool,
-    pending: std::collections::VecDeque<(Vec<u8>, bool)>,
-    /// Output of self-test frames still in the encoder: dropped until the first real key frame.
-    discard: u8,
+    pending: VecDeque<Unit>,
+    /// Set after the self test: output is dropped until the IDR of a real frame (time stamp from here on).
+    first_real_ts: Option<i64>,
+    /// Frames in a row without output, and since when.
+    silent: Option<(u32, Instant)>,
+    /// Frames since a key frame was asked for and none came out.
+    key_late: Option<u32>,
     sps_pps: Vec<u8>,
     pub friendly: String,
-}
-
-enum Pulled {
-    Unit(Vec<u8>, bool),
-    NeedInput,
-    TypeChanged,
-    Nothing,
 }
 
 // SAFETY: the MFT lives in the multithreaded apartment and is only used through `&mut self`.
@@ -190,12 +331,14 @@ impl Drop for MfEncoder {
             if let Ok(s) = self.mft.cast::<IMFShutdown>() {
                 let _ = s.Shutdown();
             }
-            let _ = self.activate.ShutdownObject();
+            if let Some(a) = &self.activate {
+                let _ = a.ShutdownObject();
+            }
         }
     }
 }
 
-fn activates(hardware: bool) -> Result<Vec<IMFActivate>> {
+pub(super) fn activates(hardware: bool) -> Result<Vec<IMFActivate>> {
     let input = MFT_REGISTER_TYPE_INFO {
         guidMajorType: MFMediaType_Video,
         guidSubtype: MFVideoFormat_NV12,
@@ -234,6 +377,23 @@ fn activates(hardware: bool) -> Result<Vec<IMFActivate>> {
     }
 }
 
+pub(super) fn friendly_name(activate: &IMFActivate) -> String {
+    unsafe {
+        let mut p = ::windows::core::PWSTR::null();
+        let mut n = 0u32;
+        if activate
+            .GetAllocatedString(&MFT_FRIENDLY_NAME_Attribute, &mut p, &mut n)
+            .is_ok()
+        {
+            let s = p.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(p.0 as *const _));
+            s
+        } else {
+            String::from("H.264 MFT")
+        }
+    }
+}
+
 impl MfEncoder {
     /// The first hardware (or, with `hardware = false`, synchronous software) encoder that accepts the
     /// configuration and passes the self test.
@@ -245,13 +405,18 @@ impl MfEncoder {
         }
         let mut last = None;
         for a in list {
-            let configured = Self::with_activate(a.clone(), cfg);
-            if configured.is_err() {
-                unsafe {
-                    let _ = a.ShutdownObject();
+            let friendly = friendly_name(&a);
+            let mft = match unsafe { a.ActivateObject::<IMFTransform>() } {
+                Ok(m) => m,
+                Err(e) => {
+                    unsafe {
+                        let _ = a.ShutdownObject();
+                    }
+                    last = Some(win_err("ActivateObject", e));
+                    continue;
                 }
-            }
-            match configured.and_then(|mut e| e.self_test().map(|_| e)) {
+            };
+            match Self::start(mft, Some(a), friendly, cfg) {
                 Ok(e) => return Ok(e),
                 Err(e) => {
                     tracing::debug!("H.264 MFT rejected: {e}");
@@ -262,32 +427,47 @@ impl MfEncoder {
         Err(last.unwrap())
     }
 
-    fn with_activate(activate: IMFActivate, cfg: &EncoderConfig) -> Result<Self> {
+    /// Configures `mft` and runs the self test. `activate` (if any) is shut down with the encoder.
+    pub(super) fn start(
+        mft: IMFTransform,
+        activate: Option<IMFActivate>,
+        friendly: String,
+        cfg: &EncoderConfig,
+    ) -> Result<Self> {
+        ensure_mf()?;
+        let mut e = match Self::configure(mft.clone(), activate.clone(), friendly, cfg) {
+            Ok(e) => e,
+            Err(err) => {
+                unsafe {
+                    if let Ok(s) = mft.cast::<IMFShutdown>() {
+                        let _ = s.Shutdown();
+                    }
+                    if let Some(a) = &activate {
+                        let _ = a.ShutdownObject();
+                    }
+                }
+                return Err(err);
+            }
+        };
+        e.self_test()?;
+        Ok(e)
+    }
+
+    fn configure(
+        mft: IMFTransform,
+        activate: Option<IMFActivate>,
+        friendly: String,
+        cfg: &EncoderConfig,
+    ) -> Result<Self> {
         let e = |c: &'static str| move |e: ::windows::core::Error| win_err(c, e);
-        let width = cfg.width & !1;
-        let height = cfg.height & !1;
-        if width < 16 || height < 16 {
+        let (width, height) = (cfg.width, cfg.height);
+        if width < 16 || height < 16 || width % 2 != 0 || height % 2 != 0 {
             return Err(MediaError::Other(anyhow::anyhow!(
-                "picture too small: {width}x{height}"
+                "{width}x{height} is not an even size of at least 16x16"
             )));
         }
         let fps = cfg.fps.clamp(1, 240);
         unsafe {
-            let friendly = {
-                let mut p = ::windows::core::PWSTR::null();
-                let mut n = 0u32;
-                if activate
-                    .GetAllocatedString(&MFT_FRIENDLY_NAME_Attribute, &mut p, &mut n)
-                    .is_ok()
-                {
-                    let s = p.to_string().unwrap_or_default();
-                    CoTaskMemFree(Some(p.0 as *const _));
-                    s
-                } else {
-                    String::from("H.264 MFT")
-                }
-            };
-            let mft: IMFTransform = activate.ActivateObject().map_err(e("ActivateObject"))?;
             let mut events = None;
             if let Ok(attrs) = mft.GetAttributes() {
                 if attrs.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) != 0 {
@@ -308,27 +488,30 @@ impl MfEncoder {
                 Err(err) => return Err(win_err("GetStreamIDs", err)),
             };
 
-            let codec = mft.cast::<ICodecAPI>().ok();
-            if let Some(c) = &codec {
-                let _ = set_codec(c, &CODECAPI_AVLowLatencyMode, VARIANT::from(true));
-                let _ = set_codec(
-                    c,
-                    &CODECAPI_AVEncCommonRateControlMode,
-                    VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32),
-                );
-                let _ = set_codec(
-                    c,
-                    &CODECAPI_AVEncCommonMeanBitRate,
-                    VARIANT::from(cfg.bitrate_bps.max(100_000)),
-                );
-                let _ = set_codec(
-                    c,
-                    &CODECAPI_AVEncMPVDefaultBPictureCount,
-                    VARIANT::from(0u32),
-                );
-                let _ = set_codec(c, &CODECAPI_AVEncMPVGOPSize, VARIANT::from(fps * 600));
-                let _ = set_codec(c, &CODECAPI_AVEncCommonQualityVsSpeed, VARIANT::from(33u32));
-            }
+            // Without it there are no key frames on request, and the session depends on them.
+            let codec = mft.cast::<ICodecAPI>().map_err(e("ICodecAPI"))?;
+            let _ = set_codec(&codec, &CODECAPI_AVLowLatencyMode, VARIANT::from(true));
+            let _ = set_codec(
+                &codec,
+                &CODECAPI_AVEncCommonRateControlMode,
+                VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32),
+            );
+            let _ = set_codec(
+                &codec,
+                &CODECAPI_AVEncCommonMeanBitRate,
+                VARIANT::from(cfg.bitrate_bps.max(100_000)),
+            );
+            let _ = set_codec(
+                &codec,
+                &CODECAPI_AVEncMPVDefaultBPictureCount,
+                VARIANT::from(0u32),
+            );
+            let _ = set_codec(&codec, &CODECAPI_AVEncMPVGOPSize, VARIANT::from(fps * 600));
+            let _ = set_codec(
+                &codec,
+                &CODECAPI_AVEncCommonQualityVsSpeed,
+                VARIANT::from(33u32),
+            );
 
             let out = MFCreateMediaType().map_err(e("MFCreateMediaType"))?;
             out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
@@ -371,6 +554,12 @@ impl MfEncoder {
             mft.SetInputType(in_id, &inp, 0)
                 .map_err(e("SetInputType"))?;
 
+            let mut in_info = MFT_INPUT_STREAM_INFO::default();
+            let in_align = match mft.GetInputStreamInfo(in_id, &mut in_info) {
+                Ok(()) => in_info.cbAlignment,
+                Err(_) => 0,
+            };
+
             let mut sps_pps = Vec::new();
             if let Ok(t) = mft.GetOutputCurrentType(out_id)
                 && let Ok(n) = t.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER)
@@ -400,17 +589,18 @@ impl MfEncoder {
                 events,
                 in_id,
                 out_id,
+                in_align,
                 width,
                 height,
                 fps,
                 need_input: 0,
-                have_output: 0,
                 started: Instant::now(),
                 last_ts: -1,
-                frames: 0,
                 force_next_key: true,
-                pending: std::collections::VecDeque::new(),
-                discard: 0,
+                pending: VecDeque::new(),
+                first_real_ts: None,
+                silent: None,
+                key_late: None,
                 sps_pps,
                 friendly,
             })
@@ -421,14 +611,20 @@ impl MfEncoder {
         self.events.is_some()
     }
 
-    /// Encodes two flat frames and expects an IDR with SPS/PPS. Catches drivers that accept the configuration but
-    /// never deliver (or deliver garbage).
+    /// Encodes flat frames: the first IDR must carry a fitting SPS, and a second one must come on request. Catches
+    /// drivers that accept the configuration but never deliver, deliver something else or ignore key frame requests.
     fn self_test(&mut self) -> Result<()> {
         let (w, h) = (self.width, self.height);
         let buf = vec![128u8; w as usize * h as usize * 4];
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let mut got = Vec::new();
-        for i in 0..8 {
+        let deadline = Instant::now() + SELF_TEST_TIME;
+        let mut key_frames = 0;
+        let mut asked_again = false;
+        for i in 0..24 {
+            if Instant::now() > deadline {
+                break;
+            }
+            let ask = i == 0 || (key_frames == 1 && !asked_again);
+            asked_again |= key_frames == 1;
             let f = FrameRef {
                 width: w,
                 height: h,
@@ -436,37 +632,49 @@ impl MfEncoder {
                 bgra: &buf,
                 captured_at: Instant::now(),
             };
-            if let Some(out) = self.encode_inner(&f, i == 0, Duration::from_millis(250))? {
-                got.extend_from_slice(&out.data);
+            let Some(out) = self.encode_inner(&f, ask, Duration::from_millis(250))? else {
+                continue;
+            };
+            if !out.key {
+                continue;
             }
-            let types = h264::nal_types(&got);
-            if types.contains(&5) && types.contains(&7) && types.contains(&8) {
+            if key_frames == 0 {
+                let types = h264::nal_types(&out.data);
+                if !(types.contains(&7) && types.contains(&8)) {
+                    break;
+                }
+                check_sps(&out.data, w, h)?;
+            }
+            key_frames += 1;
+            if key_frames == 2 {
                 self.force_next_key = true;
-                self.pending.clear();
-                self.discard = 8;
+                self.first_real_ts = Some(self.last_ts + 1);
                 return Ok(());
-            }
-            if Instant::now() > deadline {
-                break;
             }
         }
         Err(MediaError::Other(anyhow::anyhow!(
-            "{}: no key frame in self test",
-            self.friendly
+            "{}: {} in the self test",
+            self.friendly,
+            if key_frames == 0 {
+                "no key frame"
+            } else {
+                "no key frame on request"
+            }
         )))
     }
 
-    fn pump(&mut self, wait_for_input: bool, deadline: Instant) -> Result<()> {
-        let Some(generator) = &self.events else {
+    /// Handles the queued events of an asynchronous MFT until `done` or `deadline`: counts input requests and
+    /// collects output as it is announced.
+    fn pump(&mut self, done: fn(&Self) -> bool, deadline: Instant) -> Result<()> {
+        let Some(generator) = self.events.clone() else {
             return Ok(());
         };
         loop {
             match unsafe { generator.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
                 Ok(ev) => {
                     let ty = unsafe { ev.GetType() }.map_err(|e| win_err("event type", e))?;
-                    if let Ok(status) = unsafe { ev.GetStatus() }
-                        && status.is_err()
-                    {
+                    let status = unsafe { ev.GetStatus() }.unwrap_or_default();
+                    if status.is_err() || ty == MEError.0 as u32 {
                         return Err(MediaError::Other(anyhow::anyhow!(
                             "encoder event {ty} failed: {status}"
                         )));
@@ -474,16 +682,16 @@ impl MfEncoder {
                     if ty == METransformNeedInput.0 as u32 {
                         self.need_input += 1;
                     } else if ty == METransformHaveOutput.0 as u32 {
-                        self.have_output += 1;
+                        // After a stream change the MFT announces the output again.
+                        if let Output::Sample(s) =
+                            process_output(&self.mft, self.out_id, self.out_size())?
+                        {
+                            self.take(&s)?;
+                        }
                     }
                 }
                 Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => {
-                    let done = if wait_for_input {
-                        self.need_input > 0
-                    } else {
-                        self.have_output > 0
-                    };
-                    if done || Instant::now() >= deadline {
+                    if done(self) || Instant::now() >= deadline {
                         return Ok(());
                     }
                     std::thread::sleep(Duration::from_micros(250));
@@ -493,68 +701,27 @@ impl MfEncoder {
         }
     }
 
-    /// Pulls one output sample (one access unit).
-    fn pull(&mut self) -> Result<Pulled> {
+    fn out_size(&self) -> u32 {
+        self.width * self.height * 3 / 2 + 4096
+    }
+
+    /// Queues the access unit in an output sample.
+    fn take(&mut self, sample: &IMFSample) -> Result<()> {
         unsafe {
-            let info = self
-                .mft
-                .GetOutputStreamInfo(self.out_id)
-                .map_err(|e| win_err("GetOutputStreamInfo", e))?;
-            let provides = info.dwFlags
-                & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0)
-                    as u32
-                != 0;
-            let sample = if provides {
-                None
-            } else {
-                let s = MFCreateSample().map_err(|e| win_err("MFCreateSample", e))?;
-                let size = info.cbSize.max(self.width * self.height * 3 / 2 + 4096);
-                let b =
-                    MFCreateMemoryBuffer(size).map_err(|e| win_err("MFCreateMemoryBuffer", e))?;
-                s.AddBuffer(&b).map_err(|e| win_err("AddBuffer", e))?;
-                Some(s)
-            };
-            let mut db = [MFT_OUTPUT_DATA_BUFFER {
-                dwStreamID: self.out_id,
-                pSample: ManuallyDrop::new(sample),
-                dwStatus: 0,
-                pEvents: ManuallyDrop::new(None),
-            }];
-            let mut status = 0u32;
-            let r = self.mft.ProcessOutput(0, &mut db, &mut status);
-            let sample = ManuallyDrop::take(&mut db[0].pSample);
-            drop(ManuallyDrop::take(&mut db[0].pEvents));
-            match r {
-                Ok(()) => {
-                    let Some(sample) = sample else {
-                        return Ok(Pulled::Nothing);
-                    };
-                    let key = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
-                    let buf = sample
-                        .ConvertToContiguousBuffer()
-                        .map_err(|e| win_err("ConvertToContiguousBuffer", e))?;
-                    let mut p = std::ptr::null_mut();
-                    let mut len = 0u32;
-                    buf.Lock(&mut p, None, Some(&mut len))
-                        .map_err(|e| win_err("Lock", e))?;
-                    let data = std::slice::from_raw_parts(p, len as usize).to_vec();
-                    let _ = buf.Unlock();
-                    Ok(Pulled::Unit(data, key))
-                }
-                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => Ok(Pulled::NeedInput),
-                Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
-                    let t = self
-                        .mft
-                        .GetOutputAvailableType(self.out_id, 0)
-                        .map_err(|e| win_err("stream change", e))?;
-                    self.mft
-                        .SetOutputType(self.out_id, &t, 0)
-                        .map_err(|e| win_err("stream change", e))?;
-                    Ok(Pulled::TypeChanged)
-                }
-                Err(e) => Err(win_err("ProcessOutput", e)),
-            }
+            let key = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
+            let ts = sample.GetSampleTime().ok();
+            let buf = sample
+                .ConvertToContiguousBuffer()
+                .map_err(|e| win_err("ConvertToContiguousBuffer", e))?;
+            let mut p = std::ptr::null_mut();
+            let mut len = 0u32;
+            buf.Lock(&mut p, None, Some(&mut len))
+                .map_err(|e| win_err("Lock", e))?;
+            let data = std::slice::from_raw_parts(p, len as usize).to_vec();
+            let _ = buf.Unlock();
+            self.pending.push_back(Unit { data, key, ts });
         }
+        Ok(())
     }
 
     fn input_sample(&mut self, frame: &FrameRef<'_>) -> Result<IMFSample> {
@@ -562,8 +729,12 @@ impl MfEncoder {
         let y_len = w as usize * h as usize;
         let len = y_len + y_len / 2;
         unsafe {
-            let buf =
-                MFCreateMemoryBuffer(len as u32).map_err(|e| win_err("MFCreateMemoryBuffer", e))?;
+            let buf = if self.in_align > 1 {
+                MFCreateAlignedMemoryBuffer(len as u32, self.in_align - 1)
+            } else {
+                MFCreateMemoryBuffer(len as u32)
+            }
+            .map_err(|e| win_err("MFCreateMemoryBuffer", e))?;
             let mut p = std::ptr::null_mut();
             buf.Lock(&mut p, None, None)
                 .map_err(|e| win_err("Lock", e))?;
@@ -620,15 +791,20 @@ impl MfEncoder {
             )));
         }
         let sample = self.input_sample(frame)?;
-        if (force_key || self.force_next_key)
-            && let Some(c) = &self.codec
-        {
-            let _ = set_codec(c, &CODECAPI_AVEncVideoForceKeyFrame, VARIANT::from(1u32));
+        if force_key || self.force_next_key {
+            set_codec(
+                &self.codec,
+                &CODECAPI_AVEncVideoForceKeyFrame,
+                VARIANT::from(1u32),
+            )
+            .map_err(|e| win_err("CODECAPI_AVEncVideoForceKeyFrame", e))?;
         }
         self.force_next_key = false;
         if self.is_async() {
-            let deadline = Instant::now() + wait.max(Duration::from_millis(100));
-            self.pump(true, deadline)?;
+            self.pump(
+                |s| s.need_input > 0,
+                Instant::now() + wait.max(Duration::from_millis(100)),
+            )?;
             if self.need_input == 0 {
                 return Err(MediaError::Other(anyhow::anyhow!(
                     "hardware encoder does not accept input"
@@ -637,42 +813,64 @@ impl MfEncoder {
             unsafe { self.mft.ProcessInput(self.in_id, &sample, 0) }
                 .map_err(|e| win_err("ProcessInput", e))?;
             self.need_input -= 1;
-            let deadline = Instant::now() + wait;
-            self.pump(false, deadline)?;
-            while self.have_output > 0 {
-                self.have_output -= 1;
-                loop {
-                    match self.pull()? {
-                        Pulled::TypeChanged => continue,
-                        Pulled::Unit(data, key) => self.pending.push_back((data, key)),
-                        Pulled::NeedInput | Pulled::Nothing => {}
-                    }
-                    break;
-                }
-                self.pump(false, Instant::now())?;
-            }
+            self.pump(|s| !s.pending.is_empty(), Instant::now() + wait)?;
         } else {
             unsafe { self.mft.ProcessInput(self.in_id, &sample, 0) }
                 .map_err(|e| win_err("ProcessInput", e))?;
             loop {
-                match self.pull()? {
-                    Pulled::Unit(data, key) => self.pending.push_back((data, key)),
-                    Pulled::TypeChanged | Pulled::Nothing => {}
-                    Pulled::NeedInput => break,
+                match process_output(&self.mft, self.out_id, self.out_size())? {
+                    Output::Sample(s) => self.take(&s)?,
+                    Output::TypeChanged | Output::Nothing => {}
+                    Output::NeedInput => break,
                 }
             }
         }
-        self.frames += 1;
         // One access unit per call; an encoder that lags hands out the rest on the next calls.
-        while let Some((data, key)) = self.pending.pop_front() {
-            if self.discard > 0 && !h264::nal_types(&data).contains(&5) {
-                self.discard -= 1;
-                continue;
+        while let Some(u) = self.pending.pop_front() {
+            if let Some(t0) = self.first_real_ts {
+                let idr = h264::nal_types(&u.data).contains(&5);
+                if !idr || u.ts.is_some_and(|t| t < t0) {
+                    continue;
+                }
+                self.first_real_ts = None;
             }
-            self.discard = 0;
-            return Ok(self.finish(&data, key));
+            return Ok(self.finish(&u.data, u.key));
         }
         Ok(None)
+    }
+
+    /// Fails when the encoder stopped delivering or ignores key frame requests; some drivers do either silently.
+    fn watch(&mut self, asked_key: bool, out: Option<&EncodedFrame>) -> Result<()> {
+        if asked_key {
+            self.key_late.get_or_insert(0);
+        }
+        match out {
+            Some(f) => {
+                self.silent = None;
+                if f.key {
+                    self.key_late = None;
+                }
+            }
+            None => {
+                let (n, since) = self.silent.get_or_insert((0, Instant::now()));
+                *n += 1;
+                if *n >= STALL_FRAMES && since.elapsed() >= STALL_TIME {
+                    return Err(MediaError::Other(anyhow::anyhow!(
+                        "no output for {n} frames"
+                    )));
+                }
+            }
+        }
+        if let Some(n) = &mut self.key_late {
+            *n += 1;
+            if *n > KEY_LATE_FRAMES {
+                return Err(MediaError::Other(anyhow::anyhow!(
+                    "no key frame {} frames after it was asked for",
+                    *n - 1
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Drops access unit delimiters, keeps SPS/PPS and puts them in front of every IDR that lacks them.
@@ -708,17 +906,18 @@ impl VideoEncoder for MfEncoder {
     fn encode(&mut self, frame: &FrameRef<'_>, force_key: bool) -> Result<Option<EncodedFrame>> {
         ensure_mf()?;
         let wait = Duration::from_millis((2000 / self.fps as u64).clamp(20, 200));
-        self.encode_inner(frame, force_key, wait)
+        let asked_key = force_key || self.force_next_key;
+        let out = self.encode_inner(frame, force_key, wait)?;
+        self.watch(asked_key, out.as_ref())?;
+        Ok(out)
     }
 
     fn set_bitrate(&mut self, bps: u32) {
-        if let Some(c) = &self.codec {
-            let _ = set_codec(
-                c,
-                &CODECAPI_AVEncCommonMeanBitRate,
-                VARIANT::from(bps.max(100_000)),
-            );
-        }
+        let _ = set_codec(
+            &self.codec,
+            &CODECAPI_AVEncCommonMeanBitRate,
+            VARIANT::from(bps.max(100_000)),
+        );
     }
 
     fn name(&self) -> &'static str {
@@ -728,20 +927,26 @@ impl VideoEncoder for MfEncoder {
 
 #[cfg(all(test, feature = "openh264"))]
 mod unit {
+    use super::super::fake_mft::{FakeHw, Fault};
     use super::*;
+    use crate::openh264_codec::OpenH264Decoder;
     use crate::openh264_codec::tests::{frame_ref, screen_frame};
+
+    fn cfg(width: u32, height: u32) -> EncoderConfig {
+        EncoderConfig {
+            width,
+            height,
+            fps: 30,
+            bitrate_bps: 2_000_000,
+            hardware: true,
+        }
+    }
 
     /// A Media Foundation encoder in the fallback wrapper hands over to OpenH264 (with a key frame) when the picture
     /// size changes and no hardware encoder takes the new size.
     #[test]
     fn windows_encoder_hands_over_on_size_change() {
-        let cfg = EncoderConfig {
-            width: 640,
-            height: 360,
-            fps: 30,
-            bitrate_bps: 2_000_000,
-            hardware: true,
-        };
+        let cfg = cfg(640, 360);
         let mf = match MfEncoder::new(&cfg, false) {
             Ok(e) => e,
             Err(e) => {
@@ -753,6 +958,7 @@ mod unit {
             hw: Some(mf),
             sw: None,
             cfg: cfg.clone(),
+            opener: Box::new(|c| MfEncoder::new(c, true)),
         };
         for t in 0..3 {
             let px = screen_frame(640, 360, t);
@@ -772,5 +978,144 @@ mod unit {
         println!("after resize: {}", enc.name());
         let sps = h264::parse_sps(h264::find_nal(&out.data, 7).unwrap()).unwrap();
         assert_eq!((sps.width, sps.height), (800, 450));
+    }
+
+    #[test]
+    fn windows_self_test_checks_the_sps() {
+        let mut sw = software(&cfg(640, 360)).unwrap();
+        let px = screen_frame(640, 360, 0);
+        let out = sw.encode(&frame_ref(&px, 640, 360), true).unwrap().unwrap();
+        check_sps(&out.data, 640, 360).unwrap();
+        assert!(check_sps(&out.data, 640, 368).is_err(), "padded size");
+        assert!(
+            check_sps(&[0, 0, 0, 1, 0x65, 0x88], 640, 360).is_err(),
+            "no SPS"
+        );
+    }
+
+    /// Encodes until OpenH264 took over or `frames` ran out; checks that every frame is decodable from the start
+    /// and that the first OpenH264 frame is a key frame. Returns the frame at which the encoder changed.
+    fn run(enc: &mut dyn VideoEncoder, from: u32, frames: u32, force_key: bool) -> Option<u32> {
+        let mut dec = OpenH264Decoder::new().unwrap();
+        let mut name = enc.name();
+        let mut switched = None;
+        let mut synced = false;
+        for t in from..from + frames {
+            let px = screen_frame(640, 360, t);
+            let out = enc
+                .encode(&frame_ref(&px, 640, 360), force_key)
+                .expect("the session never sees an encoder error");
+            if enc.name() != name {
+                name = enc.name();
+                switched = Some(t);
+                let out = out.as_ref().expect("OpenH264 answers right away");
+                assert!(
+                    out.key && h264::nal_types(&out.data).starts_with(&[7, 8]),
+                    "OpenH264 starts with a key frame"
+                );
+            }
+            if let Some(out) = out {
+                synced |= out.key;
+                assert!(synced, "frame {t}: no key frame before it");
+                let d = dec.decode(&out.data).unwrap().expect("decoded picture");
+                assert_eq!((d.width, d.height), (640, 360));
+            }
+            if switched.is_some() {
+                break;
+            }
+        }
+        switched
+    }
+
+    #[test]
+    fn windows_emulated_hardware_encoder_streams() {
+        let Some(hw) = FakeHw::new(2) else {
+            println!("SKIP: no Media Foundation software encoder");
+            return;
+        };
+        let opener = hw.opener();
+        let mut enc = open_with(&cfg(640, 360), opener).unwrap();
+        assert_eq!(enc.name(), "mediafoundation");
+        let mut keys = Vec::new();
+        let mut outputs = 0;
+        let mut dec = OpenH264Decoder::new().unwrap();
+        for t in 0..60 {
+            let px = screen_frame(640, 360, t);
+            if let Some(out) = enc.encode(&frame_ref(&px, 640, 360), t == 30).unwrap() {
+                if out.key {
+                    keys.push(t);
+                }
+                outputs += 1;
+                assert!(!keys.is_empty(), "frame {t} before the first key frame");
+                dec.decode(&out.data).unwrap().expect("decoded picture");
+            }
+        }
+        println!("{outputs} outputs, key frames at {keys:?}");
+        assert_eq!(enc.name(), "mediafoundation");
+        assert!(outputs >= 55, "{outputs} outputs");
+        assert_eq!(keys.len(), 2, "{keys:?}");
+        assert!((30..=33).contains(&keys[1]), "{keys:?}");
+        assert_eq!(hw.violations(), 0, "async contract kept");
+        assert!(hw.stream_changes() > 0, "the stream change was handled");
+    }
+
+    #[test]
+    fn windows_hardware_faults_at_open_use_openh264() {
+        for fault in [
+            Fault::RejectInputType,
+            Fault::FailInput,
+            Fault::ErrorEvent,
+            Fault::Stall,
+            Fault::SwallowOutput,
+            Fault::IgnoreKeyRequests,
+        ] {
+            let Some(hw) = FakeHw::new(1) else {
+                println!("SKIP: no Media Foundation software encoder");
+                return;
+            };
+            hw.set(fault);
+            let started = Instant::now();
+            let mut enc = open_with(&cfg(640, 360), hw.opener()).unwrap();
+            println!("{fault:?}: {} after {:?}", enc.name(), started.elapsed());
+            assert_eq!(enc.name(), "openh264", "{fault:?}");
+            assert_eq!(run(enc.as_mut(), 0, 10, false), None);
+        }
+    }
+
+    #[test]
+    fn windows_hardware_faults_while_encoding_switch_to_openh264() {
+        for after in [0, 20] {
+            for fault in [
+                Fault::FailInput,
+                Fault::FailOutput,
+                Fault::ErrorEvent,
+                Fault::Stall,
+                Fault::SwallowOutput,
+                Fault::IgnoreKeyRequests,
+            ] {
+                let Some(hw) = FakeHw::new(2) else {
+                    println!("SKIP: no Media Foundation software encoder");
+                    return;
+                };
+                let mut enc = open_with(&cfg(640, 360), hw.opener()).unwrap();
+                assert_eq!(enc.name(), "mediafoundation");
+                if after > 0 {
+                    assert_eq!(run(enc.as_mut(), 0, after, false), None);
+                }
+                hw.set(fault);
+                let started = Instant::now();
+                let ask_keys = fault == Fault::IgnoreKeyRequests;
+                let at = run(enc.as_mut(), after, 200, ask_keys);
+                println!(
+                    "{fault:?} after {after} frames: OpenH264 from frame {at:?}, {:?}",
+                    started.elapsed()
+                );
+                let at = at.unwrap_or_else(|| panic!("{fault:?}: still on the hardware encoder"));
+                assert!(started.elapsed() < Duration::from_secs(5), "{fault:?}");
+                assert!(at - after <= 40, "{fault:?}: {} frames", at - after);
+                assert_eq!(hw.violations(), 0, "{fault:?}: async contract kept");
+                assert!(hardware_resting());
+            }
+        }
     }
 }
