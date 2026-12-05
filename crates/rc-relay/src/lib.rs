@@ -330,12 +330,14 @@ type Body = Full<Bytes>;
 enum Route {
     Host {
         id: String,
+        relay_host: String,
     },
     Connect(Viewer),
     Accept {
         id: String,
         sid: String,
         sig: String,
+        relay_host: String,
     },
     BadRequest,
 }
@@ -447,9 +449,14 @@ impl Server {
             )
             .await;
             match route {
-                Route::Host { id } => hub.host(ws, id).await,
+                Route::Host { id, relay_host } => hub.host(ws, id, relay_host).await,
                 Route::Connect(v) => hub.viewer(ws, v).await,
-                Route::Accept { id, sid, sig } => hub.accept(ws, id, sid, sig).await,
+                Route::Accept {
+                    id,
+                    sid,
+                    sig,
+                    relay_host,
+                } => hub.accept(ws, id, sid, sig, relay_host).await,
                 Route::BadRequest => hub.bad_request(ws).await,
             }
         });
@@ -469,7 +476,10 @@ impl Server {
             return Route::BadRequest;
         }
         match path {
-            PATH_HOST => Route::Host { id },
+            PATH_HOST => Route::Host {
+                id,
+                relay_host: relay_host(headers),
+            },
             PATH_CONNECT => Route::Connect(Viewer {
                 id,
                 name: param(query, "name").unwrap_or_default(),
@@ -480,6 +490,7 @@ impl Server {
                 id,
                 sid: param(query, "sid").unwrap_or_default(),
                 sig: param(query, "sig").unwrap_or_default(),
+                relay_host: relay_host(headers),
             },
         }
     }
@@ -499,6 +510,23 @@ impl Server {
             }
         }
         peer.ip()
+    }
+}
+
+/// The `<relay-host>` signatures are checked against: the `Host` header, lowercase, without `:80` / `:443`.
+fn relay_host(headers: &HeaderMap) -> String {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    match host
+        .strip_suffix(":443")
+        .or_else(|| host.strip_suffix(":80"))
+    {
+        Some(h) => h.to_owned(),
+        None => host,
     }
 }
 

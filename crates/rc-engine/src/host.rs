@@ -565,7 +565,11 @@ async fn control_session(
     };
     let auth = ClientMsg::Auth {
         key: key.public_b64(),
-        sig: key.sign_b64(&rc_proto::keys::relay_auth_message(&id, &nonce)),
+        sig: key.sign_b64(&rc_proto::keys::relay_auth_message(
+            &relay::relay_host(&base),
+            &id,
+            &nonce,
+        )),
         name: cfg.device_name.clone(),
         os: Os::current().as_str().into(),
         ver: cfg.app_version.clone(),
@@ -673,8 +677,12 @@ async fn accept_inner(
     let cfg = inner.cfg.lock().clone();
     let id = inner.identity.id();
     let key = inner.identity.key();
-    let sig = URL_SAFE_NO_PAD.encode(key.sign(&rc_proto::keys::relay_accept_message(&id, sid)));
     let base = relay::normalize_relay_url(&cfg.relay_url).map_err(|e| e.to_string())?;
+    let sig = URL_SAFE_NO_PAD.encode(key.sign(&rc_proto::keys::relay_accept_message(
+        &relay::relay_host(&base),
+        &id,
+        sid,
+    )));
     let url = relay::endpoint(
         &base,
         rc_proto::relay::PATH_ACCEPT,
