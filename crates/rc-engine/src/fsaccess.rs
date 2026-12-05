@@ -16,7 +16,8 @@ const BLOCKED_IN_HOME: &[&str] = &["snap"];
 #[derive(Clone, Debug)]
 pub(crate) struct FileAccess {
     home: Option<PathBuf>,
-    /// Canonical allowed roots: home first, then the configured downloads folder.
+    /// Canonical allowed roots: home, and the configured downloads folder (shared as a whole even when it lies in a
+    /// folder of home that is not).
     roots: Vec<PathBuf>,
 }
 
@@ -33,7 +34,7 @@ impl FileAccess {
         let home = dirs::home_dir().and_then(|h| canonical(&h));
         let mut roots: Vec<PathBuf> = home.iter().cloned().collect();
         if let Some(d) = downloads.and_then(canonical)
-            && !roots.iter().any(|r| d.starts_with(r))
+            && !roots.contains(&d)
         {
             roots.push(d);
         }
@@ -62,7 +63,8 @@ impl FileAccess {
         let root = self
             .roots
             .iter()
-            .find(|r| resolved.starts_with(r))
+            .filter(|r| resolved.starts_with(r))
+            .max_by_key(|r| r.components().count())
             .ok_or_else(denied)?;
         let mut dir = root.clone();
         for c in resolved

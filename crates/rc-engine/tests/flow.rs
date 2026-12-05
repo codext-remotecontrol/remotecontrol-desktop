@@ -9,6 +9,9 @@ use common::relay::LinkShape;
 use common::*;
 use rc_engine::*;
 
+/// The two tests measure timing: run them one after the other.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// A small display, so the synthetic capturer itself easily makes 60 fps even in debug builds on slow runners.
 fn small_display(s: &mut SyntheticOptions) {
     let mut d = rc_media::synthetic::display();
@@ -63,6 +66,19 @@ async fn run(relay: &TestRelay, host: &Host, warmup: Duration, measure: Duration
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn long_rtt_still_reaches_full_frame_rate() {
+    let _serial = SERIAL.lock().await;
+    // What this machine makes without any delay (some CI runners can't do 60 fps at all).
+    let plain = TestRelay::start().await;
+    let host = start_host(&plain, |_, s| small_display(s)).await;
+    let base = run(
+        &plain,
+        &host,
+        Duration::from_secs(1),
+        Duration::from_secs(2),
+    )
+    .await;
+    host.service.shutdown().await;
+
     let one_way = Duration::from_millis(75);
     let relay = TestRelay::start_shaped(LinkShape {
         one_way,
@@ -78,11 +94,17 @@ async fn long_rtt_still_reaches_full_frame_rate() {
     )
     .await;
     eprintln!(
-        "150 ms RTT: {:.1} fps ({:.1} captured), window {} frames / {} bytes, capture->viewer p50 {:?} p95 {:?} max {:?}",
-        r.fps, r.captured_fps, r.window_frames, r.window_bytes, r.p50, r.p95, r.max
+        "150 ms RTT: {:.1} fps ({:.1} captured, {:.1} without delay), window {} frames / {} bytes, capture->viewer p50 {:?} p95 {:?} max {:?}",
+        r.fps, r.captured_fps, base.fps, r.window_frames, r.window_bytes, r.p50, r.p95, r.max
     );
     // A fixed window of 3 would allow 3 / 0.15 s = 20 fps.
-    assert!(r.fps >= 50.0, "{:.1} fps", r.fps);
+    let want = (base.fps * 0.85).min(50.0);
+    assert!(
+        r.fps >= want,
+        "{:.1} fps, {:.1} without delay",
+        r.fps,
+        base.fps
+    );
     assert!(r.window_frames >= 10, "window {}", r.window_frames);
     // Frames are tiny: the delay is the link's one-way delay plus little queueing.
     assert!(
@@ -95,6 +117,7 @@ async fn long_rtt_still_reaches_full_frame_rate() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn slow_uplink_does_not_build_a_queue() {
+    let _serial = SERIAL.lock().await;
     // 4 Mbit/s with 100 ms RTT; the host offers 50 KB frames at 60 fps (24 Mbit/s).
     let one_way = Duration::from_millis(50);
     let relay = TestRelay::start_shaped(LinkShape {
