@@ -54,9 +54,8 @@ impl RawViewer {
 
     async fn binary(ws: &mut Ws) -> Vec<u8> {
         loop {
-            match ws.next().await.unwrap().unwrap() {
-                Message::Binary(b) => return b.to_vec(),
-                _ => {}
+            if let Message::Binary(b) = ws.next().await.unwrap().unwrap() {
+                return b.to_vec();
             }
         }
     }

@@ -345,7 +345,10 @@ async fn chat_both_ways() {
             from: ChatFrom::Me,
             text,
             ..
-        } => Some(assert_eq!(text, "hi host")),
+        } => {
+            let _: () = assert_eq!(text, "hi host");
+            Some(())
+        }
         _ => None,
     })
     .await;
@@ -369,7 +372,10 @@ async fn chat_both_ways() {
             from: ChatFrom::Me,
             text,
             ..
-        } => Some(assert_eq!(text, "hello viewer")),
+        } => {
+            let _: () = assert_eq!(text, "hello viewer");
+            Some(())
+        }
         _ => None,
     })
     .await;
@@ -378,7 +384,10 @@ async fn chat_both_ways() {
             from: ChatFrom::Peer,
             text,
             ..
-        } => Some(assert_eq!(text, "hello viewer")),
+        } => {
+            let _: () = assert_eq!(text, "hello viewer");
+            Some(())
+        }
         _ => None,
     })
     .await;

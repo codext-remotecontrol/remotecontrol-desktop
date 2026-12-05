@@ -33,7 +33,10 @@ async fn one_time_and_permanent_password() {
     let (code, _) = wait_closed(&mut v).await;
     assert_eq!(code, CloseCode::ClosedByMe);
     next_matching(&mut host.events, T, "session ended", |e| match e {
-        HostEvent::SessionEnded { reason, .. } => Some(assert_eq!(reason, "closed-by-viewer")),
+        HostEvent::SessionEnded { reason, .. } => {
+            let _: () = assert_eq!(reason, "closed-by-viewer");
+            Some(())
+        }
         _ => None,
     })
     .await;

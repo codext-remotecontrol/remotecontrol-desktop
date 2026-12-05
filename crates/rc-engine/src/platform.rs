@@ -23,13 +23,15 @@ pub trait ClipboardAccess: Send + Sync {
 }
 
 type Factory<T> = Arc<dyn Fn() -> MResult<T> + Send + Sync>;
+type CapturerFactory = Arc<dyn Fn(&CaptureOptions) -> MResult<Box<dyn Capturer>> + Send + Sync>;
+type EncoderFactory = Arc<dyn Fn(&EncoderConfig) -> MResult<Box<dyn VideoEncoder>> + Send + Sync>;
 
 /// Factories for capture, coding, input, cursor and clipboard. Clone is cheap.
 #[derive(Clone)]
 pub struct Platform {
     pub displays: Factory<Vec<DisplayInfo>>,
-    pub open_capturer: Arc<dyn Fn(&CaptureOptions) -> MResult<Box<dyn Capturer>> + Send + Sync>,
-    pub open_encoder: Arc<dyn Fn(&EncoderConfig) -> MResult<Box<dyn VideoEncoder>> + Send + Sync>,
+    pub open_capturer: CapturerFactory,
+    pub open_encoder: EncoderFactory,
     pub open_decoder: Factory<Box<dyn VideoDecoder>>,
     pub open_injector: Factory<Box<dyn InputInjector>>,
     pub open_cursor_tracker: Factory<Box<dyn CursorTracker>>,

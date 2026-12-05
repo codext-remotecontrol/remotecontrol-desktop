@@ -464,22 +464,22 @@ impl Sender {
                 self.send_on(cur, &m).await;
             }
             TxCmd::SwitchTo(id) => {
-                if id != self.cur {
-                    if let Some((_, kind)) = self.links.get(&id).cloned() {
-                        let old = self.cur;
-                        if self.links.contains_key(&old) {
-                            self.send_on(
-                                old,
-                                &Msg::SwitchPath {
-                                    to: kind.to_proto(),
-                                },
-                            )
-                            .await;
-                        }
-                        self.cur = id;
-                        self.set_path(kind, false);
-                        tracing::debug!(?kind, "send path switched");
+                if id != self.cur
+                    && let Some((_, kind)) = self.links.get(&id).cloned()
+                {
+                    let old = self.cur;
+                    if self.links.contains_key(&old) {
+                        self.send_on(
+                            old,
+                            &Msg::SwitchPath {
+                                to: kind.to_proto(),
+                            },
+                        )
+                        .await;
                     }
+                    self.cur = id;
+                    self.set_path(kind, false);
+                    tracing::debug!(?kind, "send path switched");
                 }
             }
             TxCmd::Close { bye, done } => {
@@ -846,17 +846,17 @@ impl Receiver {
     }
 
     fn on_pong(&mut self, id: LinkId, t: u64) {
-        if let Some(link) = self.links.get_mut(&id) {
-            if link.probe.as_ref().is_some_and(|p| p.nonce == t) {
-                let probe = link.probe.take().expect("checked");
-                link.probed = true;
-                if let Some(r) = probe.result {
-                    let _ = r.send(true);
-                }
-                tracing::debug!(kind = ?link.kind, "direct link probed");
-                let _ = self.tx.send(TxCmd::SwitchTo(id));
-                return;
+        if let Some(link) = self.links.get_mut(&id)
+            && link.probe.as_ref().is_some_and(|p| p.nonce == t)
+        {
+            let probe = link.probe.take().expect("checked");
+            link.probed = true;
+            if let Some(r) = probe.result {
+                let _ = r.send(true);
             }
+            tracing::debug!(kind = ?link.kind, "direct link probed");
+            let _ = self.tx.send(TxCmd::SwitchTo(id));
+            return;
         }
         let now = self.now_us();
         if t <= now && now - t < 60_000_000 {

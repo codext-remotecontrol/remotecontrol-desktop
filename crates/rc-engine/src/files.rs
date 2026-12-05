@@ -409,16 +409,16 @@ async fn run_outgoing(
             if sent >= size {
                 break;
             }
-            if pos != sent {
-                if let Err(e) = file.seek(SeekFrom::Start(sent)).await {
-                    outbox
-                        .send(Msg::FileCancel {
-                            id,
-                            reason: "read error".into(),
-                        })
-                        .await;
-                    return p.fail(TransferStatus::Failed, e.to_string());
-                }
+            if pos != sent
+                && let Err(e) = file.seek(SeekFrom::Start(sent)).await
+            {
+                outbox
+                    .send(Msg::FileCancel {
+                        id,
+                        reason: "read error".into(),
+                    })
+                    .await;
+                return p.fail(TransferStatus::Failed, e.to_string());
             }
             let want = ((size - sent) as usize).min(CHUNK);
             let n = match read_chunk(&mut file, &mut buf[..want]).await {

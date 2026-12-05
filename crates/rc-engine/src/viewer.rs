@@ -558,6 +558,18 @@ async fn wait_paired(
     }
 }
 
+/// Resolves when the app asks to disconnect (or drops the session); other commands are dropped meanwhile.
+async fn until_disconnect(cmd_rx: &mut mpsc::UnboundedReceiver<ViewerCmd>) {
+    loop {
+        if matches!(
+            cmd_rx.recv().await,
+            None | Some(ViewerCmd::Command(SessionCommand::Disconnect))
+        ) {
+            return;
+        }
+    }
+}
+
 async fn recv_step(
     link: &mut Link,
     cmd_rx: &mut mpsc::UnboundedReceiver<ViewerCmd>,
@@ -567,15 +579,7 @@ async fn recv_step(
             crate::link::LinkEnd::Relay { code, reason } => relay_close(code, &reason),
             other => closed(CloseCode::Network, other.to_string()),
         }),
-        c = async { loop {
-            match cmd_rx.recv().await {
-                None | Some(ViewerCmd::Command(SessionCommand::Disconnect)) => return,
-                _ => {}
-            }
-        } } => {
-            let _ = c;
-            Err(closed(CloseCode::ClosedByMe, "disconnected"))
-        }
+        _ = until_disconnect(cmd_rx) => Err(closed(CloseCode::ClosedByMe, "disconnected")),
     }
 }
 
@@ -605,9 +609,7 @@ async fn connect_once(
             Ok(ws) => ws,
             Err(e) => return closed(CloseCode::Network, e.to_string()),
         },
-        _ = async { loop {
-            if matches!(cmd_rx.recv().await, None | Some(ViewerCmd::Command(SessionCommand::Disconnect))) { return; }
-        } } => return closed(CloseCode::ClosedByMe, "disconnected"),
+        _ = until_disconnect(cmd_rx) => return closed(CloseCode::ClosedByMe, "disconnected"),
     };
     if let Err(c) = wait_paired(&mut ws, cmd_rx).await {
         let _ = tokio::time::timeout(
@@ -641,15 +643,15 @@ async fn connect_once(
         }
     };
     let fingerprint = rc_proto::keys::fingerprint(&pending.host_key);
-    if let Some(pinned) = opts.known_hosts.get(&me.device_id) {
-        if pinned != pending.host_key {
-            me.shared.lock().offered_key = Some(pending.host_key);
-            link.close().await;
-            return closed(
-                CloseCode::HostKeyChanged,
-                format!("the computer's identity changed (new fingerprint {fingerprint})"),
-            );
-        }
+    if let Some(pinned) = opts.known_hosts.get(&me.device_id)
+        && pinned != pending.host_key
+    {
+        me.shared.lock().offered_key = Some(pending.host_key);
+        link.close().await;
+        return closed(
+            CloseCode::HostKeyChanged,
+            format!("the computer's identity changed (new fingerprint {fingerprint})"),
+        );
     }
     if let Err(e) = link.send(pending.packet.clone()).await {
         return closed(CloseCode::Network, e.to_string());
@@ -1067,13 +1069,13 @@ impl Live {
                     let clip = self.clip.clone();
                     let weak = Arc::downgrade(&self.me);
                     tokio::task::spawn_blocking(move || {
-                        if clip.apply_remote(&text) {
-                            if let Some(me) = weak.upgrade() {
-                                me.emit(SessionEvent::Clipboard {
-                                    direction: ClipboardDirection::Received,
-                                    kind: ClipboardKind::Text,
-                                });
-                            }
+                        if clip.apply_remote(&text)
+                            && let Some(me) = weak.upgrade()
+                        {
+                            me.emit(SessionEvent::Clipboard {
+                                direction: ClipboardDirection::Received,
+                                kind: ClipboardKind::Text,
+                            });
                         }
                     });
                 }
