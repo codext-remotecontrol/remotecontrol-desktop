@@ -13,6 +13,7 @@ import { useApp, useT } from '@/lib/store'
 import type { Quality, SessionCommand, SessionEvent } from '@/lib/types'
 import { VideoPipeline, type DecodeMode } from '@/lib/video/pipeline'
 import { AudioPlayer } from '@/lib/audio/player'
+import { Samples } from '@/lib/samples'
 import { applyEvent, applySnapshot, useSession } from './store'
 import { Toolbar, type ToolbarActions } from './Toolbar'
 import { StatusOverlay, type OverlayActions } from './StatusOverlay'
@@ -222,12 +223,27 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
     const keyboard = keyboardRef.current
     if (!surface || !keyboard) return
     let inputChain: Promise<void> = Promise.resolve()
+    // How long input takes from the DOM event until the engine has queued it for the network.
+    const lag = new Samples()
+    const report = () => {
+      const r = lag.take()
+      if (!r) return
+      void api.logMetric('input_to_engine_p50', r.p50)
+      void api.logMetric('input_to_engine_p95', r.p95)
+    }
     const c = new InputController({
       surface,
       keyboard,
       getRect: () => canvasRef.current?.getBoundingClientRect() ?? null,
       send: (events) => {
-        inputChain = inputChain.then(() => api.sessionInput(sessionId, events)).catch(() => {})
+        const at = performance.now()
+        inputChain = inputChain
+          .then(() => api.sessionInput(sessionId, events))
+          .then(() => {
+            lag.add(performance.now() - at)
+            if (lag.size >= 200) report()
+          })
+          .catch(() => {})
       },
       isMac,
       onReleaseFocus: () => toast(t('kb.released')),
@@ -240,6 +256,7 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
     return () => {
       c.destroy()
       controllerRef.current = null
+      report()
     }
   }, [sessionId])
 
