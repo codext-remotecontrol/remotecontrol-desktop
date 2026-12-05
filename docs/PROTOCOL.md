@@ -14,46 +14,58 @@ and a long-term Ed25519 **identity key**.
 
 Default relay: `wss://rc-relay.codext.de` (Cloudflare Worker + one Durable Object per device id, `relay/`).
 Self-hosting: the same Worker on your own Cloudflare account, or the standalone server `crates/rc-relay` (Docker).
-Both implementations follow this section exactly and must pass the same conformance tests.
+Both implementations follow this section exactly and must pass the same conformance tests
+(`crates/rc-relay/tests/conformance.rs`, also runnable against any relay with `RC_RELAY_URL`).
 
 All WebSocket control messages are JSON text frames `{"t": "...", ...}` (`rc_proto::relay`). Session payload is
-binary frames, forwarded verbatim. Max binary frame: 256 KiB (`rc_proto::wire::MAX_PACKET`); larger frames are
+binary frames, forwarded verbatim. Max frame: 256 KiB (`rc_proto::wire::MAX_PACKET` fits); larger frames are
 refused (close 4006).
 
 ### HTTP
 
 | Request | Answer |
 |---|---|
-| `GET /v1/health` | `200 {"ok":true,"version":"2.0.0"}` |
-| `GET /v1/presence?ids=123456789,987654321` (max 100 ids) | `200 {"123456789":{"online":true,"last_seen":1733400000000}, ...}` (unknown ids: `{"online":false,"last_seen":null}`) |
+| `GET /v1/health` | `200 {"ok":true,"version":"2.0.0"}`, with `Access-Control-Allow-Origin: *` |
+| `GET /v1/presence?ids=123456789,987654321` (max 100 ids) | `200 {"123456789":{"online":true,"last_seen":1733356800000}, ...}`. `last_seen` is the start (Unix ms) of the UTC day the host was last connected. Unknown or malformed ids: `{"online":false,"last_seen":null}`. More than 100 ids: `400`. Over the rate limit: `429 {"error":"rate_limited"}` |
 | anything else | `404` |
 
-CORS: `Access-Control-Allow-Origin: *` on the HTTP endpoints.
+Requests with an `Origin` header to `/v1/presence` or to the WebSocket endpoints get `403`. Native clients send
+none; this keeps web pages from using their visitors' browsers to scan ids or open sessions.
+
+### Relay host
+
+Signatures name the relay they are made for, so a relay can't replay them on another relay. `<relay-host>` is the
+host of the relay URL the client connects to, lowercase, with `:<port>` only when the port is not the scheme's
+default (443 for `wss`, 80 for `ws`): `rc-relay.codext.de`, `relay.example.com:8443`, `127.0.0.1:8080`, `[::1]:8080`
+(`rc_proto::keys::relay_host`). The relay checks signatures against the `Host` of the request (the Worker:
+the request URL's host; rc-relay: the `Host` header without `:80`/`:443`, or `--public-host` when a proxy
+rewrites it).
 
 ### Host control socket: `GET /v1/host?id=<id>` (WebSocket)
 
 1. Relay sends `{"t":"challenge","nonce":"<base64 of 32 random bytes>"}`.
 2. Host sends `{"t":"auth","key":"<base64 Ed25519 public key>","sig":"<base64 signature>","name":"Daniel's Mac","os":"macos","ver":"2.0.0"}`
-   where `sig` signs the UTF-8 bytes of `rc-relay-auth-v1:<id>:<nonce>` (`rc_proto::keys::relay_auth_message`).
-3. Relay verifies the signature.
+   where `sig` signs the UTF-8 bytes of `rc-relay-auth-v1:<relay-host>:<id>:<nonce>`
+   (`rc_proto::keys::relay_auth_message`). All five fields are strings.
+3. Relay verifies the signature (strict Ed25519; small-order keys are refused).
    * No key stored for this id yet: store it (the id is now claimed by this key), answer `{"t":"ok","claimed":true}`.
    * Stored key equals `key`: `{"t":"ok","claimed":false}`.
    * Different key: `{"t":"error","code":"id_taken"}`, close 4001. The host then generates a new id and retries.
    * Bad signature / malformed / no auth within 10 s: `{"t":"error","code":"bad_auth"}`, close 4003.
 4. Only one control socket per id: a newly authenticated socket replaces the old one (old gets close 4002 `replaced`).
 5. Keep-alive: host sends `{"t":"ping"}` every 25 s, relay answers `{"t":"pong"}` (the Worker answers with
-   `setWebSocketAutoResponse`, without waking the Durable Object).
+   `setWebSocketAutoResponse`, without waking the Durable Object). `{"t":"ping"}` works on every socket, also
+   before auth.
 6. Relay -> host when a viewer connects: `{"t":"incoming","sid":"<16 hex>","name":"<viewer name>","os":"<viewer os>","country":"DE"|null}`.
+   `name` is cut to 64 characters, `os` to 32. `country` comes from Cloudflare; rc-relay always sends `null`.
    The host answers by opening an accept socket (below). It may ignore it (the viewer times out).
-
-The relay stores per id: the public key, `last_seen` (updated on auth and on disconnect). Nothing else.
 
 ### Viewer session socket: `GET /v1/connect?id=<id>&name=<urlencoded>&os=<os>` (WebSocket)
 
 1. Host offline (no authenticated control socket): `{"t":"error","code":"offline"}`, close 4004.
-2. Rate limit: more than 30 connects per minute to one id, or more than 10 per minute from one IP to one id:
-   `{"t":"error","code":"rate_limited"}`, close 4008.
-3. Otherwise the relay creates a `sid`, sends `incoming` to the host and `{"t":"waiting","sid":"<sid>"}` to the viewer.
+2. Ten viewers already waiting for this host (not yet paired), or more than 10 connects from the client's IP to
+   this id in the last minute (see Limits): `{"t":"error","code":"rate_limited"}`, close 4008.
+3. Otherwise the relay creates a `sid`, sends `{"t":"waiting","sid":"<sid>"}` to the viewer and `incoming` to the host.
 4. If the host doesn't join within 20 s: `{"t":"error","code":"timeout"}`, close 4005.
 5. When paired, both sockets get `{"t":"paired"}`. From then on every binary frame from one side is forwarded to the
    other unchanged and in order. Text frames after pairing: `{"t":"ping"}` gets `{"t":"pong"}`, others are ignored.
@@ -61,15 +73,52 @@ The relay stores per id: the public key, `last_seen` (updated on auth and on dis
 
 ### Host session socket: `GET /v1/accept?id=<id>&sid=<sid>&sig=<base64url signature>` (WebSocket)
 
-`sig` signs `rc-relay-accept-v1:<id>:<sid>` with the identity key stored for `id` (base64url, no padding, because
-it is in a query string). Unknown/expired sid or bad signature: `{"t":"error","code":"bad_auth"}`, close 4003.
-On success both sockets of the pair get `{"t":"paired"}`.
+`sig` signs `rc-relay-accept-v1:<relay-host>:<id>:<sid>` (`rc_proto::keys::relay_accept_message`) with the identity
+key stored for `id` (base64url, no padding, because it is in a query string). Unknown/expired/already paired sid or
+bad signature: `{"t":"error","code":"bad_auth"}`, close 4003. On success both sockets of the pair get
+`{"t":"paired"}`.
+
+Malformed id on any WebSocket endpoint: `{"t":"error","code":"bad_request"}`, close 4006.
+
+### Limits
+
+Counted per client IP; IPv6 addresses count per /48.
+
+| What | Limit |
+|---|---|
+| `/v1/connect`, all ids together | 60 per minute |
+| `/v1/connect` to one id | 10 per minute |
+| `/v1/host` + `/v1/accept` together | 120 per minute |
+| `/v1/presence` | 30 per minute |
+| Viewers waiting for one host (per id, all IPs) | 10 at a time |
+
+WebSocket requests over a limit get `{"t":"error","code":"rate_limited"}`, close 4008; presence gets `429`.
+
+* Cloudflare relay: the per-IP limits over all ids are kept by one `Limiter` Durable Object per client IP (token
+  buckets in memory); Workers Rate Limiting in front of it only sheds floods. The per-id limits live in the id's
+  Durable Object.
+* rc-relay: all limits are exact (token buckets). In addition: at most 5 new ids per IP per hour (more:
+  `rate_limited`, 4008), at most 64 open WebSockets per IP (more: HTTP `429`), a global connection cap, and
+  refusals of unauthenticated requests (`bad_auth`, `id_taken`, `bad_request`, `rate_limited`) are sent after
+  ~3 s. Behind a reverse proxy it reads the client IP from the last `X-Forwarded-For` entry (`--trust-proxy`).
+
+### What the relay keeps
+
+* Stored per id: the public key that claimed it and `last_seen` as a UTC day. Nothing else is stored.
+* No logs of connections, IP addresses, ids or names. The Worker has Cloudflare invocation logs turned off and logs
+  only unexpected errors, without request details. Cloudflare itself still sees the traffic as the network
+  operator (TLS ends at Cloudflare; session content stays end-to-end encrypted).
+* In memory only, for rate limiting: the Worker keeps, per host, a 32-bit hash of each viewer IP for one minute
+  (with the host's control socket) and per-IP token buckets (in the `Limiter` Durable Object of that IP, and in
+  Workers Rate Limiting counters). rc-relay keeps per-IP counters for up to an hour (new ids) and open socket
+  counts.
+* Viewer `name`/`os` are passed to the host and not kept.
 
 ### Scaling notes (Cloudflare)
 
 * One Durable Object per device id (`idFromName(id)`); it holds that host's control socket and its live sessions.
   Thousands of idle hosts cost nothing thanks to WebSocket hibernation; each session only touches its host's DO.
-* `presence` fans out to the DOs of the requested ids (max 100).
+* `presence` fans out to the DOs of the requested ids (max 100), and is rate limited per IP.
 
 ## 2. Session
 
