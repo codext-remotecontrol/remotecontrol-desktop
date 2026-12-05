@@ -193,7 +193,7 @@ async fn viewer_reconnects_after_network_failure() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn approval_session_does_not_reconnect() {
+async fn approval_session_reconnects_and_asks_again() {
     let relay = TestRelay::start().await;
     let mut host = start_host(&relay, |_, _| {}).await;
     let mut v = connect(&relay, &host.id, |_| {});
@@ -206,11 +206,36 @@ async fn approval_session_does_not_reconnect() {
     host.service.respond(&rid, true, None);
     wait_status(&mut v, SessionStatus::Connected).await;
     relay.kill_sessions();
-    let (code, _) = wait_closed(&mut v).await;
-    assert!(
-        matches!(code, CloseCode::Network | CloseCode::PeerLeft),
-        "{code:?}"
-    );
+    wait_status(&mut v, SessionStatus::Reconnecting).await;
+    // the same window asks again
+    let sas = match wait_status(&mut v, SessionStatus::AwaitingApproval).await {
+        SessionEvent::Status { sas, .. } => sas.unwrap(),
+        _ => unreachable!(),
+    };
+    let rid = next_matching(&mut host.events, T, "second request", |e| match e {
+        HostEvent::IncomingRequest { request_id } => Some(request_id.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(host.service.incoming(&rid).unwrap().sas, sas);
+    host.service.respond(&rid, true, None);
+    wait_status(&mut v, SessionStatus::Connected).await;
+
+    // a one-time password session reconnects by asking too (the password was used up)
+    v.session.disconnect();
+    wait_closed(&mut v).await;
+    let otp = host.service.one_time_password().unwrap();
+    let mut v = connect(&relay, &host.id, |o| o.password = Some(otp));
+    wait_status(&mut v, SessionStatus::Connected).await;
+    relay.kill_sessions();
+    wait_status(&mut v, SessionStatus::AwaitingApproval).await;
+    let rid = next_matching(&mut host.events, T, "approval after otp", |e| match e {
+        HostEvent::IncomingRequest { request_id } => Some(request_id.clone()),
+        _ => None,
+    })
+    .await;
+    host.service.respond(&rid, true, None);
+    wait_status(&mut v, SessionStatus::Connected).await;
     host.service.shutdown().await;
 }
 

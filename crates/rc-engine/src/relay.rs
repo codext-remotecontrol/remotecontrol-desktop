@@ -62,7 +62,11 @@ pub fn normalize_relay_url(input: &str) -> Result<Url, RelayError> {
 
 /// The `<relay-host>` the relay signatures are bound to.
 pub(crate) fn relay_host(base: &Url) -> String {
-    rc_proto::keys::relay_host(base.host_str().unwrap_or_default(), base.port(), base.scheme() == "wss")
+    rc_proto::keys::relay_host(
+        base.host_str().unwrap_or_default(),
+        base.port(),
+        base.scheme() == "wss",
+    )
 }
 
 pub(crate) fn endpoint(base: &Url, path: &str, query: &[(&str, &str)]) -> Url {

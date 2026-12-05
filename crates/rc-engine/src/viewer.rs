@@ -419,6 +419,8 @@ async fn run(
     let mut ever_connected = false;
     let mut retries = 0u32;
     let mut retry_since: Option<Instant> = None;
+    // A one-time password works once; reconnects after it ask the host for approval instead.
+    let mut otp_used = false;
     loop {
         let Some(me) = inner.upgrade() else { break };
         me.status(if ever_connected {
@@ -426,16 +428,24 @@ async fn run(
         } else {
             SessionStatus::Connecting
         });
-        let mut connected = false;
-        let result = connect_once(&me, &opts, &platform, &mut cmd_rx, &mut connected).await;
-        if connected {
+        let mut connected = None;
+        let attempt_opts = if otp_used {
+            ViewerOptions {
+                password: None,
+                ..opts.clone()
+            }
+        } else {
+            opts.clone()
+        };
+        let result = connect_once(&me, &attempt_opts, &platform, &mut cmd_rx, &mut connected).await;
+        if let Some(mode) = connected {
             ever_connected = true;
             retries = 0;
             retry_since = None;
+            otp_used = mode == AuthMode::OneTimePassword;
         }
         let can_retry = opts.reconnect
             && ever_connected
-            && opts.password.is_some()
             && retryable(result.code)
             && retries < MAX_RECONNECTS
             && retry_since.is_none_or(|t| t.elapsed() < RECONNECT_WINDOW);
@@ -455,6 +465,7 @@ async fn run(
                 WaitEnd::Elapsed => continue,
                 WaitEnd::Stop => break,
                 WaitEnd::Cmd(c) => {
+                    otp_used &= !matches!(c, ViewerCmd::RetryWithPassword(_));
                     if !restart_cmd(&inner, &mut opts, c) {
                         break;
                     }
@@ -482,6 +493,7 @@ async fn run(
                 }
                 Some(c) => match c {
                     ViewerCmd::RetryWithPassword(_) | ViewerCmd::AcceptHostKey => {
+                        otp_used &= !matches!(c, ViewerCmd::RetryWithPassword(_));
                         if restart_cmd(&inner, &mut opts, c) {
                             retries = 0;
                             retry_since = None;
@@ -605,7 +617,7 @@ async fn connect_once(
     opts: &ViewerOptions,
     platform: &Platform,
     cmd_rx: &mut mpsc::UnboundedReceiver<ViewerCmd>,
-    connected: &mut bool,
+    connected: &mut Option<AuthMode>,
 ) -> Closed {
     let base = match relay::normalize_relay_url(&opts.relay_url) {
         Ok(b) => b,
@@ -740,7 +752,7 @@ async fn connect_once(
     if opts.known_hosts.get(&me.device_id).is_none() {
         opts.known_hosts.pin(&me.device_id, pending.host_key);
     }
-    *connected = true;
+    *connected = Some(mode.into());
     me.status(SessionStatus::Connected);
     let host = HostDetails {
         name: pending.host_info.name.clone(),

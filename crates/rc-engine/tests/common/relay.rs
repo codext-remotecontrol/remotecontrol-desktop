@@ -283,7 +283,11 @@ impl TestRelay {
         if rc_proto::id::normalize_id(&id).as_deref() != Some(id.as_str())
             || !rc_proto::keys::verify(
                 &key,
-                &rc_proto::keys::relay_auth_message(self.url.trim_start_matches("ws://"), &id, &nonce),
+                &rc_proto::keys::relay_auth_message(
+                    self.url.trim_start_matches("ws://"),
+                    &id,
+                    &nonce,
+                ),
                 &sig,
             )
         {
@@ -411,7 +415,11 @@ impl TestRelay {
             key.is_some_and(|k| {
                 rc_proto::keys::verify(
                     &k,
-                    &rc_proto::keys::relay_accept_message(self.url.trim_start_matches("ws://"), &id, &sid),
+                    &rc_proto::keys::relay_accept_message(
+                        self.url.trim_start_matches("ws://"),
+                        &id,
+                        &sid,
+                    ),
                     &sig,
                 )
             }) && st.pending.get(&sid).is_some_and(|(pid, _)| *pid == id)
