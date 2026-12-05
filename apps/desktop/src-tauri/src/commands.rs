@@ -133,7 +133,7 @@ pub async fn connect(
 pub async fn session_attach(
     backend: Backends<'_>,
     session_id: String,
-    events: Channel<SessionEvent>,
+    events: Channel<InvokeResponseBody>,
     video: Channel<InvokeResponseBody>,
 ) -> Result<SessionSnapshot> {
     backend.session_attach(session_id, SessionSink::new(events, video)).await

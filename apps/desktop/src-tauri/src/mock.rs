@@ -4,7 +4,7 @@ pub mod cursor;
 pub mod files;
 pub mod scene;
 mod session;
-mod store;
+pub mod store;
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;

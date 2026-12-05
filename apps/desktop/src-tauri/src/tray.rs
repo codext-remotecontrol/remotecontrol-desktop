@@ -212,6 +212,13 @@ pub fn update_state(app: &AppHandle, state: &AppState) {
     refresh(app, move |t| t.state = Some(state));
 }
 
+pub fn current_language(app: &AppHandle) -> Language {
+    match app.try_state::<TrayState>().map(|t| t.inner.lock().lang) {
+        Some(Lang::De) => Language::De,
+        _ => Language::En,
+    }
+}
+
 pub fn set_language(app: &AppHandle, language: Language) {
     refresh(app, move |t| t.lang = Lang::resolve(language));
 }

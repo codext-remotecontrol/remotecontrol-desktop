@@ -29,7 +29,7 @@ struct Recorded {
 impl Recorded {
     fn sink(self: &Arc<Self>) -> SessionSink {
         let rec = self.clone();
-        let events = Channel::<SessionEvent>::new(move |body| {
+        let events = Channel::<InvokeResponseBody>::new(move |body| {
             if let InvokeResponseBody::Json(json) = body {
                 rec.events.lock().push(serde_json::from_str(&json).unwrap());
             }

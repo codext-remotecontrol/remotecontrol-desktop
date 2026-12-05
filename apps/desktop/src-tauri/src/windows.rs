@@ -1,4 +1,7 @@
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
 
 use tauri::webview::Color;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -127,7 +130,29 @@ pub fn close_incoming_later(app: &AppHandle, request_id: String) {
     });
 }
 
+static HOST_SESSIONS_VISIBLE: AtomicBool = AtomicBool::new(false);
+static OVERLAY_LINGER: Mutex<Option<Instant>> = Mutex::new(None);
+const ERROR_LINGER: Duration = Duration::from_secs(10);
+
+/// Keeps the overlay visible for a while after a sharing error, even when no session is left.
+pub fn show_host_error(app: &AppHandle) {
+    *OVERLAY_LINGER.lock() = Some(Instant::now() + ERROR_LINGER);
+    if app.get_webview_window(HOST_OVERLAY).is_none()
+        && let Err(e) = open_host_overlay(app)
+    {
+        tracing::error!("could not open the host overlay: {e}");
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(ERROR_LINGER + Duration::from_millis(100)).await;
+        sync_host_overlay(&app, HOST_SESSIONS_VISIBLE.load(Ordering::Relaxed));
+    });
+}
+
 pub fn sync_host_overlay(app: &AppHandle, show: bool) {
+    HOST_SESSIONS_VISIBLE.store(show, Ordering::Relaxed);
+    let lingering = OVERLAY_LINGER.lock().is_some_and(|until| until > Instant::now());
+    let show = show || lingering;
     match (show, app.get_webview_window(HOST_OVERLAY)) {
         (true, None) => {
             if let Err(e) = open_host_overlay(app) {

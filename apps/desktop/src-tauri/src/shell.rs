@@ -1,4 +1,5 @@
 use tauri::{AppHandle, Emitter};
+use tauri_plugin_notification::NotificationExt;
 
 use crate::backend::{AppEvent, Shell};
 use crate::types::RequestIdPayload;
@@ -10,6 +11,7 @@ pub mod events {
     pub const INCOMING_CANCELLED: &str = "incoming-cancelled";
     pub const HOST_CHAT: &str = "host-chat";
     pub const HOST_FILE: &str = "host-file";
+    pub const HOST_ERROR: &str = "host-error";
 }
 
 /// Forwards backend events to every window and keeps the tray and the helper windows in sync.
@@ -47,6 +49,21 @@ impl Shell for TauriShell {
             }
             AppEvent::HostChat(chat) => self.send(events::HOST_CHAT, chat),
             AppEvent::HostFile(file) => self.send(events::HOST_FILE, file),
+            AppEvent::HostError(error) => {
+                windows::show_host_error(&self.app);
+                notify(&self.app, &error.message);
+                self.send(events::HOST_ERROR, error);
+            }
         }
+    }
+}
+
+fn notify(app: &AppHandle, message: &str) {
+    let title = match tray::current_language(app) {
+        crate::types::Language::De => "Bildschirm kann nicht geteilt werden",
+        _ => "This screen can't be shared",
+    };
+    if let Err(e) = app.notification().builder().title(title).body(message).show() {
+        tracing::warn!("could not show a notification: {e}");
     }
 }

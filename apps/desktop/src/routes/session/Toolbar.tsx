@@ -13,6 +13,8 @@ import {
   Minimize,
   Monitor,
   Scan,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
@@ -36,6 +38,7 @@ import { useApp, useT, type TFn } from '@/lib/store'
 import type { PathKind, Quality } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { useSession } from './store'
+import { audioPlaybackAvailable } from '@/lib/audio/player'
 
 export type ToolbarActions = {
   selectDisplay: (id: number) => void
@@ -43,6 +46,7 @@ export type ToolbarActions = {
   setQuality: (q: Quality, fps: number) => void
   toggleViewOnly: () => void
   toggleClipboard: () => void
+  toggleAudio: () => void
   sendCombo: (codes: string[]) => void
   sendSecureAttention: () => void
   togglePanel: (p: 'files' | 'chat') => void
@@ -278,6 +282,7 @@ function ToolbarContent({
           {clipboardSync ? <ClipboardCopy /> : <ClipboardX />}
         </TbButton>
       </Tip>
+      <SoundButton actions={actions} name={name} t={t} />
       <KeyboardPopover actions={actions} menuProps={menuProps} name={name} hostOs={host?.os} t={t} />
       <Sep />
       <Tip label={t('tb.files')}>
@@ -323,6 +328,36 @@ function ToolbarContent({
         </button>
       </Tip>
     </>
+  )
+}
+
+function SoundButton({ actions, name, t }: { actions: ToolbarActions; name: string; t: TFn }) {
+  const audioConfig = useSession((s) => s.audioConfig)
+  const audioOn = useSession((s) => s.audioOn)
+  const audioState = useSession((s) => s.audioState)
+  const allowed = useSession((s) => s.permissions?.audio ?? true)
+  const connected = useSession((s) => s.status === 'connected')
+  const playable = audioPlaybackAvailable() && audioState !== 'unavailable'
+  const usable = connected && playable && allowed && !!audioConfig
+  const label = !playable
+    ? t('tb.soundUnavailable')
+    : !allowed || !audioConfig
+      ? t('tb.soundNotShared', { name })
+      : audioOn
+        ? t('tb.soundOff')
+        : t('tb.sound')
+  return (
+    <Tip label={label}>
+      <TbButton
+        aria-label={label}
+        aria-pressed={audioOn}
+        pressed={audioOn && usable}
+        disabled={!usable}
+        onClick={actions.toggleAudio}
+      >
+        {audioOn && usable ? <Volume2 /> : <VolumeX />}
+      </TbButton>
+    </Tip>
   )
 }
 

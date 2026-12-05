@@ -1,7 +1,9 @@
 pub mod backend;
 pub mod commands;
+pub mod engine_backend;
 pub mod h264;
 pub mod mock;
+pub mod secrets;
 pub mod shell;
 pub mod tray;
 pub mod types;
@@ -49,17 +51,28 @@ fn sync_launch_at_login(app: &tauri::AppHandle, backend: BackendState) {
     });
 }
 
+fn use_mock_backend() -> bool {
+    std::env::var("RC_MOCK").is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
     let data_dir = app.path().app_data_dir().ok();
     let shell = Arc::new(shell::TauriShell::new(handle.clone()));
-    let backend: BackendState = Arc::new(mock::MockBackend::new(shell, data_dir));
-    let simulated_backend = true;
+    let simulated_backend = use_mock_backend();
+    let backend: BackendState = if simulated_backend {
+        tracing::info!("using the simulated backend (RC_MOCK)");
+        Arc::new(mock::MockBackend::new(shell, data_dir.map(|d| d.join("mock"))))
+    } else {
+        let data_dir = data_dir.ok_or("no application data folder")?;
+        let engine = tauri::async_runtime::block_on(async move { engine_backend::EngineBackend::new(shell, data_dir) })?;
+        Arc::new(engine)
+    };
     app.manage(backend.clone());
 
     let state = tauri::async_runtime::block_on(backend.app_state()).ok();
     let language = tauri::async_runtime::block_on(backend.get_settings()).map(|s| s.language).unwrap_or_default();
-    tray::init(&handle, state, language, simulated_backend || cfg!(debug_assertions))?;
+    tray::init(&handle, state, language, simulated_backend)?;
     sync_launch_at_login(&handle, backend);
 
     if !std::env::args().any(|a| a == BACKGROUND_ARG) {
@@ -128,8 +141,15 @@ pub fn run() {
 
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 fn on_run_event(app: &tauri::AppHandle, event: RunEvent) {
-    #[cfg(target_os = "macos")]
-    if let RunEvent::Reopen { .. } = event {
-        windows::show_main(app);
+    match event {
+        RunEvent::Exit => {
+            if let Some(backend) = app.try_state::<BackendState>() {
+                let backend = backend.inner().clone();
+                tauri::async_runtime::block_on(async move { backend.shutdown().await });
+            }
+        }
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => windows::show_main(app),
+        _ => {}
     }
 }

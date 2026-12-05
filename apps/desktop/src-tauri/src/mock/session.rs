@@ -61,6 +61,8 @@ struct Transfer {
 struct State {
     status: SessionStatus,
     sas: Option<String>,
+    code: Option<CloseCode>,
+    reason: Option<String>,
     host: Option<HostEvent>,
     video: Option<VideoConfig>,
     password: Option<String>,
@@ -163,6 +165,8 @@ impl Session {
             st: Mutex::new(State {
                 status: SessionStatus::Connecting,
                 sas: None,
+                code: None,
+                reason: None,
                 host: None,
                 video: None,
                 password: cfg.password,
@@ -219,6 +223,8 @@ impl Session {
             let mut st = self.st.lock();
             st.status = status;
             st.sas = sas.clone();
+            st.code = code;
+            st.reason = reason.map(str::to_string);
             if status != SessionStatus::Connected { st.video_stop.take() } else { None }
         };
         if let Some(stop) = stop {
@@ -435,6 +441,8 @@ impl Session {
             sas: st.sas.clone(),
             host: st.host.clone(),
             video: st.video.clone(),
+            code: st.code,
+            reason: st.reason.clone(),
         };
         if st.status == SessionStatus::Connected {
             let this = self.clone();

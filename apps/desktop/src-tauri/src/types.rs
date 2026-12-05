@@ -208,6 +208,47 @@ impl Default for Settings {
     }
 }
 
+impl Settings {
+    pub fn apply(&mut self, patch: SettingsPatch) {
+        if let Some(v) = patch.device_name {
+            self.device_name = v.trim().to_string();
+        }
+        if let Some(v) = patch.relay_url {
+            self.relay_url = v.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
+        }
+        if let Some(v) = patch.launch_at_login {
+            self.launch_at_login = v;
+        }
+        if let Some(v) = patch.accept_incoming {
+            self.accept_incoming = v;
+        }
+        if let Some(v) = patch.one_time_password {
+            self.one_time_password = v;
+        }
+        if let Some(v) = patch.direct_connections {
+            self.direct_connections = v;
+        }
+        if let Some(v) = patch.default_quality {
+            self.default_quality = v;
+        }
+        if let Some(v) = patch.default_permissions {
+            self.default_permissions = v;
+        }
+        if let Some(v) = patch.sync_clipboard {
+            self.sync_clipboard = v;
+        }
+        if let Some(v) = patch.theme {
+            self.theme = v;
+        }
+        if let Some(v) = patch.language {
+            self.language = v;
+        }
+        if let Some(v) = patch.auto_update {
+            self.auto_update = v;
+        }
+    }
+}
+
 /// `Partial<Settings>`: absent fields stay unchanged. `relayUrl: null` resets to the default relay.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -593,6 +634,10 @@ pub struct SessionSnapshot {
     pub host: Option<HostEvent>,
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "tagged_video")]
     pub video: Option<VideoConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<CloseCode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -619,6 +664,13 @@ pub struct HostChatEvent {
     pub from: ChatFrom,
     pub text: String,
     pub ts: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostErrorEvent {
+    pub session_id: Option<String>,
+    pub message: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -34,6 +34,8 @@ tauri-plugin-window-state = "2.5.1"
 tauri-plugin-notification = "2.8.1"
 tauri-plugin-clipboard-manager = "2.5.0"
 rc-proto.workspace = true
+rc-engine.workspace = true
+rc-media.workspace = true
 async-trait = "0.1"
 serde.workspace = true
 serde_json.workspace = true
@@ -48,4 +50,5 @@ png = "0.18"
 gethostname = "1.1"
 sys-locale = "0.3"
 dirs = "6"
+keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
