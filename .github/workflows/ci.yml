@@ -28,6 +28,14 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: apps/desktop/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
       - name: Linux packages
         if: runner.os == 'Linux'
         run: |
@@ -36,10 +44,18 @@ jobs:
             libx11-dev libxext-dev libxtst-dev libxfixes-dev libxrandr-dev libxcb1-dev libxcb-shm0-dev \
             libxcb-xfixes0-dev libxcb-xtest0-dev libxcb-randr0-dev libpipewire-0.3-dev libclang-dev nasm \
             libdbus-1-dev pkg-config xvfb
+      - name: Desktop UI
+        working-directory: apps/desktop
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm test
+          pnpm build
+        shell: bash
       - name: Test
-        run: cargo test --workspace --exclude remotecontrol --locked || cargo test --workspace --exclude remotecontrol
+        run: cargo test --workspace --locked || cargo test --workspace
         shell: bash
       - name: Clippy
-        run: cargo clippy --workspace --exclude remotecontrol -- -D warnings
+        run: cargo clippy --workspace -- -D warnings
         shell: bash
         continue-on-error: true

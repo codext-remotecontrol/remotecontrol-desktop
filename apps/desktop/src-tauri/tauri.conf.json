@@ -1,0 +1,111 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "RemoteControl",
+  "version": "2.0.0",
+  "identifier": "de.codext.remotecontrol",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "macOSPrivateApi": true,
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "RemoteControl",
+        "url": "index.html",
+        "width": 900,
+        "height": 600,
+        "minWidth": 760,
+        "minHeight": 520,
+        "center": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "visible": false,
+        "dragDropEnabled": false
+      }
+    ],
+    "security": {
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self' 'wasm-unsafe-eval'",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' data: blob:",
+        "font-src": "'self' data:",
+        "connect-src": "ipc: http://ipc.localhost",
+        "worker-src": "'self' blob:"
+      },
+      "devCsp": {
+        "default-src": "'self' http://localhost:1420",
+        "script-src": "'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' http://localhost:1420",
+        "style-src": "'self' 'unsafe-inline' http://localhost:1420",
+        "img-src": "'self' data: blob: http://localhost:1420",
+        "font-src": "'self' data: http://localhost:1420",
+        "connect-src": "ipc: http://ipc.localhost http://localhost:1420 ws://localhost:1420 ws://localhost:1421",
+        "worker-src": "'self' blob: http://localhost:1420"
+      },
+      "dangerousDisableAssetCspModification": ["style-src"]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg", "nsis", "deb", "rpm", "appimage"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "publisher": "Codext GmbH",
+    "copyright": "Copyright 2026 Codext GmbH",
+    "category": "Utility",
+    "homepage": "https://codext.de/remotecontrol",
+    "license": "MIT",
+    "shortDescription": "Fast, private remote desktop",
+    "longDescription": "RemoteControl lets you view and control another computer over the internet or your local network. Connections are end-to-end encrypted, work without accounts, and can be approved or protected with a password on the controlled computer.",
+    "macOS": {
+      "minimumSystemVersion": "13.0",
+      "hardenedRuntime": true,
+      "entitlements": "Entitlements.plist"
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["English", "German"],
+        "displayLanguageSelector": false
+      }
+    },
+    "linux": {
+      "deb": {
+        "depends": ["libayatana-appindicator3-1"],
+        "recommends": ["xdg-desktop-portal", "pipewire"],
+        "section": "net"
+      },
+      "rpm": {
+        "depends": ["libayatana-appindicator-gtk3"],
+        "recommends": ["xdg-desktop-portal", "pipewire"]
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERFNDNCMzJDQUZDMUU4MEUKUldRTzZNR3ZMTE5EM2xpR1NnZldFQWZsc0x5Wldhb0JrbnQ5OFMzN0cwLzZhOVp5ZXhaNVZuMDUK",
+      "endpoints": [
+        "https://github.com/codext-remotecontrol/remotecontrol-desktop/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

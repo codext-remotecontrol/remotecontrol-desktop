@@ -1,0 +1,1051 @@
+import type { ChannelLike, Transport } from '../transport'
+import { buildH264Packet, buildI420Packet } from '../video/header'
+import { formatId, normalizeId } from '../id'
+import { browserFileSizes } from '../platform'
+import type {
+  AppEvents,
+  AppState,
+  CloseCode,
+  DirEntry,
+  DisplayInfo,
+  FileTransfer,
+  HostEvent,
+  HostSession,
+  IncomingRequest,
+  InputEvent,
+  Os,
+  PathKind,
+  Permissions,
+  Quality,
+  SavedDevice,
+  SessionCommand,
+  SessionEvent,
+  SessionSnapshot,
+  SessionStatus,
+  Settings,
+  VideoConfigEvent,
+} from '../types'
+import { MockScreen } from './screen'
+
+type Listener = (payload: never) => void
+
+const flags = (() => {
+  const search = new URLSearchParams(window.location.search)
+  const hashQuery = window.location.hash.split('?')[1]
+  const fromHash = new URLSearchParams(hashQuery ?? '')
+  const raw = [search.get('mock'), fromHash.get('mock')].filter(Boolean).join(',')
+  const set = new Set(
+    raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  )
+  const get = (k: string) => search.get(k) ?? fromHash.get(k)
+  return { has: (k: string) => set.has(k), get }
+})()
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+const rand = (a: number, b: number) => a + Math.random() * (b - a)
+const randomDigits = (n: number) =>
+  Array.from({ length: n }, (_, i) =>
+    i === 0 ? 1 + Math.floor(Math.random() * 9) : Math.floor(Math.random() * 10),
+  ).join('')
+const hex = (n: number) => Array.from({ length: n }, () => Math.floor(Math.random() * 16).toString(16)).join('')
+const OTP_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789'
+const otp = () =>
+  Array.from({ length: 6 }, () => OTP_ALPHABET[Math.floor(Math.random() * OTP_ALPHABET.length)]).join('')
+const sas = () => String(Math.floor(Math.random() * 1_000_000)).padStart(6, '0')
+
+function err(code: string, message: string) {
+  return Object.assign(new Error(message), { code })
+}
+
+const now = Date.now()
+const HOUR = 3600_000
+
+const SEED_DEVICES: SavedDevice[] = [
+  {
+    id: '318204576',
+    name: 'Studio iMac',
+    os: 'macos',
+    lastConnected: now - 2 * HOUR,
+    hasPassword: true,
+    fingerprint: '7F3A 91C2 0B4E D815',
+    pinned: true,
+  },
+  {
+    id: '527913648',
+    name: 'Office PC',
+    os: 'windows',
+    lastConnected: now - 26 * HOUR,
+    hasPassword: false,
+    fingerprint: 'A0C4 5E19 77B2 3D60',
+    pinned: false,
+  },
+  {
+    id: '640172935',
+    name: 'Build Server',
+    os: 'linux',
+    lastConnected: now - 4 * 24 * HOUR,
+    hasPassword: true,
+    fingerprint: '19DE 0A77 C3F1 5B28',
+    pinned: false,
+  },
+  {
+    id: '771045280',
+    name: "Mom's Laptop",
+    os: 'windows',
+    lastConnected: now - 12 * 24 * HOUR,
+    hasPassword: false,
+    fingerprint: null,
+    pinned: false,
+  },
+  {
+    id: '905318267',
+    name: 'Design MacBook',
+    os: 'macos',
+    lastConnected: null,
+    hasPassword: false,
+    fingerprint: null,
+    pinned: false,
+  },
+]
+
+const defaultPermissions: Permissions = { control: true, clipboard: true, files: true, audio: true }
+
+function osForId(id: string, devices: SavedDevice[]): Os {
+  const d = devices.find((x) => x.id === id)
+  if (d?.os) return d.os
+  const last = Number(id[id.length - 1] ?? 0)
+  return (['macos', 'windows', 'linux'] as const)[last % 3]
+}
+
+function nameForId(id: string, devices: SavedDevice[]): string {
+  return devices.find((x) => x.id === id)?.name ?? formatId(id)
+}
+
+const HOME: Record<string, DirEntry[]> = (() => {
+  const t = (d: number) => now - d * 24 * HOUR
+  return {
+    '/Users/anna': [
+      { name: 'Desktop', isDir: true, size: 0, modified: t(0.2) },
+      { name: 'Documents', isDir: true, size: 0, modified: t(1) },
+      { name: 'Downloads', isDir: true, size: 0, modified: t(0.1) },
+      { name: 'Pictures', isDir: true, size: 0, modified: t(6) },
+      { name: 'Projects', isDir: true, size: 0, modified: t(2) },
+      { name: 'notes.md', isDir: false, size: 4_812, modified: t(0.5) },
+      { name: 'Quarterly Report.pdf', isDir: false, size: 2_481_334, modified: t(3) },
+    ],
+    '/Users/anna/Desktop': [
+      { name: 'Screenshot 2026-12-04.png', isDir: false, size: 1_204_221, modified: t(1) },
+      { name: 'todo.txt', isDir: false, size: 312, modified: t(0.3) },
+    ],
+    '/Users/anna/Documents': [
+      { name: 'Invoices', isDir: true, size: 0, modified: t(9) },
+      { name: 'Contract Codext.pdf', isDir: false, size: 389_120, modified: t(14) },
+      { name: 'Budget 2027.xlsx', isDir: false, size: 58_771, modified: t(2) },
+      { name: 'Travel plan.docx', isDir: false, size: 24_002, modified: t(30) },
+    ],
+    '/Users/anna/Documents/Invoices': [
+      { name: 'INV-2026-114.pdf', isDir: false, size: 91_442, modified: t(9) },
+      { name: 'INV-2026-115.pdf', isDir: false, size: 88_120, modified: t(4) },
+    ],
+    '/Users/anna/Downloads': [
+      { name: 'RemoteControl-2.0.0.dmg', isDir: false, size: 14_882_001, modified: t(0.1) },
+      { name: 'dataset.zip', isDir: false, size: 512_400_112, modified: t(5) },
+    ],
+    '/Users/anna/Pictures': [
+      { name: 'Holiday', isDir: true, size: 0, modified: t(40) },
+      { name: 'avatar.jpg', isDir: false, size: 340_115, modified: t(60) },
+    ],
+    '/Users/anna/Pictures/Holiday': [{ name: 'beach.heic', isDir: false, size: 3_200_441, modified: t(40) }],
+    '/Users/anna/Projects': [
+      { name: 'remotecontrol', isDir: true, size: 0, modified: t(0.05) },
+      { name: 'website', isDir: true, size: 0, modified: t(8) },
+    ],
+    '/Users/anna/Projects/remotecontrol': [
+      { name: 'Cargo.toml', isDir: false, size: 1_572, modified: t(0.05) },
+      { name: 'README.md', isDir: false, size: 726, modified: t(1) },
+    ],
+    '/Users/anna/Projects/website': [],
+  }
+})()
+
+class Bus {
+  private listeners = new Map<string, Set<Listener>>()
+  on(name: string, cb: Listener) {
+    let set = this.listeners.get(name)
+    if (!set) this.listeners.set(name, (set = new Set()))
+    set.add(cb)
+    return () => set!.delete(cb)
+  }
+  emit<K extends keyof AppEvents>(name: K, payload: AppEvents[K]) {
+    const copy = structuredClone(payload)
+    this.listeners.get(name)?.forEach((cb) => cb(copy as never))
+  }
+}
+
+type Freeze = 'connecting' | 'awaiting' | 'connected' | CloseCode | null
+
+class MockSession {
+  status: SessionStatus = 'connecting'
+  sas?: string
+  host?: HostEvent
+  video?: VideoConfigEvent
+  closeCode?: CloseCode
+  private events: ChannelLike<SessionEvent> | null = null
+  private videoCh: ChannelLike<ArrayBuffer> | null = null
+  private timers: ReturnType<typeof setTimeout>[] = []
+  private loop: ReturnType<typeof setInterval> | null = null
+  private screens = new Map<number, MockScreen>()
+  private display = 1
+  private seq = 0
+  private forceKey = true
+  private native = false
+  private quality: Quality = 'balanced'
+  private maxFps = 60
+  private lastInput = Date.now()
+  private cursor = { x: 0.5, y: 0.5 }
+  private shift = false
+  private wrongTries = 0
+  private keyAccepted = false
+  private transfers = new Map<number, FileTransfer>()
+  private nextTransfer = 1
+  private startedAt = performance.now()
+  private path: PathKind = 'relay'
+  private flowToken = 0
+  permissions: Permissions = { ...defaultPermissions }
+
+  constructor(
+    readonly id: string,
+    readonly deviceId: string,
+    readonly name: string,
+    readonly os: Os,
+    private password: string | undefined,
+    private readonly backend: MockBackend,
+    private readonly freeze: Freeze = null,
+  ) {}
+
+  attach(events: ChannelLike<SessionEvent>, video: ChannelLike<ArrayBuffer>): SessionSnapshot {
+    this.events = events
+    this.videoCh = video
+    this.forceKey = true
+    if (this.status === 'connected') this.replayConnected()
+    return {
+      sessionId: this.id,
+      deviceId: this.deviceId,
+      status: this.status,
+      sas: this.sas,
+      host: this.host,
+      video: this.video,
+    }
+  }
+
+  private emit(e: SessionEvent) {
+    this.events?.onmessage(structuredClone(e))
+  }
+
+  private later(ms: number, fn: () => void) {
+    this.timers.push(setTimeout(fn, ms))
+  }
+
+  private setStatus(status: SessionStatus, extra: { sas?: string; code?: CloseCode; reason?: string } = {}) {
+    this.status = status
+    this.sas = extra.sas
+    this.closeCode = extra.code
+    this.emit({ type: 'status', status, ...extra })
+    this.backend.syncViewerSessions()
+  }
+
+  start() {
+    const token = ++this.flowToken
+    const guard = (fn: () => void) => () => {
+      if (token === this.flowToken) fn()
+    }
+    this.setStatus('connecting')
+    if (this.freeze === 'connecting') return
+    if (this.freeze === 'awaiting') {
+      this.later(
+        300,
+        guard(() => this.setStatus('awaiting-approval', { sas: '482913' })),
+      )
+      return
+    }
+    if (this.freeze === 'connected') {
+      this.later(
+        200,
+        guard(() => this.connected('approved')),
+      )
+      return
+    }
+    if (this.freeze) {
+      const code = this.freeze
+      this.later(
+        300,
+        guard(() => this.setStatus('closed', { code })),
+      )
+      return
+    }
+    const last = this.deviceId[this.deviceId.length - 1]
+    this.later(
+      600,
+      guard(() => {
+        if (last === '0') {
+          this.later(
+            200,
+            guard(() => this.setStatus('closed', { code: 'offline' })),
+          )
+          return
+        }
+        this.setStatus('handshaking')
+        this.later(
+          400,
+          guard(() => this.afterHandshake(last, guard)),
+        )
+      }),
+    )
+  }
+
+  private afterHandshake(last: string, guard: (fn: () => void) => () => void) {
+    if (last === '1') {
+      const stored = this.backend.devices.find((d) => d.id === this.deviceId)?.hasPassword
+      if (!this.password && stored) return this.connected('permanent-password')
+      if (!this.password) return this.setStatus('closed', { code: 'password-required' })
+      if (this.wrongTries >= 5) return this.setStatus('closed', { code: 'locked-out' })
+      if (this.password !== 'demo') {
+        this.wrongTries++
+        return this.setStatus('closed', { code: this.wrongTries >= 5 ? 'locked-out' : 'wrong-password' })
+      }
+      return this.connected('permanent-password')
+    }
+    if (last === '2' && !this.keyAccepted) return this.setStatus('closed', { code: 'host-key-changed' })
+    if (last === '3') {
+      this.setStatus('awaiting-approval', { sas: sas() })
+      this.later(
+        4000,
+        guard(() => this.setStatus('closed', { code: 'denied' })),
+      )
+      return
+    }
+    if (this.password) return this.connected('one-time-password')
+    this.setStatus('awaiting-approval', { sas: sas() })
+    this.later(
+      2500,
+      guard(() => this.connected('approved')),
+    )
+  }
+
+  private displays(): DisplayInfo[] {
+    return [
+      {
+        id: 1,
+        name: this.os === 'windows' ? 'DELL U2723QE' : 'Studio Display',
+        width: 2560,
+        height: 1440,
+        scale: 2,
+        x: 0,
+        y: 0,
+        primary: true,
+      },
+      {
+        id: 2,
+        name: this.os === 'windows' ? 'Generic PnP Monitor' : 'LG UltraFine',
+        width: 1920,
+        height: 1080,
+        scale: 1,
+        x: 2560,
+        y: 0,
+        primary: false,
+      },
+      {
+        id: 3,
+        name: this.os === 'windows' ? 'LG 32UN880' : 'Pro Display XDR',
+        width: 3840,
+        height: 2160,
+        scale: 2,
+        x: 4480,
+        y: 0,
+        primary: false,
+      },
+    ]
+  }
+
+  private screen(): MockScreen {
+    let s = this.screens.get(this.display)
+    if (!s) {
+      const d = this.displays().find((x) => x.id === this.display)!
+      s = new MockScreen(d.width, d.height, this.os, this.name)
+      this.screens.set(this.display, s)
+    }
+    return s
+  }
+
+  private connected(authMode: HostEvent['authMode']) {
+    this.startedAt = performance.now()
+    this.path = 'relay'
+    this.host = {
+      type: 'host',
+      name: this.name,
+      os: this.os,
+      hostname: this.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') + (this.os === 'macos' ? '.local' : ''),
+      displays: this.displays(),
+      activeDisplay: this.display,
+      permissions: this.permissions,
+      authMode,
+      fingerprint: this.backend.devices.find((d) => d.id === this.deviceId)?.fingerprint ?? '4C1E 8A02 F7B3 61D9',
+    }
+    const d = this.displays().find((x) => x.id === this.display)!
+    this.video = { type: 'video-config', display: d.id, width: d.width, height: d.height, codec: 'h264' }
+    this.setStatus('connected')
+    this.replayConnected()
+    this.backend.markConnected(this.deviceId, this.os, this.host.fingerprint)
+    this.startLoop()
+    this.later(3000, () => {
+      if (this.backend.settings.directConnections) this.path = 'lan'
+    })
+  }
+
+  private replayConnected() {
+    if (this.host) this.emit(this.host)
+    if (this.video) this.emit(this.video)
+    this.emit({ type: 'permissions', permissions: this.permissions })
+    void this.sendCursorShape()
+    this.forceKey = true
+  }
+
+  private async sendCursorShape() {
+    const png = await arrowCursorPng()
+    this.emit({ type: 'cursor-shape', id: 1, width: 64, height: 64, hotX: 10, hotY: 6, png })
+    this.emit({ type: 'cursor-ref', id: 1 })
+    this.emit({ type: 'cursor-pos', x: this.cursor.x, y: this.cursor.y, visible: true })
+  }
+
+  private startLoop() {
+    if (this.loop) clearInterval(this.loop)
+    let lastStats = 0
+    let bytes = 0
+    let idlePhase = 0
+    this.loop = setInterval(() => {
+      if (this.status !== 'connected') return
+      const t = Date.now()
+      const s = this.screen()
+      s.tick(t)
+      if (this.native) {
+        const f = s.takeI420(this.forceKey)
+        if (f) {
+          this.forceKey = false
+          const pkt = buildI420Packet(
+            this.seq++,
+            Math.round((performance.now() - this.startedAt) * 1000),
+            f.width,
+            f.height,
+            f.y,
+            f.u,
+            f.v,
+          )
+          this.videoCh?.onmessage(pkt.buffer as ArrayBuffer)
+          bytes += pkt.byteLength / 20
+        }
+      } else {
+        const out = s.encode(this.forceKey)
+        if (out) {
+          this.forceKey = false
+          const pkt = buildH264Packet(
+            this.seq++,
+            out.key,
+            Math.round((performance.now() - this.startedAt) * 1000),
+            out.data,
+          )
+          this.videoCh?.onmessage(pkt.buffer as ArrayBuffer)
+          bytes += out.key ? pkt.byteLength / 40 : pkt.byteLength / 8
+        }
+      }
+      if (t - this.lastInput > 5000) {
+        idlePhase += 0.02
+        this.cursor = { x: 0.5 + 0.18 * Math.cos(idlePhase), y: 0.45 + 0.12 * Math.sin(idlePhase * 1.3) }
+        this.emit({ type: 'cursor-pos', x: this.cursor.x, y: this.cursor.y, visible: true })
+      }
+      if (t - lastStats >= 1000) {
+        const base = this.quality === 'speed' ? 60 : this.quality === 'quality' ? 30 : 48
+        const fps = Math.min(this.maxFps, Math.round(base + rand(-3, 2)))
+        const kbps = Math.round(
+          Math.max((bytes * 8) / 1000, 0) +
+            (this.quality === 'quality' ? 9800 : this.quality === 'speed' ? 3200 : 6400) +
+            rand(-400, 400),
+        )
+        const rtt = this.path === 'relay' ? Math.round(rand(19, 27)) : Math.round(rand(3, 6))
+        this.emit({
+          type: 'stats',
+          fps,
+          kbps,
+          rttMs: rtt,
+          path: this.path,
+          encoder:
+            this.os === 'windows' ? 'Media Foundation H.264' : this.os === 'macos' ? 'VideoToolbox H.264' : 'OpenH264',
+        })
+        lastStats = t
+        bytes = 0
+      }
+    }, 1000 / 30)
+  }
+
+  input(events: InputEvent[]) {
+    if (this.status !== 'connected' || !this.permissions.control) return
+    this.lastInput = Date.now()
+    for (const e of events) {
+      if (e.t === 'move') {
+        this.cursor = { x: e.x, y: e.y }
+        this.emit({ type: 'cursor-pos', x: e.x, y: e.y, visible: true })
+      } else if (e.t === 'key') {
+        if (e.code.startsWith('Shift')) this.shift = e.down
+        else if (e.down) this.screen().key(e.code, this.shift)
+      } else if (e.t === 'text') {
+        this.screen().text(e.text)
+      } else if (e.t === 'release-all') {
+        this.shift = false
+      }
+    }
+  }
+
+  command(c: SessionCommand) {
+    switch (c.t) {
+      case 'select-display': {
+        const d = this.displays().find((x) => x.id === c.id)
+        if (!d) return
+        this.display = d.id
+        this.video = { type: 'video-config', display: d.id, width: d.width, height: d.height, codec: 'h264' }
+        if (this.host) this.host = { ...this.host, activeDisplay: d.id }
+        this.emit(this.video)
+        this.forceKey = true
+        break
+      }
+      case 'quality':
+        this.quality = c.quality
+        this.maxFps = c.maxFps
+        break
+      case 'keyframe':
+        this.forceKey = true
+        break
+      case 'decode-mode':
+        this.native = c.mode === 'native'
+        this.forceKey = true
+        break
+      case 'clipboard-sync':
+        if (c.enabled) this.later(12_000, () => this.emit({ type: 'clipboard', direction: 'received', kind: 'text' }))
+        break
+      case 'chat':
+        this.emit({ type: 'chat', from: 'me', text: c.text, ts: Date.now() })
+        this.later(1500, () => this.emit({ type: 'chat', from: 'peer', text: replyTo(c.text), ts: Date.now() }))
+        break
+      case 'list-dir': {
+        const path = c.path === '' ? '/Users/anna' : c.path.replace(/\/+$/, '')
+        const entries = HOME[path]
+        this.later(150, () =>
+          this.emit({
+            type: 'dir-listing',
+            req: c.req,
+            path,
+            entries: entries ?? [],
+            error: entries ? null : 'No such folder',
+          }),
+        )
+        break
+      }
+      case 'fetch-file': {
+        const name = c.path.split('/').pop() ?? 'file'
+        const entry = Object.values(HOME)
+          .flat()
+          .find((e) => e.name === name)
+        this.runTransfer(name, entry?.size ?? 1_000_000, 'download', `~/Downloads/${name}`)
+        break
+      }
+      case 'send-files':
+        for (const p of c.paths) {
+          const name = p.split(/[\\/]/).pop() ?? p
+          this.runTransfer(name, browserFileSizes.get(name) ?? Math.round(rand(200_000, 60_000_000)), 'upload')
+        }
+        break
+      case 'cancel-file': {
+        const t = this.transfers.get(c.id)
+        if (t && (t.status === 'active' || t.status === 'waiting')) {
+          t.status = 'cancelled'
+          this.emit({ type: 'file', transfer: { ...t } })
+        }
+        break
+      }
+      case 'disconnect':
+        this.stop()
+        this.setStatus('closed', { code: 'closed-by-me' })
+        break
+      case 'audio':
+        break
+    }
+  }
+
+  private runTransfer(name: string, size: number, direction: FileTransfer['direction'], path?: string) {
+    const t: FileTransfer = { id: this.nextTransfer++, name, size, transferred: 0, direction, status: 'waiting', path }
+    this.transfers.set(t.id, t)
+    this.emit({ type: 'file', transfer: { ...t } })
+    const speed = 22_000_000
+    this.later(300, () => {
+      if (t.status !== 'waiting') return
+      t.status = 'active'
+      const iv = setInterval(() => {
+        if (t.status !== 'active') return clearInterval(iv)
+        t.transferred = Math.min(t.size, t.transferred + speed / 10 + rand(0, speed / 20))
+        if (t.transferred >= t.size) {
+          t.status = 'done'
+          clearInterval(iv)
+        }
+        this.emit({ type: 'file', transfer: { ...t } })
+      }, 100)
+      this.timers.push(iv as unknown as ReturnType<typeof setTimeout>)
+    })
+  }
+
+  retry(password: string) {
+    this.stop()
+    this.password = password
+    this.start()
+  }
+
+  acceptKey() {
+    this.keyAccepted = true
+    this.stop()
+    this.start()
+  }
+
+  stop() {
+    this.flowToken++
+    this.timers.forEach((t) => clearTimeout(t))
+    this.timers = []
+    if (this.loop) clearInterval(this.loop)
+    this.loop = null
+  }
+}
+
+function replyTo(text: string) {
+  const t = text.toLowerCase()
+  if (t.includes('?')) return 'Good question, give me a second.'
+  if (t.startsWith('hi') || t.startsWith('hello') || t.startsWith('hallo')) return 'Hi! I can see you now.'
+  return 'Thanks, got it.'
+}
+
+let cursorPng: Promise<string> | null = null
+function arrowCursorPng(): Promise<string> {
+  if (cursorPng) return cursorPng
+  cursorPng = (async () => {
+    const c = document.createElement('canvas')
+    c.width = 64
+    c.height = 64
+    const ctx = c.getContext('2d')!
+    ctx.scale(2, 2)
+    const path = new Path2D('M5 3 L5 25 L10.5 19.8 L14.2 28.4 L18 26.8 L14.4 18.4 L21.6 18.4 Z')
+    ctx.lineJoin = 'round'
+    ctx.lineWidth = 2.2
+    ctx.strokeStyle = '#ffffff'
+    ctx.shadowColor = 'rgba(0,0,0,0.35)'
+    ctx.shadowBlur = 2
+    ctx.shadowOffsetY = 0.6
+    ctx.stroke(path)
+    ctx.shadowColor = 'transparent'
+    ctx.fillStyle = '#000000'
+    ctx.fill(path)
+    return c.toDataURL('image/png')
+  })()
+  return cursorPng
+}
+
+export class MockBackend {
+  readonly bus = new Bus()
+  settings: Settings
+  devices: SavedDevice[]
+  private state: AppState
+  private sessions = new Map<string, MockSession>()
+  private requests = new Map<string, IncomingRequest & { timer: ReturnType<typeof setTimeout> }>()
+  private hostSessions: HostSession[] = []
+
+  constructor() {
+    const lang = flags.get('lang')
+    this.settings = {
+      deviceName: "Anna's MacBook Pro",
+      relayUrl: null,
+      launchAtLogin: true,
+      acceptIncoming: 'ask',
+      oneTimePassword: true,
+      directConnections: true,
+      defaultQuality: 'balanced',
+      defaultPermissions: { ...defaultPermissions },
+      syncClipboard: true,
+      theme: flags.has('dark') ? 'dark' : flags.has('light') ? 'light' : 'system',
+      language: lang === 'de' || lang === 'en' ? lang : 'system',
+      autoUpdate: !flags.has('update'),
+    }
+    this.devices = flags.has('empty') ? [] : SEED_DEVICES.map((d) => ({ ...d }))
+    const os = (flags.get('os') as Os | null) ?? 'macos'
+    const needsPerms = flags.has('permissions') && os === 'macos'
+    this.state = {
+      deviceId: '482913305',
+      deviceName: this.settings.deviceName,
+      version: '2.0.0',
+      os,
+      relay: { url: 'wss://rc-relay.codext.de', custom: false, status: 'connecting' },
+      oneTimePassword: 'k7m2xq',
+      permanentPasswordSet: false,
+      permissions: {
+        screenRecording: os !== 'macos' ? 'not-needed' : needsPerms ? 'denied' : 'granted',
+        accessibility: os !== 'macos' ? 'not-needed' : needsPerms ? 'unknown' : 'granted',
+      },
+      hostSessions: [],
+      viewerSessions: [],
+    }
+    const offline = flags.has('offline')
+    setTimeout(
+      () => {
+        this.state.relay = offline
+          ? { ...this.state.relay, status: 'offline', error: 'No internet connection' }
+          : { ...this.state.relay, status: 'online', error: undefined }
+        this.publish()
+      },
+      flags.has('instant') ? 0 : 900,
+    )
+    if (flags.has('host')) setTimeout(() => this.addHostSession(), 50)
+  }
+
+  private publish() {
+    this.state.hostSessions = this.hostSessions.map((h) => ({ ...h }))
+    this.bus.emit('app-state', this.state)
+  }
+
+  syncViewerSessions() {
+    this.state.viewerSessions = [...this.sessions.values()]
+      .filter((s) => s.status !== 'closed')
+      .map((s) => ({ sessionId: s.id, deviceId: s.deviceId, name: s.name }))
+    this.publish()
+  }
+
+  markConnected(id: string, os: Os, fingerprint: string) {
+    const d = this.devices.find((x) => x.id === id)
+    if (d) {
+      d.lastConnected = Date.now()
+      d.os = os
+      d.fingerprint = fingerprint
+    }
+  }
+
+  private session(id: string): MockSession {
+    let s = this.sessions.get(id)
+    if (!s) {
+      const m = /^demo(?:-([a-z-]+))?$/.exec(id)
+      if (m) {
+        const scenario = m[1] ?? 'connected'
+        const freeze: Freeze =
+          scenario === 'awaiting'
+            ? 'awaiting'
+            : scenario === 'connecting'
+              ? 'connecting'
+              : scenario === 'connected'
+                ? 'connected'
+                : (scenario as CloseCode)
+        const os = (flags.get('hostos') as Os | null) ?? 'macos'
+        const demo = this.devices.find((d) => d.os === os) ?? SEED_DEVICES[0]
+        s = new MockSession(id, demo.id, demo.name, os, undefined, this, freeze)
+      } else {
+        const deviceId = normalizeId(id.split('-')[0]) ?? '318204576'
+        s = new MockSession(
+          id,
+          deviceId,
+          nameForId(deviceId, this.devices),
+          osForId(deviceId, this.devices),
+          undefined,
+          this,
+        )
+      }
+      this.sessions.set(id, s)
+      s.start()
+    }
+    return s
+  }
+
+  private addHostSession(): HostSession {
+    const h: HostSession = {
+      sessionId: hex(16),
+      viewerName: "Daniel's MacBook Pro",
+      viewerOs: 'macos',
+      viewerDeviceId: '204718593',
+      startedAt: Date.now() - (flags.has('host') ? 192_000 : 0),
+      authMode: 'approved',
+      permissions: { ...this.settings.defaultPermissions },
+      path: 'relay',
+    }
+    this.hostSessions.push(h)
+    this.publish()
+    setTimeout(() => {
+      h.path = 'lan'
+      this.publish()
+    }, 3000)
+    setTimeout(
+      () =>
+        this.bus.emit('host-chat', {
+          sessionId: h.sessionId,
+          from: 'peer',
+          text: "Hi! I'm connected now.",
+          ts: Date.now(),
+        }),
+      2000,
+    )
+    return h
+  }
+
+  async handle(cmd: string, a: Record<string, unknown>): Promise<unknown> {
+    await sleep(rand(8, 30))
+    switch (cmd) {
+      case 'app_state':
+        return structuredClone({ ...this.state, hostSessions: this.hostSessions })
+      case 'get_settings':
+        return structuredClone(this.settings)
+      case 'update_settings': {
+        const patch = a.patch as Partial<Settings>
+        this.settings = { ...this.settings, ...patch }
+        if (patch.deviceName !== undefined) this.state.deviceName = patch.deviceName
+        if (patch.oneTimePassword !== undefined) this.state.oneTimePassword = patch.oneTimePassword ? otp() : null
+        if (patch.relayUrl !== undefined) {
+          this.state.relay = {
+            url: patch.relayUrl ?? 'wss://rc-relay.codext.de',
+            custom: !!patch.relayUrl,
+            status: 'connecting',
+          }
+          this.publish()
+          setTimeout(() => {
+            this.state.relay = { ...this.state.relay, status: 'online' }
+            this.publish()
+          }, 1000)
+        }
+        this.publish()
+        return structuredClone(this.settings)
+      }
+      case 'refresh_one_time_password':
+        this.state.oneTimePassword = otp()
+        this.publish()
+        return this.state.oneTimePassword
+      case 'set_permanent_password':
+        this.state.permanentPasswordSet = !!a.password
+        this.publish()
+        return null
+      case 'test_relay': {
+        const url = String(a.url)
+        await sleep(350)
+        if (!/^wss?:\/\/[^\s/]+/.test(url)) return { ok: false, error: 'Invalid URL' }
+        if (url.includes('offline')) return { ok: false, error: 'Connection refused' }
+        return { ok: true, latencyMs: Math.round(rand(18, 60)) }
+      }
+      case 'request_permission': {
+        const kind = a.kind as 'screenRecording' | 'accessibility'
+        setTimeout(() => {
+          this.state.permissions = { ...this.state.permissions, [kind]: 'granted' }
+          this.publish()
+        }, 1500)
+        return null
+      }
+      case 'open_permission_settings':
+        return null
+      case 'copy_text':
+        await navigator.clipboard?.writeText(String(a.text)).catch(() => {})
+        return null
+      case 'list_devices':
+        return structuredClone(this.devices)
+      case 'save_device': {
+        const id = normalizeId(String(a.id))
+        if (!id) throw err('invalid-id', 'Invalid ID')
+        let d = this.devices.find((x) => x.id === id)
+        if (!d) {
+          d = {
+            id,
+            name: formatId(id),
+            os: null,
+            lastConnected: null,
+            hasPassword: false,
+            fingerprint: null,
+            pinned: false,
+          }
+          this.devices.push(d)
+        }
+        if (typeof a.name === 'string' && a.name.trim()) d.name = a.name.trim()
+        if (a.password !== undefined) d.hasPassword = !!a.password
+        if (typeof a.pinned === 'boolean') d.pinned = a.pinned
+        return structuredClone(d)
+      }
+      case 'remove_device':
+        this.devices = this.devices.filter((d) => d.id !== a.id)
+        return null
+      case 'presence': {
+        const out: Record<string, { online: boolean; lastSeen: number | null }> = {}
+        for (const id of a.ids as string[]) {
+          const offline = id.endsWith('0')
+          out[id] = { online: !offline, lastSeen: offline ? Date.now() - 5 * HOUR : Date.now() }
+        }
+        return out
+      }
+      case 'connect': {
+        const id = normalizeId(String(a.id))
+        if (!id) throw err('invalid-id', 'This ID is not valid.')
+        if (this.state.relay.status !== 'online') throw err('offline', 'You are offline.')
+        const sid = `${id}-${hex(6)}`
+        let d = this.devices.find((x) => x.id === id)
+        if (!d) {
+          d = {
+            id,
+            name: formatId(id),
+            os: null,
+            lastConnected: Date.now(),
+            hasPassword: false,
+            fingerprint: null,
+            pinned: false,
+          }
+          this.devices.push(d)
+        }
+        d.lastConnected = Date.now()
+        if (a.remember && a.password) d.hasPassword = true
+        const s = new MockSession(
+          sid,
+          id,
+          nameForId(id, this.devices),
+          osForId(id, this.devices),
+          (a.password as string) || undefined,
+          this,
+        )
+        this.sessions.set(sid, s)
+        s.start()
+        window.location.hash = `#/session/${sid}`
+        return { sessionId: sid }
+      }
+      case 'session_attach': {
+        const s = this.session(String(a.sessionId))
+        return s.attach(a.events as ChannelLike<SessionEvent>, a.video as ChannelLike<ArrayBuffer>)
+      }
+      case 'session_input':
+        this.sessions.get(String(a.sessionId))?.input(a.events as InputEvent[])
+        return null
+      case 'session_command':
+        this.session(String(a.sessionId)).command(a.command as SessionCommand)
+        return null
+      case 'session_retry_with_password':
+        this.session(String(a.sessionId)).retry(String(a.password))
+        return null
+      case 'accept_host_key_change':
+        this.session(String(a.sessionId)).acceptKey()
+        return null
+      case 'incoming_get': {
+        const id = String(a.requestId)
+        let r = this.requests.get(id)
+        if (!r && id.startsWith('demo')) {
+          r = {
+            requestId: id,
+            viewerName: "Daniel's MacBook Pro",
+            viewerOs: 'macos',
+            viewerDeviceId: '204718593',
+            sas: '482913',
+            permissions: { ...this.settings.defaultPermissions },
+            timer: setTimeout(() => {}, 0),
+          }
+          this.requests.set(id, r)
+        }
+        if (!r) throw err('not-found', 'Request not found')
+        const { timer: _t, ...rest } = r
+        void _t
+        return structuredClone(rest)
+      }
+      case 'incoming_respond': {
+        const r = this.requests.get(String(a.requestId))
+        if (!r) throw err('not-found', 'Request not found')
+        clearTimeout(r.timer)
+        this.requests.delete(r.requestId)
+        if (a.accept) {
+          const h = this.addHostSession()
+          h.viewerName = r.viewerName
+          if (a.permissions) h.permissions = a.permissions as Permissions
+          this.publish()
+        }
+        return null
+      }
+      case 'host_session_update': {
+        const h = this.hostSessions.find((x) => x.sessionId === a.sessionId)
+        if (!h) throw err('not-found', 'Session not found')
+        h.permissions = a.permissions as Permissions
+        this.publish()
+        return null
+      }
+      case 'host_session_disconnect':
+        this.hostSessions = this.hostSessions.filter((x) => x.sessionId !== a.sessionId)
+        this.publish()
+        return null
+      case 'host_chat': {
+        const sid = String(a.sessionId)
+        this.bus.emit('host-chat', { sessionId: sid, from: 'me', text: String(a.text), ts: Date.now() })
+        setTimeout(
+          () =>
+            this.bus.emit('host-chat', { sessionId: sid, from: 'peer', text: replyTo(String(a.text)), ts: Date.now() }),
+          2000,
+        )
+        return null
+      }
+      case 'debug_action':
+        return this.debug(String(a.action))
+      default:
+        throw err('unsupported', `Unknown command ${cmd}`)
+    }
+  }
+
+  private debug(action: string) {
+    switch (action) {
+      case 'incoming': {
+        if (this.settings.acceptIncoming === 'off') return null
+        const requestId = hex(12)
+        const timer = setTimeout(() => {
+          this.requests.delete(requestId)
+          this.bus.emit('incoming-cancelled', { requestId })
+        }, 30_000)
+        this.requests.set(requestId, {
+          requestId,
+          viewerName: "Daniel's MacBook Pro",
+          viewerOs: 'macos',
+          viewerDeviceId: randomDigits(9),
+          sas: sas(),
+          permissions: { ...this.settings.defaultPermissions },
+          timer,
+        })
+        this.bus.emit('incoming-request', { requestId })
+        window.open(`#/incoming/${requestId}`, '_blank', 'width=420,height=340')
+        return null
+      }
+      case 'relay-offline':
+        this.state.relay = { ...this.state.relay, status: 'offline', error: 'No internet connection' }
+        this.publish()
+        return null
+      case 'relay-online':
+        this.state.relay = { ...this.state.relay, status: 'online', error: undefined }
+        this.publish()
+        return null
+      case 'permissions-denied':
+        this.state.permissions = { screenRecording: 'denied', accessibility: 'denied' }
+        this.publish()
+        return null
+      case 'host-session':
+        this.addHostSession()
+        return null
+      default:
+        throw err('unsupported', `Unknown debug action ${action}`)
+    }
+  }
+}
+
+export function createMockTransport(): Transport {
+  const backend = new MockBackend()
+  ;(window as unknown as { __rcMock: MockBackend }).__rcMock = backend
+  return {
+    isTauri: false,
+    invoke: async <T>(cmd: string, args?: Record<string, unknown>) => (await backend.handle(cmd, args ?? {})) as T,
+    listen: async (name, cb) => backend.bus.on(name, cb as Listener),
+    channel: <T>(onmessage: (m: T) => void) => ({ onmessage }),
+  }
+}
