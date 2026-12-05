@@ -165,3 +165,12 @@ Access, Integrations, App Store Connect API (role Developer), and set `APPLE_API
   may already have downloaded the old files.
 - **Verify failed after publishing**: the release is live. Look at the failing check; when a file is broken, delete
   the release (the previous one becomes latest again) and release a new patch version.
+
+## Repository protections (set 2026-12-05)
+
+- Workflow tokens are read-only by default; only the release `publish` job gets `contents: write` (plus
+  `id-token`/`attestations` for provenance). CI checkouts don't persist credentials.
+- Ruleset "Release tags are immutable": `v*` tags can't be moved or deleted except by repository admins. Delete a
+  dry-run tag by hand (`gh release delete <tag> --yes --cleanup-tag` as an admin).
+- Every release file gets a signed build provenance attestation. Users can check a download with
+  `gh attestation verify RemoteControl-macOS.dmg -R codext-remotecontrol/remotecontrol-desktop`.
