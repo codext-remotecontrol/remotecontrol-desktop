@@ -2,19 +2,21 @@
 //! desktop, wheel in WHEEL_DELTA units, text as UTF-16 KEYEVENTF_UNICODE.
 
 use ::windows::Win32::Foundation::{CloseHandle, HANDLE};
-use ::windows::Win32::Security::{GetTokenInformation, IsWellKnownSid, TOKEN_QUERY, TOKEN_USER, TokenUser, WinLocalSystemSid};
+use ::windows::Win32::Security::{
+    GetTokenInformation, IsWellKnownSid, TOKEN_QUERY, TOKEN_USER, TokenUser, WinLocalSystemSid,
+};
 use ::windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use ::windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
 use ::windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use ::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    XBUTTON1, XBUTTON2,
+    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, XBUTTON1, XBUTTON2,
 };
 use ::windows::core::{BOOL, s, w};
 
-use super::keymap::{self, EXTENDED, Key};
 use super::DpiScope;
+use super::keymap::{self, EXTENDED, Key};
 use crate::*;
 
 /// WHEEL_DELTA units per pixel: one notch (120) is about 100 px of scrolling in browsers.
@@ -52,7 +54,16 @@ fn send(inputs: &[INPUT]) -> Result<()> {
 fn mouse(dx: i32, dy: i32, data: u32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
     INPUT {
         r#type: INPUT_MOUSE,
-        Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy, mouseData: data, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dy,
+                mouseData: data,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
     }
 }
 
@@ -60,14 +71,30 @@ fn keybd(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
-            ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 },
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: scan,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
         },
     }
 }
 
 pub(super) fn key_input(key: Key, down: bool) -> INPUT {
-    let up = if down { KEYBD_EVENT_FLAGS(0) } else { KEYEVENTF_KEYUP };
-    let ext = |scan: u16| if scan & EXTENDED != 0 { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
+    let up = if down {
+        KEYBD_EVENT_FLAGS(0)
+    } else {
+        KEYEVENTF_KEYUP
+    };
+    let ext = |scan: u16| {
+        if scan & EXTENDED != 0 {
+            KEYEVENTF_EXTENDEDKEY
+        } else {
+            KEYBD_EVENT_FLAGS(0)
+        }
+    };
     match key {
         Key::Scan(scan) => keybd(0, scan & 0xFF, KEYEVENTF_SCANCODE | ext(scan) | up),
         Key::Vk { vk, scan } => keybd(vk, scan & 0xFF, ext(scan) | up),
@@ -84,7 +111,12 @@ pub(super) fn absolute(p: i32, origin: i32, size: i32) -> i32 {
 /// Whole WHEEL_DELTA units to send for `px` pixels, keeping the remainder in `acc`.
 pub(super) fn wheel_units(acc: &mut f32, px: f32) -> i32 {
     *acc += px * WHEEL_PER_PIXEL;
-    let n = acc.trunc();
+    let r = acc.round();
+    let n = if (*acc - r).abs() < 1e-3 {
+        r
+    } else {
+        acc.trunc()
+    };
     *acc -= n;
     n as i32
 }
@@ -92,8 +124,10 @@ pub(super) fn wheel_units(acc: &mut f32, px: f32) -> i32 {
 impl InputInjector for SendInputInjector {
     fn mouse_move(&mut self, display: &DisplayInfo, x: f32, y: f32) -> Result<()> {
         let _dpi = DpiScope::enter();
-        let px = display.x + ((x.clamp(0.0, 1.0) * display.width as f32) as i32).min(display.width as i32 - 1);
-        let py = display.y + ((y.clamp(0.0, 1.0) * display.height as f32) as i32).min(display.height as i32 - 1);
+        let px = display.x
+            + ((x.clamp(0.0, 1.0) * display.width as f32) as i32).min(display.width as i32 - 1);
+        let py = display.y
+            + ((y.clamp(0.0, 1.0) * display.height as f32) as i32).min(display.height as i32 - 1);
         let (vx, vy, vw, vh) = unsafe {
             (
                 GetSystemMetrics(SM_XVIRTUALSCREEN),
@@ -109,8 +143,12 @@ impl InputInjector for SendInputInjector {
     fn mouse_button(&mut self, button: MouseButton, down: bool) -> Result<()> {
         let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
         let (down_flag, up_flag, data) = match (button, swapped) {
-            (MouseButton::Left, false) | (MouseButton::Right, true) => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, 0),
-            (MouseButton::Right, false) | (MouseButton::Left, true) => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, 0),
+            (MouseButton::Left, false) | (MouseButton::Right, true) => {
+                (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, 0)
+            }
+            (MouseButton::Right, false) | (MouseButton::Left, true) => {
+                (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, 0)
+            }
             (MouseButton::Middle, _) => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, 0),
             (MouseButton::Back, _) => (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, XBUTTON1 as u32),
             (MouseButton::Forward, _) => (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, XBUTTON2 as u32),
@@ -182,7 +220,12 @@ impl InputInjector for SendInputInjector {
     }
 
     fn release_all(&mut self) -> Result<()> {
-        let mut inputs: Vec<INPUT> = self.keys.drain(..).rev().map(|k| key_input(k, false)).collect();
+        let mut inputs: Vec<INPUT> = self
+            .keys
+            .drain(..)
+            .rev()
+            .map(|k| key_input(k, false))
+            .collect();
         let buttons = std::mem::take(&mut self.buttons);
         self.wheel = (0.0, 0.0);
         send(&inputs)?;
@@ -195,7 +238,9 @@ impl InputInjector for SendInputInjector {
 
     fn secure_attention(&mut self) -> Result<()> {
         if !running_as_system() {
-            return Err(MediaError::Unsupported("Ctrl+Alt+Del needs the RemoteControl service (running as SYSTEM)"));
+            return Err(MediaError::Unsupported(
+                "Ctrl+Alt+Del needs the RemoteControl service (running as SYSTEM)",
+            ));
         }
         if !software_sas_allowed() {
             return Err(MediaError::Unsupported(
@@ -205,7 +250,9 @@ impl InputInjector for SendInputInjector {
         unsafe {
             let lib = LoadLibraryW(w!("sas.dll")).map_err(|e| super::win_err("sas.dll", e))?;
             let Some(f) = GetProcAddress(lib, s!("SendSAS")) else {
-                return Err(MediaError::Unsupported("SendSAS not available on this Windows edition"));
+                return Err(MediaError::Unsupported(
+                    "SendSAS not available on this Windows edition",
+                ));
             };
             let send_sas: unsafe extern "system" fn(BOOL) = std::mem::transmute(f);
             send_sas(BOOL(0));
@@ -222,7 +269,14 @@ fn running_as_system() -> bool {
         }
         let mut buf = [0u8; 256];
         let mut len = 0u32;
-        let ok = GetTokenInformation(token, TokenUser, Some(buf.as_mut_ptr().cast()), buf.len() as u32, &mut len).is_ok();
+        let ok = GetTokenInformation(
+            token,
+            TokenUser,
+            Some(buf.as_mut_ptr().cast()),
+            buf.len() as u32,
+            &mut len,
+        )
+        .is_ok();
         let _ = CloseHandle(token);
         if !ok {
             return false;
@@ -270,6 +324,7 @@ mod unit {
     fn windows_wheel_accumulates() {
         let mut acc = 0.0;
         assert_eq!(wheel_units(&mut acc, -100.0), -120);
+        assert_eq!(wheel_units(&mut acc, 50.0), 60);
         assert_eq!(wheel_units(&mut acc, 0.5), 0);
         assert_eq!(wheel_units(&mut acc, 0.5), 1);
         let mut acc = 0.0;

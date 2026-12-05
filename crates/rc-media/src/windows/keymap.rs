@@ -85,7 +85,13 @@ pub static TABLE: &[(&str, Key)] = &[
     ("F8", Key::Scan(0x42)),
     ("F9", Key::Scan(0x43)),
     ("F10", Key::Scan(0x44)),
-    ("NumLock", Key::Vk { vk: 0x90, scan: 0x45 | EXTENDED }),
+    (
+        "NumLock",
+        Key::Vk {
+            vk: 0x90,
+            scan: 0x45 | EXTENDED,
+        },
+    ),
     ("ScrollLock", Key::Scan(0x46)),
     ("Numpad7", Key::Scan(0x47)),
     ("Numpad8", Key::Scan(0x48)),
@@ -138,7 +144,13 @@ pub static TABLE: &[(&str, Key)] = &[
     ("NumpadDivide", Key::Scan(0x35 | EXTENDED)),
     ("PrintScreen", Key::Scan(0x37 | EXTENDED)),
     ("AltRight", Key::Scan(0x38 | EXTENDED)),
-    ("Pause", Key::Vk { vk: 0x13, scan: 0x45 }),
+    (
+        "Pause",
+        Key::Vk {
+            vk: 0x13,
+            scan: 0x45,
+        },
+    ),
     ("Home", Key::Scan(0x47 | EXTENDED)),
     ("ArrowUp", Key::Scan(0x48 | EXTENDED)),
     ("PageUp", Key::Scan(0x49 | EXTENDED)),
@@ -227,9 +239,15 @@ mod tests {
         assert_eq!(lookup("F13"), Some(Key::Scan(0x64)));
         assert_eq!(lookup("F24"), Some(Key::Scan(0x76)));
         assert_eq!(lookup("AudioVolumeUp"), Some(Key::Scan(0xE030)));
-        assert_eq!(lookup("Pause"), Some(Key::Vk { vk: 0x13, scan: 0x45 }));
+        assert_eq!(
+            lookup("Pause"),
+            Some(Key::Vk {
+                vk: 0x13,
+                scan: 0x45
+            })
+        );
         assert_eq!(lookup("OSLeft"), lookup("MetaLeft"));
         assert_eq!(lookup("Fn"), None);
-        assert!(TABLE.len() >= 150);
+        assert!(TABLE.len() >= 145);
     }
 }

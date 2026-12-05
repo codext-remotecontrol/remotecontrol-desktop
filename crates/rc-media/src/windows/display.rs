@@ -10,8 +10,8 @@ use ::windows::Win32::Devices::Display::{
 };
 use ::windows::Win32::Foundation::{ERROR_SUCCESS, LPARAM, RECT, TRUE};
 use ::windows::Win32::Graphics::Gdi::{
-    DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW, HDC, HMONITOR,
-    MONITORINFO, MONITORINFOEXW,
+    DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW,
+    HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
 };
 use ::windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use ::windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
@@ -42,8 +42,14 @@ fn targets() -> HashMap<String, Target> {
         }
         let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
         let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
-        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), None)
-            != ERROR_SUCCESS
+        if QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut np,
+            paths.as_mut_ptr(),
+            &mut nm,
+            modes.as_mut_ptr(),
+            None,
+        ) != ERROR_SUCCESS
         {
             return out;
         }
@@ -72,10 +78,11 @@ fn targets() -> HashMap<String, Target> {
             if DisplayConfigGetDeviceInfo(&mut tgt.header) != 0 {
                 continue;
             }
-            out.entry(wide_to_string(&src.viewGdiDeviceName)).or_insert(Target {
-                friendly: wide_to_string(&tgt.monitorFriendlyDeviceName),
-                path: wide_to_string(&tgt.monitorDevicePath),
-            });
+            out.entry(wide_to_string(&src.viewGdiDeviceName))
+                .or_insert(Target {
+                    friendly: wide_to_string(&tgt.monitorFriendlyDeviceName),
+                    path: wide_to_string(&tgt.monitorDevicePath),
+                });
         }
     }
     out
@@ -92,8 +99,17 @@ pub fn monitors() -> Result<Vec<Monitor>> {
     let _dpi = DpiScope::enter();
     let mut handles: Vec<HMONITOR> = Vec::new();
     unsafe {
-        if !EnumDisplayMonitors(None, None, Some(collect), LPARAM(&mut handles as *mut _ as isize)).as_bool() {
-            return Err(MediaError::Other(anyhow::anyhow!("EnumDisplayMonitors failed")));
+        if !EnumDisplayMonitors(
+            None,
+            None,
+            Some(collect),
+            LPARAM(&mut handles as *mut _ as isize),
+        )
+        .as_bool()
+        {
+            return Err(MediaError::Other(anyhow::anyhow!(
+                "EnumDisplayMonitors failed"
+            )));
         }
     }
     let names = targets();
@@ -101,14 +117,27 @@ pub fn monitors() -> Result<Vec<Monitor>> {
     for h in handles {
         let mut mi = MONITORINFOEXW::default();
         mi.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
-        if !unsafe { GetMonitorInfoW(h, &mut mi as *mut MONITORINFOEXW as *mut MONITORINFO) }.as_bool() {
+        if !unsafe { GetMonitorInfoW(h, &mut mi as *mut MONITORINFOEXW as *mut MONITORINFO) }
+            .as_bool()
+        {
             continue;
         }
         let gdi_name = wide_to_string(&mi.szDevice);
         let rc = mi.monitorInfo.rcMonitor;
-        let (mut x, mut y, mut w, mut hgt) = (rc.left, rc.top, (rc.right - rc.left) as u32, (rc.bottom - rc.top) as u32);
-        let mut dm = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
-        if unsafe { EnumDisplaySettingsW(PCWSTR(mi.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm) }.as_bool()
+        let (mut x, mut y, mut w, mut hgt) = (
+            rc.left,
+            rc.top,
+            (rc.right - rc.left) as u32,
+            (rc.bottom - rc.top) as u32,
+        );
+        let mut dm = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        if unsafe {
+            EnumDisplaySettingsW(PCWSTR(mi.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm)
+        }
+        .as_bool()
             && dm.dmPelsWidth > 0
             && dm.dmPelsHeight > 0
         {
@@ -124,13 +153,19 @@ pub fn monitors() -> Result<Vec<Monitor>> {
             _ => 1.0,
         };
         let target = names.get(&gdi_name);
-        let number = gdi_name.trim_start_matches(r"\\.\DISPLAY").parse::<u32>().ok();
+        let number = gdi_name
+            .trim_start_matches(r"\\.\DISPLAY")
+            .parse::<u32>()
+            .ok();
         let name = match (target.map(|t| t.friendly.as_str()), number) {
             (Some(f), _) if !f.is_empty() => f.to_string(),
             (_, Some(n)) => format!("Display {n}"),
             _ => gdi_name.clone(),
         };
-        let key = target.map(|t| t.path.as_str()).filter(|p| !p.is_empty()).unwrap_or(&gdi_name);
+        let key = target
+            .map(|t| t.path.as_str())
+            .filter(|p| !p.is_empty())
+            .unwrap_or(&gdi_name);
         let mut id = (fnv1a(key.bytes()) as u32).max(1);
         while out.iter().any(|m| m.info.id == id) {
             id = id.wrapping_add(1).max(1);
@@ -159,5 +194,7 @@ pub fn find(id: u32) -> Result<Monitor> {
     if id == 0 {
         return all.into_iter().next().ok_or(MediaError::NoDisplay(0));
     }
-    all.into_iter().find(|m| m.info.id == id).ok_or(MediaError::NoDisplay(id))
+    all.into_iter()
+        .find(|m| m.info.id == id)
+        .ok_or(MediaError::NoDisplay(id))
 }

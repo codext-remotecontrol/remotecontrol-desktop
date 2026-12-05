@@ -85,12 +85,16 @@ fn desktop_name(h: ::windows::Win32::System::StationsAndDesktops::HDESK) -> Opti
 /// threads without windows; returns whether the thread switched.
 pub(crate) fn attach_input_desktop() -> bool {
     use ::windows::Win32::System::StationsAndDesktops::{
-        CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, GetThreadDesktop, HDESK, OpenInputDesktop,
-        SetThreadDesktop,
+        CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, GetThreadDesktop, HDESK,
+        OpenInputDesktop, SetThreadDesktop,
     };
     use ::windows::Win32::System::Threading::GetCurrentThreadId;
     unsafe {
-        let Ok(input) = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_ACCESS_FLAGS(0x10000000)) else {
+        let Ok(input) = OpenInputDesktop(
+            DESKTOP_CONTROL_FLAGS(0),
+            false,
+            DESKTOP_ACCESS_FLAGS(0x10000000),
+        ) else {
             return false;
         };
         let current = GetThreadDesktop(GetCurrentThreadId()).ok();
@@ -145,7 +149,13 @@ pub fn device_name() -> String {
         if len > 0 {
             let mut buf = vec![0u16; len as usize + 1];
             let mut n = buf.len() as u32;
-            if GetComputerNameExW(ComputerNameDnsHostname, Some(PWSTR(buf.as_mut_ptr())), &mut n).is_ok() {
+            if GetComputerNameExW(
+                ComputerNameDnsHostname,
+                Some(PWSTR(buf.as_mut_ptr())),
+                &mut n,
+            )
+            .is_ok()
+            {
                 let name = wide_to_string(&buf[..n as usize]);
                 if !name.is_empty() {
                     return name;

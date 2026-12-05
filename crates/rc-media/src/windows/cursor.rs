@@ -5,8 +5,8 @@
 use std::collections::HashMap;
 
 use ::windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject,
-    GetDIBits, GetObjectW, HBITMAP, HDC, HGDIOBJ,
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
+    DeleteObject, GetDIBits, GetObjectW, HBITMAP, HDC, HGDIOBJ,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
     CURSOR_SHOWING, CURSORINFO, GetCursorInfo, GetIconInfo, HCURSOR, HICON, ICONINFO,
@@ -42,17 +42,30 @@ impl Default for WinCursor {
 
 impl WinCursor {
     pub fn new() -> Self {
-        Self { last_handle: 0, current: 0, shapes: HashMap::new(), last_pos: (0, 0) }
+        Self {
+            last_handle: 0,
+            current: 0,
+            shapes: HashMap::new(),
+            last_pos: (0, 0),
+        }
     }
 }
 
 impl CursorTracker for WinCursor {
     fn poll(&mut self) -> Result<CursorState> {
         let _dpi = DpiScope::enter();
-        let mut ci = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
+        let mut ci = CURSORINFO {
+            cbSize: size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
         if unsafe { GetCursorInfo(&mut ci) }.is_err() {
             // Secure desktop or no interactive session: nothing to show.
-            return Ok(CursorState { x: self.last_pos.0, y: self.last_pos.1, visible: false, shape_id: self.current });
+            return Ok(CursorState {
+                x: self.last_pos.0,
+                y: self.last_pos.1,
+                visible: false,
+                shape_id: self.current,
+            });
         }
         self.last_pos = (ci.ptScreenPos.x, ci.ptScreenPos.y);
         let handle = ci.hCursor.0 as isize;
@@ -74,18 +87,27 @@ impl CursorTracker for WinCursor {
                 self.current = s.id;
             }
         }
-        Ok(CursorState { x: ci.ptScreenPos.x, y: ci.ptScreenPos.y, visible: showing, shape_id: self.current })
+        Ok(CursorState {
+            x: ci.ptScreenPos.x,
+            y: ci.ptScreenPos.y,
+            visible: showing,
+            shape_id: self.current,
+        })
     }
 
     fn image(&mut self, id: u64) -> Result<Option<CursorImage>> {
-        Ok(self.shapes.values().find(|s| s.id == id).map(|s| CursorImage {
-            id: s.id,
-            width: s.width,
-            height: s.height,
-            hot_x: s.hot_x,
-            hot_y: s.hot_y,
-            rgba: s.rgba.clone(),
-        }))
+        Ok(self
+            .shapes
+            .values()
+            .find(|s| s.id == id)
+            .map(|s| CursorImage {
+                id: s.id,
+                width: s.width,
+                height: s.height,
+                hot_x: s.hot_x,
+                hot_y: s.hot_y,
+                rgba: s.rgba.clone(),
+            }))
     }
 }
 
@@ -113,8 +135,15 @@ impl Drop for Bitmap {
 
 fn bitmap_size(hbm: HBITMAP) -> Option<(usize, usize)> {
     let mut bm = BITMAP::default();
-    let n = unsafe { GetObjectW(HGDIOBJ(hbm.0), size_of::<BITMAP>() as i32, Some((&mut bm as *mut BITMAP).cast())) };
-    (n > 0 && bm.bmWidth > 0 && bm.bmHeight > 0).then_some((bm.bmWidth as usize, bm.bmHeight as usize))
+    let n = unsafe {
+        GetObjectW(
+            HGDIOBJ(hbm.0),
+            size_of::<BITMAP>() as i32,
+            Some((&mut bm as *mut BITMAP).cast()),
+        )
+    };
+    (n > 0 && bm.bmWidth > 0 && bm.bmHeight > 0)
+        .then_some((bm.bmWidth as usize, bm.bmHeight as usize))
 }
 
 /// 32 bit top-down BGRA copy of a bitmap (monochrome bitmaps come out as black / white).
@@ -132,13 +161,24 @@ fn dib_bits(dc: HDC, hbm: HBITMAP, w: usize, h: usize) -> Option<Vec<u8>> {
         ..Default::default()
     };
     let mut buf = vec![0u8; w * h * 4];
-    let n = unsafe { GetDIBits(dc, hbm, 0, h as u32, Some(buf.as_mut_ptr().cast()), &mut bmi, DIB_RGB_COLORS) };
+    let n = unsafe {
+        GetDIBits(
+            dc,
+            hbm,
+            0,
+            h as u32,
+            Some(buf.as_mut_ptr().cast()),
+            &mut bmi,
+            DIB_RGB_COLORS,
+        )
+    };
     (n as usize == h).then_some(buf)
 }
 
 pub(super) fn read_cursor(cursor: HCURSOR) -> Result<Shape> {
     let mut info = ICONINFO::default();
-    unsafe { GetIconInfo(HICON(cursor.0), &mut info) }.map_err(|e| super::win_err("GetIconInfo", e))?;
+    unsafe { GetIconInfo(HICON(cursor.0), &mut info) }
+        .map_err(|e| super::win_err("GetIconInfo", e))?;
     let mask = Bitmap(info.hbmMask);
     let color = Bitmap(info.hbmColor);
     let dc = Dc(unsafe { CreateCompatibleDC(None) });
@@ -146,7 +186,11 @@ pub(super) fn read_cursor(cursor: HCURSOR) -> Result<Shape> {
     let (rgba, w, h) = if !color.0.is_invalid() {
         let (w, h) = bitmap_size(color.0).ok_or_else(fail)?;
         let c = dib_bits(dc.0, color.0, w, h).ok_or_else(fail)?;
-        let m = if mask.0.is_invalid() { None } else { dib_bits(dc.0, mask.0, w, h) };
+        let m = if mask.0.is_invalid() {
+            None
+        } else {
+            dib_bits(dc.0, mask.0, w, h)
+        };
         (compose(Some(&c), m.as_deref(), w, h), w, h)
     } else {
         let (w, h2) = bitmap_size(mask.0).ok_or_else(fail)?;
@@ -154,15 +198,34 @@ pub(super) fn read_cursor(cursor: HCURSOR) -> Result<Shape> {
         let h = h2 / 2;
         (compose(None, Some(&m), w, h), w, h)
     };
-    let (w, h) = (w.min(u16::MAX as usize) as u16, h.min(u16::MAX as usize) as u16);
-    let (hot_x, hot_y) = (info.xHotspot.min(w as u32) as u16, info.yHotspot.min(h as u32) as u16);
+    let (w, h) = (
+        w.min(u16::MAX as usize) as u16,
+        h.min(u16::MAX as usize) as u16,
+    );
+    let (hot_x, hot_y) = (
+        info.xHotspot.min(w as u32) as u16,
+        info.yHotspot.min(h as u32) as u16,
+    );
     let id = shape_id(w, h, hot_x, hot_y, &rgba);
-    Ok(Shape { id, width: w, height: h, hot_x, hot_y, rgba })
+    Ok(Shape {
+        id,
+        width: w,
+        height: h,
+        hot_x,
+        hot_y,
+        rgba,
+    })
 }
 
 /// Content hash; kept below 2^53 so the id survives a trip through JavaScript numbers.
 pub(super) fn shape_id(w: u16, h: u16, hot_x: u16, hot_y: u16, rgba: &[u8]) -> u64 {
-    let head = [w.to_le_bytes(), h.to_le_bytes(), hot_x.to_le_bytes(), hot_y.to_le_bytes()].concat();
+    let head = [
+        w.to_le_bytes(),
+        h.to_le_bytes(),
+        hot_x.to_le_bytes(),
+        hot_y.to_le_bytes(),
+    ]
+    .concat();
     (fnv1a(head.into_iter().chain(rgba.iter().copied())) & ((1 << 53) - 1)).max(1)
 }
 
@@ -213,8 +276,9 @@ pub(super) fn compose(color: Option<&[u8]>, mask: Option<&[u8]>, w: usize, h: us
                 if out[i * 4 + 3] != 0 {
                     continue;
                 }
-                let near = (y.saturating_sub(1)..=(y + 1).min(h - 1))
-                    .any(|yy| (x.saturating_sub(1)..=(x + 1).min(w - 1)).any(|xx| invert[yy * w + xx]));
+                let near = (y.saturating_sub(1)..=(y + 1).min(h - 1)).any(|yy| {
+                    (x.saturating_sub(1)..=(x + 1).min(w - 1)).any(|xx| invert[yy * w + xx])
+                });
                 if near {
                     out[i * 4..i * 4 + 4].copy_from_slice(&[255, 255, 255, 255]);
                 }

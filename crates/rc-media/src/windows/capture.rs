@@ -54,7 +54,14 @@ fn rotated(w: u32, h: u32, turns: u8) -> (u32, u32) {
 
 /// Rotates a BGRA picture clockwise by `turns` quarter turns, which turns the duplicated (unrotated) desktop image
 /// into what the user sees on a rotated monitor.
-pub(super) fn rotate(src: &[u8], stride: usize, w: u32, h: u32, turns: u8, dst: &mut Vec<u8>) -> (u32, u32) {
+pub(super) fn rotate(
+    src: &[u8],
+    stride: usize,
+    w: u32,
+    h: u32,
+    turns: u8,
+    dst: &mut Vec<u8>,
+) -> (u32, u32) {
     let (dw, dh) = rotated(w, h, turns);
     dst.resize(dw as usize * dh as usize * 4, 0);
     let (w, h) = (w as usize, h as usize);
@@ -82,7 +89,8 @@ struct Device {
 
 fn open_device(gdi_name: &str) -> Result<Device> {
     unsafe {
-        let factory: IDXGIFactory1 = CreateDXGIFactory1().map_err(|e| hr_err("CreateDXGIFactory1", e))?;
+        let factory: IDXGIFactory1 =
+            CreateDXGIFactory1().map_err(|e| hr_err("CreateDXGIFactory1", e))?;
         let mut a = 0;
         while let Ok(adapter) = factory.EnumAdapters1(a) {
             a += 1;
@@ -102,7 +110,10 @@ fn open_device(gdi_name: &str) -> Result<Device> {
                         D3D_DRIVER_TYPE_UNKNOWN,
                         HMODULE::default(),
                         flags,
-                        Some(&[D3D_FEATURE_LEVEL_11_0, ::windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_10_1]),
+                        Some(&[
+                            D3D_FEATURE_LEVEL_11_0,
+                            ::windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_10_1,
+                        ]),
                         D3D11_SDK_VERSION,
                         Some(&mut device),
                         None,
@@ -118,53 +129,92 @@ fn open_device(gdi_name: &str) -> Result<Device> {
                         (d, c, false)
                     }
                 };
-                return Ok(Device { device, ctx, output, video });
+                return Ok(Device {
+                    device,
+                    ctx,
+                    output,
+                    video,
+                });
             }
         }
     }
-    Err(MediaError::Other(anyhow::anyhow!("no DXGI output for {gdi_name}")))
+    Err(MediaError::Other(anyhow::anyhow!(
+        "no DXGI output for {gdi_name}"
+    )))
 }
 
-fn texture(device: &ID3D11Device, w: u32, h: u32, format: DXGI_FORMAT, usage: D3D11_USAGE, bind: u32, cpu: u32) -> Result<ID3D11Texture2D> {
+pub(super) fn texture(
+    device: &ID3D11Device,
+    w: u32,
+    h: u32,
+    format: DXGI_FORMAT,
+    usage: D3D11_USAGE,
+    bind: u32,
+    cpu: u32,
+) -> Result<ID3D11Texture2D> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: w,
         Height: h,
         MipLevels: 1,
         ArraySize: 1,
         Format: format,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Usage: usage,
         BindFlags: bind,
         CPUAccessFlags: cpu,
         MiscFlags: 0,
     };
     let mut tex = None;
-    unsafe { device.CreateTexture2D(&desc, None, Some(&mut tex)) }.map_err(|e| hr_err("CreateTexture2D", e))?;
+    unsafe { device.CreateTexture2D(&desc, None, Some(&mut tex)) }
+        .map_err(|e| hr_err("CreateTexture2D", e))?;
     tex.ok_or_else(|| MediaError::Other(anyhow::anyhow!("CreateTexture2D returned nothing")))
 }
 
-fn staging(device: &ID3D11Device, w: u32, h: u32) -> Result<ID3D11Texture2D> {
-    texture(device, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32)
+pub(super) fn staging(device: &ID3D11Device, w: u32, h: u32) -> Result<ID3D11Texture2D> {
+    texture(
+        device,
+        w,
+        h,
+        DXGI_FORMAT_B8G8R8A8_UNORM,
+        D3D11_USAGE_STAGING,
+        0,
+        D3D11_CPU_ACCESS_READ.0 as u32,
+    )
 }
 
 /// GPU scaling / rotation / format conversion with the D3D11 video processor.
-struct VideoScaler {
+pub(super) struct VideoScaler {
     vctx: ID3D11VideoContext,
     vp: ID3D11VideoProcessor,
     input: ID3D11Texture2D,
     input_view: ID3D11VideoProcessorInputView,
-    output: ID3D11Texture2D,
+    pub output: ID3D11Texture2D,
     output_view: ID3D11VideoProcessorOutputView,
 }
 
 impl VideoScaler {
     #[allow(clippy::too_many_arguments)]
-    fn new(dev: &Device, src_w: u32, src_h: u32, format: DXGI_FORMAT, out_w: u32, out_h: u32, turns: u8) -> Result<Self> {
+    pub fn new(
+        device: &ID3D11Device,
+        ctx: &ID3D11DeviceContext,
+        src_w: u32,
+        src_h: u32,
+        format: DXGI_FORMAT,
+        out_w: u32,
+        out_h: u32,
+        turns: u8,
+    ) -> Result<Self> {
         let e = |c: &'static str| move |e: ::windows::core::Error| hr_err(c, e);
         unsafe {
-            let vdev: ID3D11VideoDevice = dev.device.cast().map_err(e("ID3D11VideoDevice"))?;
-            let vctx: ID3D11VideoContext = dev.ctx.cast().map_err(e("ID3D11VideoContext"))?;
-            let rate = DXGI_RATIONAL { Numerator: 60, Denominator: 1 };
+            let vdev: ID3D11VideoDevice = device.cast().map_err(e("ID3D11VideoDevice"))?;
+            let vctx: ID3D11VideoContext = ctx.cast().map_err(e("ID3D11VideoContext"))?;
+            let rate = DXGI_RATIONAL {
+                Numerator: 60,
+                Denominator: 1,
+            };
             let content = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
                 InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
                 InputFrameRate: rate,
@@ -175,9 +225,15 @@ impl VideoScaler {
                 OutputHeight: out_h,
                 Usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
             };
-            let en = vdev.CreateVideoProcessorEnumerator(&content).map_err(e("CreateVideoProcessorEnumerator"))?;
-            let fin = en.CheckVideoProcessorFormat(format).map_err(e("CheckVideoProcessorFormat"))?;
-            let fout = en.CheckVideoProcessorFormat(DXGI_FORMAT_B8G8R8A8_UNORM).map_err(e("CheckVideoProcessorFormat"))?;
+            let en = vdev
+                .CreateVideoProcessorEnumerator(&content)
+                .map_err(e("CreateVideoProcessorEnumerator"))?;
+            let fin = en
+                .CheckVideoProcessorFormat(format)
+                .map_err(e("CheckVideoProcessorFormat"))?;
+            let fout = en
+                .CheckVideoProcessorFormat(DXGI_FORMAT_B8G8R8A8_UNORM)
+                .map_err(e("CheckVideoProcessorFormat"))?;
             if fin & D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_INPUT.0 as u32 == 0
                 || fout & D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT.0 as u32 == 0
             {
@@ -185,21 +241,34 @@ impl VideoScaler {
             }
             if turns != 0 {
                 let mut caps = D3D11_VIDEO_PROCESSOR_CAPS::default();
-                en.GetVideoProcessorCaps(&mut caps).map_err(e("GetVideoProcessorCaps"))?;
+                en.GetVideoProcessorCaps(&mut caps)
+                    .map_err(e("GetVideoProcessorCaps"))?;
                 if caps.FeatureCaps & D3D11_VIDEO_PROCESSOR_FEATURE_CAPS_ROTATION.0 as u32 == 0 {
                     return Err(MediaError::Unsupported("video processor rotation"));
                 }
             }
-            let vp = vdev.CreateVideoProcessor(&en, 0).map_err(e("CreateVideoProcessor"))?;
+            let vp = vdev
+                .CreateVideoProcessor(&en, 0)
+                .map_err(e("CreateVideoProcessor"))?;
             let bind = (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32;
-            let input = texture(&dev.device, src_w, src_h, format, D3D11_USAGE_DEFAULT, bind, 0)?;
-            let output =
-                texture(&dev.device, out_w, out_h, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_USAGE_DEFAULT, bind, 0)?;
+            let input = texture(device, src_w, src_h, format, D3D11_USAGE_DEFAULT, bind, 0)?;
+            let output = texture(
+                device,
+                out_w,
+                out_h,
+                DXGI_FORMAT_B8G8R8A8_UNORM,
+                D3D11_USAGE_DEFAULT,
+                bind,
+                0,
+            )?;
             let ivd = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
                 FourCC: 0,
                 ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
                 Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
-                    Texture2D: D3D11_TEX2D_VPIV { MipSlice: 0, ArraySlice: 0 },
+                    Texture2D: D3D11_TEX2D_VPIV {
+                        MipSlice: 0,
+                        ArraySlice: 0,
+                    },
                 },
             };
             let mut input_view = None;
@@ -207,16 +276,26 @@ impl VideoScaler {
                 .map_err(e("CreateVideoProcessorInputView"))?;
             let ovd = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
                 ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
-                Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 { Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 } },
+                Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
+                    Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
+                },
             };
             let mut output_view = None;
             vdev.CreateVideoProcessorOutputView(&output, &en, &ovd, Some(&mut output_view))
                 .map_err(e("CreateVideoProcessorOutputView"))?;
 
-            let (rw, rh) = rotated(src_w, src_h, turns);
-            let _ = (rw, rh);
-            let src_rect = RECT { left: 0, top: 0, right: src_w as i32, bottom: src_h as i32 };
-            let dst_rect = RECT { left: 0, top: 0, right: out_w as i32, bottom: out_h as i32 };
+            let src_rect = RECT {
+                left: 0,
+                top: 0,
+                right: src_w as i32,
+                bottom: src_h as i32,
+            };
+            let dst_rect = RECT {
+                left: 0,
+                top: 0,
+                right: out_w as i32,
+                bottom: out_h as i32,
+            };
             vctx.VideoProcessorSetStreamFrameFormat(&vp, 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
             vctx.VideoProcessorSetStreamSourceRect(&vp, 0, true, Some(&src_rect));
             vctx.VideoProcessorSetStreamDestRect(&vp, 0, true, Some(&dst_rect));
@@ -244,7 +323,7 @@ impl VideoScaler {
         }
     }
 
-    fn run(&self, ctx: &ID3D11DeviceContext, frame: &ID3D11Texture2D) -> Result<()> {
+    pub fn run(&self, ctx: &ID3D11DeviceContext, frame: &ID3D11Texture2D) -> Result<()> {
         unsafe {
             ctx.CopyResource(&self.input, frame);
             let stream = D3D11_VIDEO_PROCESSOR_STREAM {
@@ -261,7 +340,9 @@ impl VideoScaler {
                 ppFutureSurfacesRight: std::ptr::null_mut(),
             };
             let mut streams = [stream];
-            let r = self.vctx.VideoProcessorBlt(&self.vp, &self.output_view, 0, &streams);
+            let r = self
+                .vctx
+                .VideoProcessorBlt(&self.vp, &self.output_view, 0, &streams);
             ManuallyDrop::drop(&mut streams[0].pInputSurface);
             r.map_err(|e| hr_err("VideoProcessorBlt", e))
         }
@@ -304,6 +385,8 @@ pub struct DxgiCapturer {
     retry_at: Option<Instant>,
     cursor: Option<super::cursor::WinCursor>,
     use_gpu: bool,
+    /// Time spent turning the last acquired frame into the output picture.
+    process_time: Duration,
 }
 
 // SAFETY: the D3D11 device is free threaded; the immediate context, the duplication and the mapped staging texture
@@ -321,7 +404,11 @@ impl DxgiCapturer {
             disp_size: (mon.info.width, mon.info.height),
             max_width: opts.max_width,
             show_cursor: opts.show_cursor,
-            interval: if opts.fps > 0 { Duration::from_secs(1) / opts.fps } else { Duration::ZERO },
+            interval: if opts.fps > 0 {
+                Duration::from_secs(1) / opts.fps
+            } else {
+                Duration::ZERO
+            },
             next_at: Instant::now(),
             dev: None,
             dup: None,
@@ -333,12 +420,15 @@ impl DxgiCapturer {
             retry_at: None,
             cursor: opts.show_cursor.then(super::cursor::WinCursor::new),
             use_gpu: std::env::var_os("RC_DXGI_CPU_SCALE").is_none(),
+            process_time: Duration::ZERO,
         };
         c.dev = Some(open_device(&c.gdi_name)?);
         match c.open_duplication() {
             Ok(()) => {}
             Err(OpenError::Transient(code)) => {
-                tracing::info!("desktop duplication not available yet ({code}), retrying while capturing");
+                tracing::info!(
+                    "desktop duplication not available yet ({code}), retrying while capturing"
+                );
             }
             Err(OpenError::Fatal(e)) => return Err(e),
         }
@@ -355,8 +445,22 @@ impl DxgiCapturer {
     }
 
     #[cfg(test)]
+    pub fn process_time(&self) -> Duration {
+        self.process_time
+    }
+
+    #[cfg(test)]
+    pub fn has_video_device(&self) -> bool {
+        self.dev.as_ref().is_some_and(|d| d.video)
+    }
+
+    #[cfg(test)]
     pub fn uses_gpu(&self) -> Option<bool> {
-        self.dup.as_ref()?.pipeline.as_ref().map(|p| p.gpu.is_some())
+        self.dup
+            .as_ref()?
+            .pipeline
+            .as_ref()
+            .map(|p| p.gpu.is_some())
     }
 
     fn open_duplication(&mut self) -> std::result::Result<(), OpenError> {
@@ -386,7 +490,8 @@ impl DxgiCapturer {
         };
         let dev = self.dev.as_ref().unwrap();
         let desc = unsafe { dup.GetDesc() };
-        let out_desc = unsafe { dev.output.GetDesc() }.map_err(|e| OpenError::Fatal(hr_err("GetDesc", e)))?;
+        let out_desc =
+            unsafe { dev.output.GetDesc() }.map_err(|e| OpenError::Fatal(hr_err("GetDesc", e)))?;
         let r = out_desc.DesktopCoordinates;
         self.origin = (r.left, r.top);
         self.disp_size = ((r.right - r.left) as u32, (r.bottom - r.top) as u32);
@@ -426,10 +531,20 @@ impl DxgiCapturer {
         let dev = self.dev.as_ref().unwrap();
         let (rw, rh) = rotated(src_w, src_h, dup.turns);
         let out = scale::fit(rw, rh, self.max_width);
-        let bgra = format == DXGI_FORMAT_B8G8R8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        let bgra =
+            format == DXGI_FORMAT_B8G8R8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
         let needs_processing = out != (rw & !1, rh & !1) || dup.turns != 0 || !bgra;
         let gpu = if needs_processing && !dup.sysmem && dev.video && (self.use_gpu || !bgra) {
-            match VideoScaler::new(dev, src_w, src_h, format, out.0, out.1, dup.turns) {
+            match VideoScaler::new(
+                &dev.device,
+                &dev.ctx,
+                src_w,
+                src_h,
+                format,
+                out.0,
+                out.1,
+                dup.turns,
+            ) {
                 Ok(v) => Some(v),
                 Err(e) => {
                     tracing::debug!("video processor unavailable, scaling on the CPU: {e}");
@@ -440,12 +555,26 @@ impl DxgiCapturer {
             None
         };
         if gpu.is_none() && !bgra {
-            return Err(MediaError::Unsupported("desktop format other than BGRA without a video processor"));
+            return Err(MediaError::Unsupported(
+                "desktop format other than BGRA without a video processor",
+            ));
         }
-        let cpu = (gpu.is_none() && out != (rw & !1, rh & !1)).then(|| Scaler::new(rw, rh, out.0, out.1));
-        let staging = if gpu.is_some() { staging(&dev.device, out.0, out.1)? } else { staging(&dev.device, src_w, src_h)? };
+        let cpu =
+            (gpu.is_none() && out != (rw & !1, rh & !1)).then(|| Scaler::new(rw, rh, out.0, out.1));
+        let staging = if gpu.is_some() {
+            staging(&dev.device, out.0, out.1)?
+        } else {
+            staging(&dev.device, src_w, src_h)?
+        };
         self.size = out;
-        dup.pipeline = Some(Pipeline { src: (src_w, src_h), format, out, gpu, cpu, staging });
+        dup.pipeline = Some(Pipeline {
+            src: (src_w, src_h),
+            format,
+            out,
+            gpu,
+            cpu,
+            staging,
+        });
         Ok(())
     }
 
@@ -455,11 +584,24 @@ impl DxgiCapturer {
         if !state.visible {
             return;
         }
-        let Ok(Some(img)) = cur.image(state.shape_id) else { return };
+        let Ok(Some(img)) = cur.image(state.shape_id) else {
+            return;
+        };
         let s = w as f32 / self.disp_size.0.max(1) as f32;
         let x = (state.x - self.origin.0 - img.hot_x as i32) as f32 * s;
         let y = (state.y - self.origin.1 - img.hot_y as i32) as f32 * s;
-        scale::blend_rgba(&mut self.buf, stride, w, h, &img.rgba, img.width as u32, img.height as u32, x, y, s);
+        scale::blend_rgba(
+            &mut self.buf,
+            stride,
+            w,
+            h,
+            &img.rgba,
+            img.width as u32,
+            img.height as u32,
+            x,
+            y,
+            s,
+        );
     }
 
     fn release(&mut self) {
@@ -515,17 +657,29 @@ impl Capturer for DxgiCapturer {
                 Ok(()) => self.retry_at = None,
                 Err(OpenError::Transient(_)) => {
                     self.retry_at = Some(Instant::now() + Duration::from_millis(250));
-                    std::thread::sleep(Duration::from_millis(50).min(deadline.saturating_duration_since(Instant::now())));
+                    std::thread::sleep(
+                        Duration::from_millis(50)
+                            .min(deadline.saturating_duration_since(Instant::now())),
+                    );
                     return Ok(Captured::Timeout);
                 }
                 Err(OpenError::Fatal(e)) => return Err(e),
             }
         }
 
-        let wait_ms = deadline.saturating_duration_since(Instant::now()).as_millis().min(u32::MAX as u128) as u32;
+        let wait_ms = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .min(u32::MAX as u128) as u32;
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
-        let acquired = unsafe { self.dup.as_ref().unwrap().dup.AcquireNextFrame(wait_ms, &mut info, &mut resource) };
+        let acquired = unsafe {
+            self.dup
+                .as_ref()
+                .unwrap()
+                .dup
+                .AcquireNextFrame(wait_ms, &mut info, &mut resource)
+        };
         if let Err(e) = acquired {
             if e.code() == DXGI_ERROR_WAIT_TIMEOUT {
                 return Ok(Captured::Timeout);
@@ -537,19 +691,28 @@ impl Capturer for DxgiCapturer {
             }
             return Err(hr_err("AcquireNextFrame", e));
         }
-        self.next_at = Instant::now().max(self.next_at + self.interval).min(Instant::now() + self.interval);
+        let now = Instant::now();
+        self.next_at =
+            (self.next_at + self.interval).clamp(now + self.interval / 2, now + self.interval);
         if (info.AccumulatedFrames == 0 || info.LastPresentTime == 0) && self.have_frame {
             self.release();
             return Ok(Captured::Unchanged);
         }
         let captured_at = Instant::now();
         let result = self.process(resource);
+        self.process_time = captured_at.elapsed();
         match result {
             Ok(Some(frame)) => {
                 self.have_frame = true;
                 let (w, h, stride, ptr, len) = frame;
                 let bgra = unsafe { std::slice::from_raw_parts(ptr, len) };
-                Ok(Captured::Frame(FrameRef { width: w, height: h, stride, bgra, captured_at }))
+                Ok(Captured::Frame(FrameRef {
+                    width: w,
+                    height: h,
+                    stride,
+                    bgra,
+                    captured_at,
+                }))
             }
             Ok(None) => Ok(Captured::Timeout),
             Err(e) => Err(e),
@@ -588,7 +751,9 @@ impl DxgiCapturer {
         let dev = self.dev.as_ref().unwrap();
         let p = self.dup.as_ref().unwrap().pipeline.as_ref().unwrap();
         let copied = match &p.gpu {
-            Some(g) => g.run(&dev.ctx, &tex).map(|_| unsafe { dev.ctx.CopyResource(&p.staging, &g.output) }),
+            Some(g) => g
+                .run(&dev.ctx, &tex)
+                .map(|_| unsafe { dev.ctx.CopyResource(&p.staging, &g.output) }),
             None => {
                 unsafe { dev.ctx.CopyResource(&p.staging, &tex) };
                 Ok(())
@@ -602,7 +767,11 @@ impl DxgiCapturer {
         let dev = self.dev.as_ref().unwrap();
         let p = self.dup.as_ref().unwrap().pipeline.as_ref().unwrap();
         let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-        unsafe { dev.ctx.Map(&p.staging, 0, D3D11_MAP_READ, 0, Some(&mut map)) }.map_err(|e| hr_err("Map", e))?;
+        unsafe {
+            dev.ctx
+                .Map(&p.staging, 0, D3D11_MAP_READ, 0, Some(&mut map))
+        }
+        .map_err(|e| hr_err("Map", e))?;
         let pitch = map.RowPitch as usize;
         let ptr = map.pData as *const u8;
         let turns = self.dup.as_ref().unwrap().turns;
@@ -614,16 +783,30 @@ impl DxgiCapturer {
             if self.show_cursor {
                 let src = unsafe { std::slice::from_raw_parts(ptr, len) };
                 self.buf.resize(out_w as usize * 4 * out_h as usize, 0);
-                scale::copy_opaque(src, pitch, &mut self.buf, out_w as usize * 4, out_w as usize, out_h as usize);
+                scale::copy_opaque(
+                    src,
+                    pitch,
+                    &mut self.buf,
+                    out_w as usize * 4,
+                    out_w as usize,
+                    out_h as usize,
+                );
                 self.unmap();
                 self.draw_cursor(out_w, out_h, out_w as usize * 4);
-                return Ok(Some((out_w, out_h, out_w as usize * 4, self.buf.as_ptr(), self.buf.len())));
+                return Ok(Some((
+                    out_w,
+                    out_h,
+                    out_w as usize * 4,
+                    self.buf.as_ptr(),
+                    self.buf.len(),
+                )));
             }
             return Ok(Some((out_w, out_h, pitch, ptr, len)));
         }
 
         let (sw, sh) = p.src;
-        let src = unsafe { std::slice::from_raw_parts(ptr, pitch * (sh as usize - 1) + sw as usize * 4) };
+        let src =
+            unsafe { std::slice::from_raw_parts(ptr, pitch * (sh as usize - 1) + sw as usize * 4) };
         let staging = p.staging.clone();
         let r = self.cpu_finish(src, pitch, sw, sh, turns);
         unsafe { self.dev.as_ref().unwrap().ctx.Unmap(&staging, 0) };
@@ -632,12 +815,15 @@ impl DxgiCapturer {
 
     fn process_sysmem(&mut self) -> Result<RawFrame> {
         let d = self.dup.as_ref().unwrap();
-        let rect = unsafe { d.dup.MapDesktopSurface() }.map_err(|e| hr_err("MapDesktopSurface", e))?;
+        let rect =
+            unsafe { d.dup.MapDesktopSurface() }.map_err(|e| hr_err("MapDesktopSurface", e))?;
         let desc = unsafe { d.dup.GetDesc() };
         let (sw, sh) = (desc.ModeDesc.Width, desc.ModeDesc.Height);
         let (sw, sh) = if d.turns % 2 == 1 { (sh, sw) } else { (sw, sh) };
         let pitch = rect.Pitch as usize;
-        let src = unsafe { std::slice::from_raw_parts(rect.pBits, pitch * (sh as usize - 1) + sw as usize * 4) };
+        let src = unsafe {
+            std::slice::from_raw_parts(rect.pBits, pitch * (sh as usize - 1) + sw as usize * 4)
+        };
         let turns = d.turns;
         let (rw, rh) = rotated(sw, sh, turns);
         let out = scale::fit(rw, rh, self.max_width);
@@ -677,7 +863,14 @@ impl DxgiCapturer {
         };
         match &p.cpu {
             Some(s) => s.scale(img, istride, &mut self.buf, ostride),
-            None => scale::copy_opaque(img, istride, &mut self.buf, ostride, out_w.min(iw) as usize, out_h.min(ih) as usize),
+            None => scale::copy_opaque(
+                img,
+                istride,
+                &mut self.buf,
+                ostride,
+                out_w.min(iw) as usize,
+                out_h.min(ih) as usize,
+            ),
         }
         if self.show_cursor {
             self.draw_cursor(out_w, out_h, ostride);

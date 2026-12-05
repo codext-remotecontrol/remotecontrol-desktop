@@ -36,7 +36,9 @@ fn ensure_mf() -> Result<()> {
     })?;
     static STARTED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
     STARTED
-        .get_or_init(|| unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET) }.map_err(|e| e.to_string()))
+        .get_or_init(|| {
+            unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET) }.map_err(|e| e.to_string())
+        })
         .clone()
         .map_err(|e| {
             tracing::debug!("MFStartup: {e}");
@@ -49,7 +51,11 @@ pub fn open(cfg: &EncoderConfig) -> Result<Box<dyn VideoEncoder>> {
         match MfEncoder::new(cfg, true) {
             Ok(enc) => {
                 tracing::info!("H.264 encoder: {} (Media Foundation)", enc.friendly);
-                return Ok(Box::new(WithFallback { hw: Some(enc), sw: None, cfg: cfg.clone() }));
+                return Ok(Box::new(WithFallback {
+                    hw: Some(enc),
+                    sw: None,
+                    cfg: cfg.clone(),
+                }));
             }
             Err(e) => tracing::info!("no usable hardware H.264 encoder, using OpenH264: {e}"),
         }
@@ -87,7 +93,11 @@ impl VideoEncoder for WithFallback {
             match MfEncoder::new(&cfg, true) {
                 Ok(e) => *hw = e,
                 Err(e) => {
-                    tracing::warn!("hardware encoder rejected {}x{}: {e}", frame.width, frame.height);
+                    tracing::warn!(
+                        "hardware encoder rejected {}x{}: {e}",
+                        frame.width,
+                        frame.height
+                    );
                     self.hw = None;
                 }
             }
@@ -176,8 +186,14 @@ impl Drop for MfEncoder {
 }
 
 fn activates(hardware: bool) -> Result<Vec<IMFActivate>> {
-    let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_NV12 };
-    let output = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_H264 };
+    let input = MFT_REGISTER_TYPE_INFO {
+        guidMajorType: MFMediaType_Video,
+        guidSubtype: MFVideoFormat_NV12,
+    };
+    let output = MFT_REGISTER_TYPE_INFO {
+        guidMajorType: MFMediaType_Video,
+        guidSubtype: MFVideoFormat_H264,
+    };
     let flags = if hardware {
         MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER
     } else {
@@ -186,8 +202,15 @@ fn activates(hardware: bool) -> Result<Vec<IMFActivate>> {
     let mut ptr: *mut Option<IMFActivate> = std::ptr::null_mut();
     let mut count = 0u32;
     unsafe {
-        MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags, Some(&input), Some(&output), &mut ptr, &mut count)
-            .map_err(|e| win_err("MFTEnumEx", e))?;
+        MFTEnumEx(
+            MFT_CATEGORY_VIDEO_ENCODER,
+            flags,
+            Some(&input),
+            Some(&output),
+            &mut ptr,
+            &mut count,
+        )
+        .map_err(|e| win_err("MFTEnumEx", e))?;
         let mut out = Vec::with_capacity(count as usize);
         if !ptr.is_null() {
             for i in 0..count as usize {
@@ -228,14 +251,19 @@ impl MfEncoder {
         let width = cfg.width & !1;
         let height = cfg.height & !1;
         if width < 16 || height < 16 {
-            return Err(MediaError::Other(anyhow::anyhow!("picture too small: {width}x{height}")));
+            return Err(MediaError::Other(anyhow::anyhow!(
+                "picture too small: {width}x{height}"
+            )));
         }
         let fps = cfg.fps.clamp(1, 240);
         unsafe {
             let friendly = {
                 let mut p = ::windows::core::PWSTR::null();
                 let mut n = 0u32;
-                if activate.GetAllocatedString(&MFT_FRIENDLY_NAME_Attribute, &mut p, &mut n).is_ok() {
+                if activate
+                    .GetAllocatedString(&MFT_FRIENDLY_NAME_Attribute, &mut p, &mut n)
+                    .is_ok()
+                {
                     let s = p.to_string().unwrap_or_default();
                     CoTaskMemFree(Some(p.0 as *const _));
                     s
@@ -247,8 +275,13 @@ impl MfEncoder {
             let mut events = None;
             if let Ok(attrs) = mft.GetAttributes() {
                 if attrs.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) != 0 {
-                    attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1).map_err(e("MF_TRANSFORM_ASYNC_UNLOCK"))?;
-                    events = Some(mft.cast::<IMFMediaEventGenerator>().map_err(e("IMFMediaEventGenerator"))?);
+                    attrs
+                        .SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)
+                        .map_err(e("MF_TRANSFORM_ASYNC_UNLOCK"))?;
+                    events = Some(
+                        mft.cast::<IMFMediaEventGenerator>()
+                            .map_err(e("IMFMediaEventGenerator"))?,
+                    );
                 }
                 let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
             }
@@ -267,36 +300,60 @@ impl MfEncoder {
                     &CODECAPI_AVEncCommonRateControlMode,
                     VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32),
                 );
-                let _ = set_codec(c, &CODECAPI_AVEncCommonMeanBitRate, VARIANT::from(cfg.bitrate_bps.max(100_000)));
-                let _ = set_codec(c, &CODECAPI_AVEncMPVDefaultBPictureCount, VARIANT::from(0u32));
+                let _ = set_codec(
+                    c,
+                    &CODECAPI_AVEncCommonMeanBitRate,
+                    VARIANT::from(cfg.bitrate_bps.max(100_000)),
+                );
+                let _ = set_codec(
+                    c,
+                    &CODECAPI_AVEncMPVDefaultBPictureCount,
+                    VARIANT::from(0u32),
+                );
                 let _ = set_codec(c, &CODECAPI_AVEncMPVGOPSize, VARIANT::from(fps * 600));
                 let _ = set_codec(c, &CODECAPI_AVEncCommonQualityVsSpeed, VARIANT::from(33u32));
             }
 
             let out = MFCreateMediaType().map_err(e("MFCreateMediaType"))?;
-            out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(e("output type"))?;
-            out.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264).map_err(e("output type"))?;
-            out.SetUINT32(&MF_MT_AVG_BITRATE, cfg.bitrate_bps.max(100_000)).map_err(e("output type"))?;
-            out.SetUINT64(&MF_MT_FRAME_SIZE, pack(width, height)).map_err(e("output type"))?;
-            out.SetUINT64(&MF_MT_FRAME_RATE, pack(fps, 1)).map_err(e("output type"))?;
-            out.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1)).map_err(e("output type"))?;
-            out.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32).map_err(e("output type"))?;
-            out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base.0 as u32).map_err(e("output type"))?;
+            out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+                .map_err(e("output type"))?;
+            out.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)
+                .map_err(e("output type"))?;
+            out.SetUINT32(&MF_MT_AVG_BITRATE, cfg.bitrate_bps.max(100_000))
+                .map_err(e("output type"))?;
+            out.SetUINT64(&MF_MT_FRAME_SIZE, pack(width, height))
+                .map_err(e("output type"))?;
+            out.SetUINT64(&MF_MT_FRAME_RATE, pack(fps, 1))
+                .map_err(e("output type"))?;
+            out.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))
+                .map_err(e("output type"))?;
+            out.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)
+                .map_err(e("output type"))?;
+            out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base.0 as u32)
+                .map_err(e("output type"))?;
             let _ = out.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT601.0 as u32);
             let _ = out.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32);
-            mft.SetOutputType(out_id, &out, 0).map_err(e("SetOutputType"))?;
+            mft.SetOutputType(out_id, &out, 0)
+                .map_err(e("SetOutputType"))?;
 
             let inp = MFCreateMediaType().map_err(e("MFCreateMediaType"))?;
-            inp.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(e("input type"))?;
-            inp.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12).map_err(e("input type"))?;
-            inp.SetUINT64(&MF_MT_FRAME_SIZE, pack(width, height)).map_err(e("input type"))?;
-            inp.SetUINT64(&MF_MT_FRAME_RATE, pack(fps, 1)).map_err(e("input type"))?;
-            inp.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1)).map_err(e("input type"))?;
-            inp.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32).map_err(e("input type"))?;
+            inp.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+                .map_err(e("input type"))?;
+            inp.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)
+                .map_err(e("input type"))?;
+            inp.SetUINT64(&MF_MT_FRAME_SIZE, pack(width, height))
+                .map_err(e("input type"))?;
+            inp.SetUINT64(&MF_MT_FRAME_RATE, pack(fps, 1))
+                .map_err(e("input type"))?;
+            inp.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))
+                .map_err(e("input type"))?;
+            inp.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)
+                .map_err(e("input type"))?;
             let _ = inp.SetUINT32(&MF_MT_DEFAULT_STRIDE, width);
             let _ = inp.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT601.0 as u32);
             let _ = inp.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32);
-            mft.SetInputType(in_id, &inp, 0).map_err(e("SetInputType"))?;
+            mft.SetInputType(in_id, &inp, 0)
+                .map_err(e("SetInputType"))?;
 
             let mut sps_pps = Vec::new();
             if let Ok(t) = mft.GetOutputCurrentType(out_id)
@@ -304,7 +361,9 @@ impl MfEncoder {
                 && n > 0
             {
                 let mut blob = vec![0u8; n as usize];
-                if t.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut blob, None).is_ok() {
+                if t.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut blob, None)
+                    .is_ok()
+                {
                     for nal in h264::nal_units(&blob) {
                         if matches!(nal[0] & 0x1f, 7 | 8) {
                             h264::push_nal(&mut sps_pps, nal);
@@ -313,9 +372,12 @@ impl MfEncoder {
                 }
             }
 
-            mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0).map_err(e("flush"))?;
-            mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).map_err(e("begin streaming"))?;
-            mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).map_err(e("start of stream"))?;
+            mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0)
+                .map_err(e("flush"))?;
+            mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
+                .map_err(e("begin streaming"))?;
+            mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
+                .map_err(e("start of stream"))?;
 
             Ok(Self {
                 activate,
@@ -351,7 +413,13 @@ impl MfEncoder {
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut got = Vec::new();
         for i in 0..8 {
-            let f = FrameRef { width: w, height: h, stride: w as usize * 4, bgra: &buf, captured_at: Instant::now() };
+            let f = FrameRef {
+                width: w,
+                height: h,
+                stride: w as usize * 4,
+                bgra: &buf,
+                captured_at: Instant::now(),
+            };
             if let Some(out) = self.encode_inner(&f, i == 0, Duration::from_millis(250))? {
                 got.extend_from_slice(&out.data);
             }
@@ -364,11 +432,16 @@ impl MfEncoder {
                 break;
             }
         }
-        Err(MediaError::Other(anyhow::anyhow!("{}: no key frame in self test", self.friendly)))
+        Err(MediaError::Other(anyhow::anyhow!(
+            "{}: no key frame in self test",
+            self.friendly
+        )))
     }
 
     fn pump(&mut self, wait_for_input: bool, deadline: Instant) -> Result<()> {
-        let Some(generator) = &self.events else { return Ok(()) };
+        let Some(generator) = &self.events else {
+            return Ok(());
+        };
         loop {
             match unsafe { generator.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
                 Ok(ev) => {
@@ -376,7 +449,9 @@ impl MfEncoder {
                     if let Ok(status) = unsafe { ev.GetStatus() }
                         && status.is_err()
                     {
-                        return Err(MediaError::Other(anyhow::anyhow!("encoder event {ty} failed: {status}")));
+                        return Err(MediaError::Other(anyhow::anyhow!(
+                            "encoder event {ty} failed: {status}"
+                        )));
                     }
                     if ty == METransformNeedInput.0 as u32 {
                         self.need_input += 1;
@@ -385,7 +460,11 @@ impl MfEncoder {
                     }
                 }
                 Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => {
-                    let done = if wait_for_input { self.need_input > 0 } else { self.have_output > 0 };
+                    let done = if wait_for_input {
+                        self.need_input > 0
+                    } else {
+                        self.have_output > 0
+                    };
                     if done || Instant::now() >= deadline {
                         return Ok(());
                     }
@@ -399,16 +478,21 @@ impl MfEncoder {
     /// Pulls one output sample into `out`. `Ok(false)` when the encoder needs more input.
     fn pull(&mut self, out: &mut Vec<u8>, key: &mut bool) -> Result<bool> {
         unsafe {
-            let info = self.mft.GetOutputStreamInfo(self.out_id).map_err(|e| win_err("GetOutputStreamInfo", e))?;
+            let info = self
+                .mft
+                .GetOutputStreamInfo(self.out_id)
+                .map_err(|e| win_err("GetOutputStreamInfo", e))?;
             let provides = info.dwFlags
-                & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0) as u32
+                & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0)
+                    as u32
                 != 0;
             let sample = if provides {
                 None
             } else {
                 let s = MFCreateSample().map_err(|e| win_err("MFCreateSample", e))?;
                 let size = info.cbSize.max(self.width * self.height * 3 / 2 + 4096);
-                let b = MFCreateMemoryBuffer(size).map_err(|e| win_err("MFCreateMemoryBuffer", e))?;
+                let b =
+                    MFCreateMemoryBuffer(size).map_err(|e| win_err("MFCreateMemoryBuffer", e))?;
                 s.AddBuffer(&b).map_err(|e| win_err("AddBuffer", e))?;
                 Some(s)
             };
@@ -424,22 +508,32 @@ impl MfEncoder {
             drop(ManuallyDrop::take(&mut db[0].pEvents));
             match r {
                 Ok(()) => {
-                    let Some(sample) = sample else { return Ok(true) };
+                    let Some(sample) = sample else {
+                        return Ok(true);
+                    };
                     if sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0 {
                         *key = true;
                     }
-                    let buf = sample.ConvertToContiguousBuffer().map_err(|e| win_err("ConvertToContiguousBuffer", e))?;
+                    let buf = sample
+                        .ConvertToContiguousBuffer()
+                        .map_err(|e| win_err("ConvertToContiguousBuffer", e))?;
                     let mut p = std::ptr::null_mut();
                     let mut len = 0u32;
-                    buf.Lock(&mut p, None, Some(&mut len)).map_err(|e| win_err("Lock", e))?;
+                    buf.Lock(&mut p, None, Some(&mut len))
+                        .map_err(|e| win_err("Lock", e))?;
                     out.extend_from_slice(std::slice::from_raw_parts(p, len as usize));
                     let _ = buf.Unlock();
                     Ok(true)
                 }
                 Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => Ok(false),
                 Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
-                    let t = self.mft.GetOutputAvailableType(self.out_id, 0).map_err(|e| win_err("stream change", e))?;
-                    self.mft.SetOutputType(self.out_id, &t, 0).map_err(|e| win_err("stream change", e))?;
+                    let t = self
+                        .mft
+                        .GetOutputAvailableType(self.out_id, 0)
+                        .map_err(|e| win_err("stream change", e))?;
+                    self.mft
+                        .SetOutputType(self.out_id, &t, 0)
+                        .map_err(|e| win_err("stream change", e))?;
                     Ok(true)
                 }
                 Err(e) => Err(win_err("ProcessOutput", e)),
@@ -452,9 +546,11 @@ impl MfEncoder {
         let y_len = w as usize * h as usize;
         let len = y_len + y_len / 2;
         unsafe {
-            let buf = MFCreateMemoryBuffer(len as u32).map_err(|e| win_err("MFCreateMemoryBuffer", e))?;
+            let buf =
+                MFCreateMemoryBuffer(len as u32).map_err(|e| win_err("MFCreateMemoryBuffer", e))?;
             let mut p = std::ptr::null_mut();
-            buf.Lock(&mut p, None, None).map_err(|e| win_err("Lock", e))?;
+            buf.Lock(&mut p, None, None)
+                .map_err(|e| win_err("Lock", e))?;
             let dst = std::slice::from_raw_parts_mut(p, len);
             let (y, uv) = dst.split_at_mut(y_len);
             let mut img = yuv::YuvBiPlanarImageMut {
@@ -475,19 +571,35 @@ impl MfEncoder {
             );
             let _ = buf.Unlock();
             conv.map_err(|e| MediaError::Other(anyhow::anyhow!("BGRA -> NV12: {e}")))?;
-            buf.SetCurrentLength(len as u32).map_err(|e| win_err("SetCurrentLength", e))?;
+            buf.SetCurrentLength(len as u32)
+                .map_err(|e| win_err("SetCurrentLength", e))?;
             let sample = MFCreateSample().map_err(|e| win_err("MFCreateSample", e))?;
-            sample.AddBuffer(&buf).map_err(|e| win_err("AddBuffer", e))?;
-            let ts = (frame.captured_at.saturating_duration_since(self.started).as_nanos() / 100) as i64;
+            sample
+                .AddBuffer(&buf)
+                .map_err(|e| win_err("AddBuffer", e))?;
+            let ts = (frame
+                .captured_at
+                .saturating_duration_since(self.started)
+                .as_nanos()
+                / 100) as i64;
             let ts = ts.max(self.last_ts + 1);
             self.last_ts = ts;
-            sample.SetSampleTime(ts).map_err(|e| win_err("SetSampleTime", e))?;
-            sample.SetSampleDuration(10_000_000 / self.fps as i64).map_err(|e| win_err("SetSampleDuration", e))?;
+            sample
+                .SetSampleTime(ts)
+                .map_err(|e| win_err("SetSampleTime", e))?;
+            sample
+                .SetSampleDuration(10_000_000 / self.fps as i64)
+                .map_err(|e| win_err("SetSampleDuration", e))?;
             Ok(sample)
         }
     }
 
-    fn encode_inner(&mut self, frame: &FrameRef<'_>, force_key: bool, wait: Duration) -> Result<Option<EncodedFrame>> {
+    fn encode_inner(
+        &mut self,
+        frame: &FrameRef<'_>,
+        force_key: bool,
+        wait: Duration,
+    ) -> Result<Option<EncodedFrame>> {
         if (frame.width, frame.height) != (self.width, self.height) {
             return Err(MediaError::Other(anyhow::anyhow!(
                 "frame is {}x{}, encoder {}x{}",
@@ -510,9 +622,12 @@ impl MfEncoder {
             let deadline = Instant::now() + wait.max(Duration::from_millis(100));
             self.pump(true, deadline)?;
             if self.need_input == 0 {
-                return Err(MediaError::Other(anyhow::anyhow!("hardware encoder does not accept input")));
+                return Err(MediaError::Other(anyhow::anyhow!(
+                    "hardware encoder does not accept input"
+                )));
             }
-            unsafe { self.mft.ProcessInput(self.in_id, &sample, 0) }.map_err(|e| win_err("ProcessInput", e))?;
+            unsafe { self.mft.ProcessInput(self.in_id, &sample, 0) }
+                .map_err(|e| win_err("ProcessInput", e))?;
             self.need_input -= 1;
             let deadline = Instant::now() + wait;
             self.pump(false, deadline)?;
@@ -522,7 +637,8 @@ impl MfEncoder {
                 self.pump(false, Instant::now())?;
             }
         } else {
-            unsafe { self.mft.ProcessInput(self.in_id, &sample, 0) }.map_err(|e| win_err("ProcessInput", e))?;
+            unsafe { self.mft.ProcessInput(self.in_id, &sample, 0) }
+                .map_err(|e| win_err("ProcessInput", e))?;
             while self.pull(&mut raw, &mut key)? {}
         }
         self.frames += 1;
@@ -551,7 +667,10 @@ impl MfEncoder {
                 data.extend_from_slice(nal);
             }
         }
-        Some(EncodedFrame { data, key: idr || (key_flag && types.contains(&7)) })
+        Some(EncodedFrame {
+            data,
+            key: idr || (key_flag && types.contains(&7)),
+        })
     }
 }
 
@@ -564,7 +683,11 @@ impl VideoEncoder for MfEncoder {
 
     fn set_bitrate(&mut self, bps: u32) {
         if let Some(c) = &self.codec {
-            let _ = set_codec(c, &CODECAPI_AVEncCommonMeanBitRate, VARIANT::from(bps.max(100_000)));
+            let _ = set_codec(
+                c,
+                &CODECAPI_AVEncCommonMeanBitRate,
+                VARIANT::from(bps.max(100_000)),
+            );
         }
     }
 

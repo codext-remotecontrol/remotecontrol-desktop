@@ -37,7 +37,7 @@ jobs:
       - name: Platform tests (release)
         run: cargo test -p rc-media --release --lib -- --nocapture --test-threads=1 windows
       - name: Scaler tests
-        run: cargo test -p rc-media --release --lib -- --nocapture scale::
+        run: cargo test -p rc-media --release --lib -- --nocapture "scale::"
 
   linux:
     name: Linux X11 (ubuntu-24.04, Xvfb)
@@ -56,6 +56,9 @@ jobs:
       - name: Clippy (rc-media)
         run: cargo clippy -p rc-media --all-targets --no-deps -- -D warnings
       - name: Platform tests under Xvfb (release)
-        run: xvfb-run -a -s "-screen 0 1920x1080x24" cargo test -p rc-media --release --lib -- --nocapture --test-threads=1 linux
-      - name: Wayland detection without X11
-        run: cargo test -p rc-media --release --lib -- --nocapture --test-threads=1 linux_no_display
+        run: xvfb-run -a -s "-screen 0 1920x1080x24 -noreset" cargo test -p rc-media --release --lib -- --nocapture --test-threads=1 linux
+      - name: Wayland session is reported, not mistaken for X11
+        env:
+          XDG_SESSION_TYPE: wayland
+          WAYLAND_DISPLAY: wayland-0
+        run: env -u DISPLAY cargo test -p rc-media --release --lib -- --nocapture --test-threads=1 linux_no_display

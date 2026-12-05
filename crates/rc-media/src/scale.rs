@@ -73,7 +73,10 @@ impl Taps {
     #[inline]
     fn get(&self, i: usize) -> (usize, &[u16]) {
         let off = self.offset[i] as usize;
-        (self.start[i] as usize, &self.weights[off..off + self.count[i] as usize])
+        (
+            self.start[i] as usize,
+            &self.weights[off..off + self.count[i] as usize],
+        )
     }
 }
 
@@ -91,8 +94,14 @@ pub struct Scaler {
 impl Scaler {
     pub fn new(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Self {
         let work = src_w as usize * src_h as usize;
-        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-        let threads = if work >= 1_500_000 { cores.clamp(1, 4) } else { 1 };
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
+        let threads = if work >= 1_500_000 {
+            cores.clamp(1, 4)
+        } else {
+            1
+        };
         Self {
             src_w,
             src_h,
@@ -120,7 +129,11 @@ impl Scaler {
             let mut y0 = 0;
             while y0 < dh {
                 let n = per.min(dh - y0);
-                let take = if y0 + n == dh { rest.len() } else { n * dst_stride };
+                let take = if y0 + n == dh {
+                    rest.len()
+                } else {
+                    n * dst_stride
+                };
                 let (band, tail) = rest.split_at_mut(take);
                 rest = tail;
                 let first = y0;
@@ -130,7 +143,15 @@ impl Scaler {
         });
     }
 
-    fn rows(&self, src: &[u8], src_stride: usize, dst: &mut [u8], dst_stride: usize, first: usize, n: usize) {
+    fn rows(
+        &self,
+        src: &[u8],
+        src_stride: usize,
+        dst: &mut [u8],
+        dst_stride: usize,
+        first: usize,
+        n: usize,
+    ) {
         let sw4 = self.src_w as usize * 4;
         let mut acc = vec![0u32; sw4];
         let mut row16 = vec![0u16; sw4];
@@ -171,7 +192,15 @@ impl Scaler {
 }
 
 /// Copies `h` rows of `w` BGRA pixels and forces alpha to 255.
-pub fn copy_opaque(src: &[u8], src_stride: usize, dst: &mut [u8], dst_stride: usize, w: usize, h: usize) {
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub fn copy_opaque(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    w: usize,
+    h: usize,
+) {
     for y in 0..h {
         let s = &src[y * src_stride..][..w * 4];
         let d = &mut dst[y * dst_stride..][..w * 4];
@@ -246,11 +275,22 @@ mod tests {
 
     #[test]
     fn weights_sum_to_one() {
-        for (s, d) in [(3840, 1920), (2560, 1920), (1366, 1000), (1000, 999), (7, 3), (1080, 1080)] {
+        for (s, d) in [
+            (3840, 1920),
+            (2560, 1920),
+            (1366, 1000),
+            (1000, 999),
+            (7, 3),
+            (1080, 1080),
+        ] {
             let t = Taps::new(s, d);
             for i in 0..d as usize {
                 let (start, w) = t.get(i);
-                assert_eq!(w.iter().map(|&x| x as u32).sum::<u32>(), ONE, "{s}->{d} at {i}");
+                assert_eq!(
+                    w.iter().map(|&x| x as u32).sum::<u32>(),
+                    ONE,
+                    "{s}->{d} at {i}"
+                );
                 assert!(start + w.len() <= s as usize);
             }
         }
@@ -274,7 +314,13 @@ mod tests {
             let s = Scaler::new(sw, sh, dw, dh);
             let mut dst = vec![0u8; dw as usize * 4 * dh as usize];
             s.scale(&src, sw as usize * 4 + 64, &mut dst, dw as usize * 4);
-            assert!(dst.as_chunks::<4>().0.iter().all(|p| p == &[10, 128, 250, 255]), "{dw}x{dh}");
+            assert!(
+                dst.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|p| p == &[10, 128, 250, 255]),
+                "{dw}x{dh}"
+            );
         }
     }
 
@@ -316,7 +362,9 @@ mod tests {
     #[test]
     fn blend_draws_inside_bounds_only() {
         let mut dst = vec![0u8; 4 * 4 * 4];
-        let img = vec![255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 0, 255, 255, 255, 255];
+        let img = vec![
+            255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 0, 255, 255, 255, 255,
+        ];
         blend_rgba(&mut dst, 16, 4, 4, &img, 2, 2, 3.0, 3.0, 1.0);
         assert_eq!(&dst[(3 * 4 + 3) * 4..][..4], &[0, 0, 255, 255]);
         assert!(dst[..(3 * 4 + 3) * 4].iter().all(|&b| b == 0));
