@@ -160,6 +160,11 @@ export default function IncomingPrompt({ requestId }: { requestId: string }) {
                   )}
                 </p>
               )}
+              {req.fingerprint && (
+                <p className="mt-px text-[11px] leading-4 text-tertiary tabular">
+                  {t('stats.fingerprint')} {req.fingerprint}
+                </p>
+              )}
             </div>
           </div>
           <div className="mt-4 rounded-[12px] bg-card px-4 py-3 text-center hairline">

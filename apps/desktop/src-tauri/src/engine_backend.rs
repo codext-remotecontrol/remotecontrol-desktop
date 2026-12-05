@@ -875,9 +875,11 @@ impl Backend for EngineBackend {
             .host
             .incoming(&request_id)
             .ok_or_else(|| BackendError::not_found("This request is no longer available"))?;
-        let mut req: IncomingRequest = convert(&req)?;
-        req.viewer_name = safe_display_name(&req.viewer_name);
-        Ok(req)
+        let mut out: IncomingRequest = convert(&req)?;
+        out.viewer_name = safe_display_name(&out.viewer_name);
+        out.fingerprint = Some(req.viewer_fingerprint.clone());
+        out.known = req.known_device;
+        Ok(out)
     }
 
     async fn incoming_respond(

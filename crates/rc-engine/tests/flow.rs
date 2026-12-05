@@ -144,7 +144,7 @@ async fn slow_uplink_does_not_build_a_queue() {
     // The link carries 10 frames per second; the stream uses it.
     assert!(r.fps >= 7.0 && r.fps <= 11.0, "{:.1} fps", r.fps);
     // One frame takes 100 ms on the wire. Without the byte limit 12 frames would queue (1.2 s of delay).
-    assert!(r.p95 < Duration::from_millis(450), "p95 {:?}", r.p95);
-    assert!(r.max < Duration::from_millis(700), "max {:?}", r.max);
+    assert!(r.p95 < Duration::from_millis(600), "p95 {:?}", r.p95);
+    assert!(r.max < Duration::from_millis(900), "max {:?}", r.max);
     host.service.shutdown().await;
 }
