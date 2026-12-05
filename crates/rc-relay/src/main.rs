@@ -13,8 +13,8 @@ Options:
   --data <dir>        Directory for relay.json (id -> public key, last seen); in memory if unset (env RC_RELAY_DATA)
   --tls-cert <file>   PEM certificate chain, serves wss:// directly (env RC_RELAY_TLS_CERT)
   --tls-key <file>    PEM private key (env RC_RELAY_TLS_KEY)
-  --trust-proxy       Read the client IP from CF-Connecting-IP / X-Real-IP / X-Forwarded-For
-                      (only behind a reverse proxy that sets them) (env RC_RELAY_TRUST_PROXY=1)
+  --trust-proxy       Take the client IP from the last X-Forwarded-For entry (only behind a
+                      reverse proxy that sets it) (env RC_RELAY_TRUST_PROXY=1)
   --healthcheck       Check that the relay on --bind answers /v1/health (plain HTTP), then exit
   -h, --help          Show this help
   -V, --version       Show the version

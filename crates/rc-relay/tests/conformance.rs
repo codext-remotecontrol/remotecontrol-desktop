@@ -621,6 +621,29 @@ async fn rate_limit_per_id() {
     .await
     .expect_error("rate_limited", close::RATE_LIMITED)
     .await;
+    // Only the last X-Forwarded-For entry counts; earlier ones are client-supplied.
+    let id = new_id();
+    let (mut host, _) = host_online(&relay, &id, &IdentityKey::generate()).await;
+    for i in 0..10 {
+        let xff = format!("198.51.100.{i}, 203.0.113.50");
+        let mut v = Client::open_with(
+            &relay,
+            &format!("/v1/connect?id={id}&name=V&os=linux"),
+            Some(&xff),
+        )
+        .await;
+        wait_sid(&mut v).await;
+        incoming(&mut host).await;
+        viewers.push(v);
+    }
+    Client::open_with(
+        &relay,
+        &format!("/v1/connect?id={id}&name=V&os=linux"),
+        Some("198.51.100.99, 203.0.113.50"),
+    )
+    .await
+    .expect_error("rate_limited", close::RATE_LIMITED)
+    .await;
     // IPv6 clients count per /64.
     let id = new_id();
     let (mut host, _) = host_online(&relay, &id, &IdentityKey::generate()).await;

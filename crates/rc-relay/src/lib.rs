@@ -50,8 +50,8 @@ pub struct Config {
     pub data_dir: Option<PathBuf>,
     /// PEM certificate chain and private key; serves `wss://` directly when set.
     pub tls: Option<TlsFiles>,
-    /// Take the client IP and country from `CF-Connecting-IP` / `X-Real-IP` / `X-Forwarded-For` and
-    /// `CF-IPCountry`. Only enable behind a reverse proxy that sets them.
+    /// Rate-limit by the last `X-Forwarded-For` entry instead of the TCP peer. Only enable behind a reverse
+    /// proxy that sets it.
     pub trust_proxy: bool,
     /// Time a host control socket has to authenticate (protocol: 10 s).
     pub auth_timeout: Duration,
@@ -475,7 +475,6 @@ impl Server {
                 name: param(query, "name").unwrap_or_default(),
                 os: param(query, "os").unwrap_or_default(),
                 ip: rate_key(self.client_ip(headers, peer)),
-                country: self.country(headers),
             }),
             _ => Route::Accept {
                 id,
@@ -485,25 +484,21 @@ impl Server {
         }
     }
 
+    /// Behind a trusted reverse proxy: the last `X-Forwarded-For` entry, the address the proxy itself saw.
+    /// Entries before it come from the client and can be forged.
     fn client_ip(&self, headers: &HeaderMap, peer: SocketAddr) -> IpAddr {
         if self.trust_proxy {
-            let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-            let forwarded = header("cf-connecting-ip")
-                .or_else(|| header("x-real-ip"))
-                .or_else(|| header("x-forwarded-for").and_then(|v| v.split(',').next()));
-            if let Some(ip) = forwarded.and_then(|v| v.trim().parse().ok()) {
+            let last = headers
+                .get_all("x-forwarded-for")
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .flat_map(|v| v.split(','))
+                .next_back();
+            if let Some(ip) = last.and_then(|v| v.trim().parse().ok()) {
                 return ip;
             }
         }
         peer.ip()
-    }
-
-    fn country(&self, headers: &HeaderMap) -> Option<String> {
-        if !self.trust_proxy {
-            return None;
-        }
-        let c = headers.get("cf-ipcountry")?.to_str().ok()?;
-        (c.len() == 2 && c.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| c.to_owned())
     }
 }
 

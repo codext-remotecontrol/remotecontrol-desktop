@@ -112,7 +112,6 @@ pub(crate) struct Viewer {
     pub name: String,
     pub os: String,
     pub ip: IpAddr,
-    pub country: Option<String>,
 }
 
 impl Hub {
@@ -269,7 +268,8 @@ impl Hub {
                             sid: sid.clone(),
                             name: truncate(&v.name, MAX_NAME),
                             os: truncate(&v.os, MAX_OS),
-                            country: v.country.clone(),
+                            // Only the Cloudflare relay knows the viewer's country.
+                            country: None,
                         };
                         if let Some((_, ctl)) = &dev.control {
                             let _ = ctl.try_send(server_msg(&incoming));
