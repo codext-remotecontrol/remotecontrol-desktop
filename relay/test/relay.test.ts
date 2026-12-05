@@ -113,6 +113,8 @@ describe("host control socket", () => {
     const cases: ((nonce: string) => Promise<string>)[] = [
       async (nonce) => (await key.authMsg(id, nonce + "x")),
       async (nonce) => (await key.authMsg("987654321", nonce)),
+      // Signed for another relay.
+      async (nonce) => (await key.authMsg(id, nonce, "other-relay.example.com")),
       async () => "not json",
       async () => JSON.stringify({ t: "hello" }),
       async () => JSON.stringify({ t: "auth", key: 1, sig: 2 }),

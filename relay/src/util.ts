@@ -90,8 +90,11 @@ export async function verifyEd25519(key: Uint8Array, sig: Uint8Array, msg: strin
   }
 }
 
-export const authMessage = (id: string, nonce: string): string => `rc-relay-auth-v1:${id}:${nonce}`;
-export const acceptMessage = (id: string, sid: string): string => `rc-relay-accept-v1:${id}:${sid}`;
+// `relayHost` is the host[:port] the client connected to (URL.host: lowercase, default port omitted).
+export const authMessage = (relayHost: string, id: string, nonce: string): string =>
+  `rc-relay-auth-v1:${relayHost}:${id}:${nonce}`;
+export const acceptMessage = (relayHost: string, id: string, sid: string): string =>
+  `rc-relay-accept-v1:${relayHost}:${id}:${sid}`;
 
 /** IPv6 clients are rate-limited per /64, the smallest block one subscriber usually gets. */
 export function rateKey(ip: string): string {

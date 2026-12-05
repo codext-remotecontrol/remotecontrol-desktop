@@ -38,7 +38,7 @@ type RateLog = [number, number][];
 
 // Socket state lives in the attachment so it survives hibernation and eviction.
 type Att =
-  | { r: "h"; id: string; ok: false; nonce: string; dl: number } // control socket, waiting for auth
+  | { r: "h"; id: string; ok: false; nonce: string; dl: number; rh: string } // control socket, waiting for auth
   | { r: "h"; id: string; ok: true; rl: RateLog } // authenticated control socket
   | { r: "v"; sid: string; p: boolean; dl: number } // viewer session socket (p = paired)
   | { r: "a"; sid: string } // host session socket, always paired
@@ -94,7 +94,7 @@ export class Relay extends DurableObject<RelayEnv> {
     const id = url.searchParams.get("id") ?? "";
     switch (url.pathname) {
       case "/v1/host":
-        return this.host(id);
+        return this.host(id, url.host);
       case "/v1/connect":
         return this.viewer(url, request.headers);
       case "/v1/accept":
@@ -111,12 +111,12 @@ export class Relay extends DurableObject<RelayEnv> {
     };
   }
 
-  private async host(id: string): Promise<Response> {
+  private async host(id: string, relayHost: string): Promise<Response> {
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
     const nonce = randomB64(32);
     const dl = Date.now() + this.timeout("AUTH_TIMEOUT_MS", 10_000);
     this.ctx.acceptWebSocket(server, ["h"]);
-    server.serializeAttachment({ r: "h", id, ok: false, nonce, dl } satisfies Att);
+    server.serializeAttachment({ r: "h", id, ok: false, nonce, dl, rh: relayHost } satisfies Att);
     server.send(JSON.stringify({ t: "challenge", nonce }));
     await this.schedule(dl);
     return upgraded(client);
@@ -163,7 +163,7 @@ export class Relay extends DurableObject<RelayEnv> {
     const sig = b64urlDecode(url.searchParams.get("sig") ?? "");
     const stored = this.ctx.storage.kv.get<string>("key");
     const key = stored === undefined ? null : b64decode(stored);
-    if (!isSid(sid) || !sig || !key || !(await verifyEd25519(key, sig, acceptMessage(id, sid)))) {
+    if (!isSid(sid) || !sig || !key || !(await verifyEd25519(key, sig, acceptMessage(url.host, id, sid)))) {
       return errorSocket("bad_auth", Close.BAD_AUTH);
     }
 
@@ -254,7 +254,7 @@ export class Relay extends DurableObject<RelayEnv> {
     }
     const key = b64decode(m.key as string);
     const sig = b64decode(m.sig as string);
-    if (!key || !sig || !(await verifyEd25519(key, sig, authMessage(att.id, att.nonce)))) {
+    if (!key || !sig || !(await verifyEd25519(key, sig, authMessage(att.rh, att.id, att.nonce)))) {
       return kill(ws, Close.BAD_AUTH, "bad_auth", true);
     }
 

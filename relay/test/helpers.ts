@@ -2,6 +2,7 @@ import { exports } from "cloudflare:workers";
 import { expect } from "vitest";
 
 export const BASE = "https://relay.test";
+export const RELAY_HOST = "relay.test";
 
 export type Frame = string | ArrayBuffer;
 
@@ -110,13 +111,13 @@ export class Identity {
     return crypto.subtle.sign("Ed25519", this.pair.privateKey, new TextEncoder().encode(msg));
   }
 
-  async authMsg(id: string, nonce: string): Promise<string> {
-    const sig = await this.sign(`rc-relay-auth-v1:${id}:${nonce}`);
+  async authMsg(id: string, nonce: string, relayHost = RELAY_HOST): Promise<string> {
+    const sig = await this.sign(`rc-relay-auth-v1:${relayHost}:${id}:${nonce}`);
     return JSON.stringify({ t: "auth", key: this.publicB64, sig: b64(sig), name: "Test Mac", os: "macos", ver: "2.0.0" });
   }
 
   async acceptSig(id: string, sid: string): Promise<string> {
-    return b64url(await this.sign(`rc-relay-accept-v1:${id}:${sid}`));
+    return b64url(await this.sign(`rc-relay-accept-v1:${RELAY_HOST}:${id}:${sid}`));
   }
 }
 
