@@ -308,6 +308,8 @@ class MockSession {
 
   private afterHandshake(last: string, guard: (fn: () => void) => () => void) {
     if (last === '1') {
+      const stored = this.backend.devices.find((d) => d.id === this.deviceId)?.hasPassword
+      if (!this.password && stored) return this.connected('permanent-password')
       if (!this.password) return this.setStatus('closed', { code: 'password-required' })
       if (this.wrongTries >= 5) return this.setStatus('closed', { code: 'locked-out' })
       if (this.password !== 'demo') {
