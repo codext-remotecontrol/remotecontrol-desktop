@@ -3,7 +3,7 @@
 //!
 //! cargo run --release -p remotecontrol --example test_host -- --password pw [--relay URL] [--data DIR]
 //! `--offer IP` offers only this address for direct links (e.g. the Tailscale one). stdin: `clip <text>` puts text
-//! on the host's clipboard.
+//! on the host's clipboard, `chat <text>` sends a chat message to every session.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -96,11 +96,16 @@ async fn main() {
         }
     });
     let clipboard = handles.clipboard.clone();
+    let commands = host.clone();
     tokio::spawn(async move {
         let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             if let Some(text) = line.strip_prefix("clip ") {
                 clipboard.set(text);
+            } else if let Some(text) = line.strip_prefix("chat ") {
+                for s in commands.state().sessions {
+                    commands.chat(&s.session_id, text);
+                }
             }
         }
     });
