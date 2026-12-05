@@ -138,6 +138,7 @@ pub struct CursorState {
     pub shape_id: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CursorImage {
     pub id: u64,
     pub width: u16,
@@ -176,8 +177,9 @@ pub enum PermissionKind {
 // Implemented per platform in `macos`, `windows`, `linux`. Each platform module provides exactly these
 // functions; `synthetic` provides the test doubles.
 
+/// macOS backend; public for platform-specific extras (e.g. `macos::VtEncoder`).
 #[cfg(target_os = "macos")]
-mod macos;
+pub mod macos;
 #[cfg(target_os = "macos")]
 use macos as platform;
 

@@ -187,8 +187,8 @@ impl OpenH264Encoder {
         l.uiVideoFormat = 5;
         l.bFullRange = false;
         l.bColorDescriptionPresent = true;
-        l.uiColorPrimaries = 6;
-        l.uiTransferCharacteristics = 6;
+        l.uiColorPrimaries = 1;
+        l.uiTransferCharacteristics = 1;
         l.uiColorMatrix = 6;
         if first {
             let mut quiet: c_int = WELS_LOG_QUIET as c_int;
@@ -435,6 +435,52 @@ pub(crate) mod tests {
         sizes
     }
 
+    /// Encodes saturated color bars and checks the decoded colors (BT.601 limited range on both ends).
+    pub fn check_colors(enc: &mut dyn VideoEncoder) {
+        let (w, h) = (320, 192);
+        let bars: [[u8; 3]; 8] = [
+            [255, 255, 255],
+            [255, 0, 0],
+            [0, 255, 0],
+            [0, 0, 255],
+            [255, 255, 0],
+            [0, 255, 255],
+            [255, 0, 255],
+            [40, 40, 40],
+        ];
+        let mut src = vec![0u8; (w * h * 4) as usize];
+        for (i, px) in src.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let [r, g, b] = bars[(i as u32 % w) as usize * bars.len() / w as usize];
+            *px = [b, g, r, 255];
+        }
+        let mut dec = OpenH264Decoder::new().unwrap();
+        let mut decoded = None;
+        for _ in 0..3 {
+            if let Some(f) = enc.encode(&frame_ref(&src, w, h), true).unwrap() {
+                decoded = dec.decode(&f.data).unwrap();
+            }
+        }
+        let d = decoded.expect("decoded picture");
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        color::i420_to_rgba(&d.i420, w, h, &mut rgba).unwrap();
+        let bar_w = w as usize / bars.len();
+        for (n, want) in bars.iter().enumerate() {
+            let (x, y) = (n * bar_w + bar_w / 2, h as usize / 2);
+            let got = &rgba[(y * w as usize + x) * 4..][..3];
+            let err = got
+                .iter()
+                .zip(want)
+                .map(|(&a, &b)| a.abs_diff(b))
+                .max()
+                .unwrap();
+            assert!(
+                err <= 8,
+                "{}: bar {n} {want:?} decoded as {got:?}",
+                enc.name()
+            );
+        }
+    }
+
     fn cfg(w: u32, h: u32, bitrate: u32) -> EncoderConfig {
         EncoderConfig {
             width: w,
@@ -538,6 +584,12 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn colors_survive_encoding() {
+        let mut enc = OpenH264Encoder::new(&cfg(320, 192, 4_000_000)).unwrap();
+        check_colors(&mut enc);
+    }
+
+    #[test]
     fn vui_signals_bt601_limited() {
         let mut enc = OpenH264Encoder::new(&cfg(320, 240, 1_000_000)).unwrap();
         let src = screen_frame(320, 240, 0);
@@ -549,8 +601,8 @@ pub(crate) mod tests {
         assert_eq!((sps.width, sps.height, sps.profile_idc), (320, 240, 66));
         let color = crate::h264::ColorInfo {
             full_range: false,
-            primaries: 6,
-            transfer: 6,
+            primaries: 1,
+            transfer: 1,
             matrix: 6,
         };
         assert_eq!(sps.color, Some(color));
