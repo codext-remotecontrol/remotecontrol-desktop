@@ -241,18 +241,24 @@ impl Client {
     }
 }
 
-pub fn auth(id: &str, nonce: &str, key: &IdentityKey) -> ClientMsg {
+/// The `<relay-host>` of the relay URL, as clients compute it.
+pub fn relay_host(relay: &Relay) -> String {
+    let u = url::Url::parse(&relay.url).unwrap();
+    rc_proto::keys::relay_host(u.host_str().unwrap(), u.port(), u.scheme() == "wss")
+}
+
+pub fn auth(relay: &Relay, id: &str, nonce: &str, key: &IdentityKey) -> ClientMsg {
     ClientMsg::Auth {
         key: key.public_b64(),
-        sig: key.sign_b64(&relay_auth_message(id, nonce)),
+        sig: key.sign_b64(&relay_auth_message(&relay_host(relay), id, nonce)),
         name: "Test Host".into(),
         os: "linux".into(),
         ver: "2.0.0".into(),
     }
 }
 
-pub fn accept_sig(id: &str, sid: &str, key: &IdentityKey) -> String {
-    URL_SAFE_NO_PAD.encode(key.sign(&relay_accept_message(id, sid)))
+pub fn accept_sig(relay: &Relay, id: &str, sid: &str, key: &IdentityKey) -> String {
+    URL_SAFE_NO_PAD.encode(key.sign(&relay_accept_message(&relay_host(relay), id, sid)))
 }
 
 pub async fn challenge(c: &mut Client) -> String {
@@ -266,7 +272,7 @@ pub async fn challenge(c: &mut Client) -> String {
 pub async fn host_online(relay: &Relay, id: &str, key: &IdentityKey) -> (Client, bool) {
     let mut host = Client::open(relay, &format!("/v1/host?id={id}")).await;
     let nonce = challenge(&mut host).await;
-    host.send(&auth(id, &nonce, key)).await;
+    host.send(&auth(relay, id, &nonce, key)).await;
     match host.msg().await {
         ServerMsg::Ok { claimed } => (host, claimed),
         m => panic!("expected ok, got {m:?}"),
@@ -311,7 +317,7 @@ pub async fn pair(
         relay,
         &format!(
             "/v1/accept?id={id}&sid={sid}&sig={}",
-            accept_sig(id, &sid, key)
+            accept_sig(relay, id, &sid, key)
         ),
     )
     .await;

@@ -150,7 +150,7 @@ impl Hub {
     }
 
     /// `/v1/host`: challenge, auth, then keep the control socket registered until it closes.
-    pub async fn host(&self, ws: Ws, id: String) {
+    pub async fn host(&self, ws: Ws, id: String, relay_host: String) {
         let mut conn = self.conn(ws);
         let nonce = B64.encode(rand::random::<[u8; 32]>());
         conn.push(server_msg(&ServerMsg::Challenge {
@@ -183,7 +183,7 @@ impl Hub {
         let (Some(key), Some(sig)) = (key, sig) else {
             return conn.fail("bad_auth", close::BAD_AUTH).await;
         };
-        if !verify(&key, &relay_auth_message(&id, &nonce), &sig) {
+        if !verify(&key, &relay_auth_message(&relay_host, &id, &nonce), &sig) {
             return conn.fail("bad_auth", close::BAD_AUTH).await;
         }
         let claimed = match self.store.claim(&id, &B64.encode(key), now_ms()) {
@@ -322,7 +322,7 @@ impl Hub {
     }
 
     /// `/v1/accept`: the host joins a waiting viewer.
-    pub async fn accept(&self, ws: Ws, id: String, sid: String, sig: String) {
+    pub async fn accept(&self, ws: Ws, id: String, sid: String, sig: String, relay_host: String) {
         let conn = self.conn(ws);
         let key = self
             .store
@@ -332,7 +332,7 @@ impl Hub {
         let sig = B64URL_ANY.decode(sig).ok();
         let valid = match (key, sig) {
             (Some(key), Some(sig)) => {
-                is_sid(&sid) && verify(&key, &relay_accept_message(&id, &sid), &sig)
+                is_sid(&sid) && verify(&key, &relay_accept_message(&relay_host, &id, &sid), &sig)
             }
             _ => false,
         };

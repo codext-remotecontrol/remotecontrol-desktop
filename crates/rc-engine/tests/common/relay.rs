@@ -281,7 +281,11 @@ impl TestRelay {
             return error_close(&mut ws, "bad_auth", close::BAD_AUTH).await;
         };
         if rc_proto::id::normalize_id(&id).as_deref() != Some(id.as_str())
-            || !rc_proto::keys::verify(&key, &rc_proto::keys::relay_auth_message(&id, &nonce), &sig)
+            || !rc_proto::keys::verify(
+                &key,
+                &rc_proto::keys::relay_auth_message(self.url.trim_start_matches("ws://"), &id, &nonce),
+                &sig,
+            )
         {
             return error_close(&mut ws, "bad_auth", close::BAD_AUTH).await;
         }
@@ -405,7 +409,11 @@ impl TestRelay {
             let key = st.keys.get(&id).copied();
             let sig = URL_SAFE_NO_PAD.decode(sig.as_bytes()).unwrap_or_default();
             key.is_some_and(|k| {
-                rc_proto::keys::verify(&k, &rc_proto::keys::relay_accept_message(&id, &sid), &sig)
+                rc_proto::keys::verify(
+                    &k,
+                    &rc_proto::keys::relay_accept_message(self.url.trim_start_matches("ws://"), &id, &sid),
+                    &sig,
+                )
             }) && st.pending.get(&sid).is_some_and(|(pid, _)| *pid == id)
         };
         if !ok {

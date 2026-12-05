@@ -105,7 +105,7 @@ async fn different_key_gets_id_taken() {
         .await;
     let mut host = Client::open(&relay, &format!("/v1/host?id={id}")).await;
     let nonce = challenge(&mut host).await;
-    host.send(&auth(&id, &nonce, &IdentityKey::generate()))
+    host.send(&auth(&relay, &id, &nonce, &IdentityKey::generate()))
         .await;
     host.expect_error("id_taken", close::ID_TAKEN).await;
 }
@@ -133,8 +133,8 @@ async fn bad_auth_is_refused() {
     };
     type Case<'a> = Box<dyn Fn(&str) -> String + 'a>;
     let cases: Vec<Case> = vec![
-        Box::new(|n| serde_json::to_string(&auth(&id, &format!("{n}x"), &key)).unwrap()),
-        Box::new(|n| serde_json::to_string(&auth(other_id, n, &key)).unwrap()),
+        Box::new(|n| serde_json::to_string(&auth(&relay, &id, &format!("{n}x"), &key)).unwrap()),
+        Box::new(|n| serde_json::to_string(&auth(&relay, other_id, n, &key)).unwrap()),
         Box::new(|_| "not json".into()),
         Box::new(|_| r#"{"t":"hello"}"#.into()),
         Box::new(|_| r#"{"t":"auth","key":1,"sig":2,"name":"x","os":"x","ver":"x"}"#.into()),
@@ -145,7 +145,7 @@ async fn bad_auth_is_refused() {
                 name,
                 os,
                 ver,
-            } = auth(&id, n, &key)
+            } = auth(&relay, &id, n, &key)
             else {
                 unreachable!()
             };
@@ -165,7 +165,7 @@ async fn bad_auth_is_refused() {
                 os,
                 ver,
                 ..
-            } = auth(&id, n, &key)
+            } = auth(&relay, &id, n, &key)
             else {
                 unreachable!()
             };
@@ -179,7 +179,7 @@ async fn bad_auth_is_refused() {
             .unwrap()
         }),
         Box::new(|n| {
-            let ClientMsg::Auth { key: k, sig, .. } = auth(&id, n, &key) else {
+            let ClientMsg::Auth { key: k, sig, .. } = auth(&relay, &id, n, &key) else {
                 unreachable!()
             };
             serde_json::json!({ "t": "auth", "key": k, "sig": sig }).to_string()
@@ -280,7 +280,7 @@ async fn ping_gets_pong() {
     let nonce = challenge(&mut host).await;
     host.send(&ClientMsg::Ping).await;
     assert_eq!(host.msg().await, ServerMsg::Pong);
-    host.send(&auth(&id, &nonce, &key)).await;
+    host.send(&auth(&relay, &id, &nonce, &key)).await;
     assert!(matches!(host.msg().await, ServerMsg::Ok { .. }));
     host.send(&ClientMsg::Ping).await;
     assert_eq!(host.msg().await, ServerMsg::Pong);
@@ -460,7 +460,7 @@ async fn viewer_times_out_without_host() {
         &relay,
         &format!(
             "/v1/accept?id={id}&sid={sid}&sig={}",
-            accept_sig(&id, &sid, &key)
+            accept_sig(&relay, &id, &sid, &key)
         ),
     )
     .await
@@ -482,11 +482,11 @@ async fn bad_accepts_are_refused() {
     let bad = [
         format!(
             "/v1/accept?id={id}&sid={sid}&sig={}",
-            accept_sig(&id, &sid, &other)
+            accept_sig(&relay, &id, &sid, &other)
         ),
         format!(
             "/v1/accept?id={id}&sid={sid}&sig={}",
-            accept_sig(&id, zero, &key)
+            accept_sig(&relay, &id, zero, &key)
         ),
         format!(
             "/v1/accept?id={id}&sid={sid}&sig={}",
@@ -496,11 +496,11 @@ async fn bad_accepts_are_refused() {
         format!("/v1/accept?id={id}&sid={sid}"),
         format!(
             "/v1/accept?id={id}&sid={zero}&sig={}",
-            accept_sig(&id, zero, &key)
+            accept_sig(&relay, &id, zero, &key)
         ),
         format!(
             "/v1/accept?id={id}&sid=xyz&sig={}",
-            accept_sig(&id, "xyz", &key)
+            accept_sig(&relay, &id, "xyz", &key)
         ),
     ];
     for p in &bad {
@@ -512,7 +512,7 @@ async fn bad_accepts_are_refused() {
     // Still waiting: the right signature pairs.
     let ok = format!(
         "/v1/accept?id={id}&sid={sid}&sig={}",
-        accept_sig(&id, &sid, &key)
+        accept_sig(&relay, &id, &sid, &key)
     );
     let mut hs = Client::open(&relay, &ok).await;
     assert_eq!(hs.msg().await, ServerMsg::Paired);
@@ -528,7 +528,7 @@ async fn bad_accepts_are_refused() {
         &relay,
         &format!(
             "/v1/accept?id={nobody}&sid={sid}&sig={}",
-            accept_sig(&nobody, &sid, &key)
+            accept_sig(&relay, &nobody, &sid, &key)
         ),
     )
     .await
@@ -748,7 +748,7 @@ async fn state_survives_restart() {
     let mut other = Client::open(&relay, &format!("/v1/host?id={id}")).await;
     let nonce = challenge(&mut other).await;
     other
-        .send(&auth(&id, &nonce, &IdentityKey::generate()))
+        .send(&auth(&relay, &id, &nonce, &IdentityKey::generate()))
         .await;
     other.expect_error("id_taken", close::ID_TAKEN).await;
 }
