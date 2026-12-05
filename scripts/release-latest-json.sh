@@ -5,6 +5,8 @@
 #
 # Every platform in PLATFORMS (default: all six) must be there, and every entry must name a file of <files-dir>.
 # The URLs point at the versioned files of the tag, so an app always downloads the file its signature belongs to.
+# With UPDATER_PUBKEY (base64, as in tauri.conf.json) every signature is checked with minisign against its file:
+# installed apps refuse an update whose signature doesn't match their public key.
 # Env: GITHUB_REPOSITORY.
 set -euo pipefail
 shopt -s nullglob
@@ -23,6 +25,16 @@ for p in $platforms; do
   asset="$(jq -r .asset "$f")"
   [ -s "$dist/$asset" ] || { echo "::error::$p points to $asset, which is not in $dist" >&2; exit 1; }
   [ -n "$(jq -r '.signature // empty' "$f")" ] || { echo "::error::$p has no signature" >&2; exit 1; }
+  if [ -n "${UPDATER_PUBKEY:-}" ]; then
+    command -v minisign >/dev/null || { echo "::error::minisign is not installed" >&2; exit 1; }
+    work="$(mktemp -d)"
+    printf '%s' "$UPDATER_PUBKEY" | base64 --decode > "$work/key.pub"
+    jq -r .signature "$f" | base64 --decode > "$work/file.sig"
+    minisign -Vq -p "$work/key.pub" -m "$dist/$asset" -x "$work/file.sig" ||
+      { echo "::error::$p: the signature of $asset doesn't match the updater public key in tauri.conf.json" >&2; exit 1; }
+    rm -rf "$work"
+    echo "$p: $asset, signature verified" >&2
+  fi
 done
 
 jq -s --arg version "$version" --rawfile notes "$notes" \

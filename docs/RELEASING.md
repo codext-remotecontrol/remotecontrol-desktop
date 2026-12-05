@@ -32,11 +32,12 @@ Then watch the run under Actions, "Release". It takes about 35 to 50 minutes.
 | macOS (universal) | macos-15 | `RemoteControl.app` for Apple Silicon and Intel, signed with the Developer ID, notarized and stapled; the DMG signed, notarized and stapled; the update bundle `.app.tar.gz` |
 | Windows (x64, arm64) | windows-2025, windows-11-arm | NSIS installers; the app, the uninstaller and the installer are signed through Azure Artifact Signing and checked with Authenticode |
 | Linux (x86_64, aarch64) | ubuntu-24.04, ubuntu-24.04-arm | AppImage, deb, rpm |
-| Publish | ubuntu-24.04 | Runs only when every job above succeeded: creates a draft release, uploads all files, checks their sizes and SHA-256 on GitHub, publishes and marks it latest. On a failure it deletes the draft |
+| Publish | ubuntu-24.04 | Runs only when every job above succeeded: checks every updater signature against the public key in `tauri.conf.json`, creates a draft release, uploads all files, checks their sizes and SHA-256 on GitHub, publishes and marks it latest (unless a newer release is already latest). On a failure or cancel it deletes the draft |
 | Verify | macos-15, windows-2025, ubuntu-24.04 | `verify-downloads.yml`: downloads every stable file through `releases/latest/download/`, compares size and SHA-256, runs `spctl`/`codesign`/`stapler` on the DMG and the update bundle, Authenticode on the Windows installers and updates, checks the Linux packages and every `latest.json` signature against the updater public key |
 
-All or nothing: when any build or test fails, nothing is published. Fix the cause and use "Re-run failed jobs"; the
-successful jobs are kept.
+All or nothing: when any build or test fails, nothing is published. A passing failure (network, notarization
+service) only needs "Re-run failed jobs"; the successful jobs are kept. A fix in the code needs a new commit, the tag
+moved to it and a new run (a re-run builds the old commit, and the publish job refuses a tag that moved).
 
 `verify-downloads.yml` also runs every morning against the latest release and opens an issue when a download fails.
 

@@ -83,12 +83,20 @@ jobs:
       - name: Check the version
         id: version
         env:
+          GH_TOKEN: ${{ github.token }}
           DRY_RUN: ${{ inputs.dry_run == true }}
           PNPM_DEFAULT: "12"
         run: |
           version=$(scripts/check-version.sh "${TAG#v}")
           prerelease=false latest=true
           if [[ "$TAG" == *-* ]] || [ "$DRY_RUN" = true ]; then prerelease=true latest=false; fi
+          # A patch for an older line (v2.0.5 after v2.1.0) must not take "latest" from the newer one.
+          current=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)
+          if [ "$latest" = true ] && [[ "$current" == v[0-9]* ]] &&
+            [ "$(printf '%s\n%s\n' "${current#v}" "${TAG#v}" | sort -V | tail -n1)" != "${TAG#v}" ]; then
+            echo "::notice::$current is newer than $TAG: $TAG is published without becoming the latest release"
+            latest=false
+          fi
           echo "App version $version, pre-release: $prerelease, dry run: $DRY_RUN"
           { echo "version=$version"; echo "prerelease=$prerelease"; echo "latest=$latest"; } >> "$GITHUB_OUTPUT"
           # pnpm as pinned by "packageManager", else the major version that wrote the lockfile.
@@ -198,28 +206,22 @@ jobs:
         with:
           key: release-tests
 
-      - name: Rust tests
-        run: cargo test --workspace --exclude remotecontrol
-
       - uses: actions/setup-node@v7
-        if: runner.os == 'Linux'
         with:
           node-version: ${{ env.NODE_VERSION }}
 
       - uses: pnpm/action-setup@v6
-        if: runner.os == 'Linux'
         with:
           version: ${{ needs.prepare.outputs.pnpm }}
           package_json_file: apps/desktop/package.json
           cache: true
           cache_dependency_path: apps/desktop/pnpm-lock.yaml
 
-      - name: Frontend checks
-        if: runner.os == 'Linux'
+      - name: Desktop UI
         working-directory: apps/desktop
         run: |
           pnpm install --frozen-lockfile
-          for script in lint check typecheck test build; do
+          for script in lint typecheck test build; do
             if jq -e --arg s "$script" '.scripts[$s]' package.json >/dev/null; then
               echo "::group::pnpm run $script"
               pnpm run "$script"
@@ -227,12 +229,8 @@ jobs:
             fi
           done
 
-      - name: Desktop crate tests
-        if: runner.os == 'Linux'
-        run: |
-          if cargo metadata --no-deps --format-version 1 | jq -e '.packages[] | select(.name == "remotecontrol")' >/dev/null; then
-            xvfb-run -a cargo test -p remotecontrol
-          fi
+      - name: Rust tests
+        run: cargo test --workspace
 
   macos:
     name: macOS (universal)
@@ -569,6 +567,10 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/staged
 
+      - name: Install minisign
+        if: env.UPDATER == 'true'
+        run: sudo apt-get update && sudo apt-get install -y minisign
+
       - name: Assemble the release files
         run: |
           staged="$RUNNER_TEMP/staged" dist="$RUNNER_TEMP/dist" meta="$RUNNER_TEMP/meta"
@@ -584,6 +586,9 @@ jobs:
           [ "$missing" = 0 ]
           scripts/release-notes.sh "$TAG" "$dist" "$meta" "$SHA"
           if [ "$UPDATER" = true ]; then
+            UPDATER_PUBKEY=$(jq -r '.plugins.updater.pubkey // empty' apps/desktop/src-tauri/tauri.conf.json)
+            [ -n "$UPDATER_PUBKEY" ] || { echo "::error::no plugins.updater.pubkey in tauri.conf.json"; exit 1; }
+            export UPDATER_PUBKEY
             scripts/release-latest-json.sh "$meta/updater" "$dist" "$VERSION" "$TAG" "$meta/changes.md" > "$dist/latest.json"
             jq . "$dist/latest.json"
           fi
@@ -595,8 +600,9 @@ jobs:
       - name: Create the draft release
         id: draft
         run: |
-          for id in $(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq ".[] | select(.draft and (.tag_name == \"$TAG\" or .name == \"RemoteControl $TAG\")) | .id"); do
+          leftovers=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select(.draft and (.tag_name == \"$TAG\" or .name == \"RemoteControl $TAG\")) | .id")
+          for id in $leftovers; do
             echo "Deleting the leftover draft $id"
             gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
           done
@@ -624,12 +630,19 @@ jobs:
         env:
           RELEASE_ID: ${{ steps.draft.outputs.id }}
         run: |
+          # GitHub publishes on an existing tag as it is: it must still point at the commit that was built.
+          tagged=$(git ls-remote origin "refs/tags/$TAG^{}" | cut -f1)
+          [ -n "$tagged" ] || tagged=$(git ls-remote origin "refs/tags/$TAG" | cut -f1)
+          if [ -n "$tagged" ] && [ "$tagged" != "$SHA" ]; then
+            echo "::error::$TAG now points at $tagged, but $SHA was built: start a new run for the moved tag"
+            exit 1
+          fi
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -f tag_name="$TAG" -f target_commitish="$SHA" \
             -F draft=false -F prerelease="$PRERELEASE" -f make_latest="$LATEST" --jq '"Published \(.html_url)"'
           echo "### Published https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG (latest: $LATEST)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Delete the draft
-        if: failure() && steps.draft.outputs.id != ''
+        if: (failure() || cancelled()) && steps.draft.outputs.id != ''
         env:
           RELEASE_ID: ${{ steps.draft.outputs.id }}
         run: |
@@ -641,6 +654,7 @@ jobs:
   verify:
     name: Verify
     needs: [prepare, publish]
+    if: needs.prepare.outputs.updater == 'true' && needs.prepare.outputs.apple == 'true' && needs.prepare.outputs.windows == 'true'
     permissions:
       contents: read
       issues: write

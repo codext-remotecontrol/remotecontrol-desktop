@@ -41,11 +41,13 @@ case "$kind" in
   macos)
     dmg="$(one "$bundle"/dmg/*.dmg)"
     put "$dmg" "$(basename "$dmg")" "$PRODUCT-macOS.dmg"
-    tarball="$(one "$bundle"/macos/*.app.tar.gz)"
-    name="${PRODUCT}_${VERSION}_universal.app.tar.gz"
-    put "$tarball" "$name"
-    updater darwin-aarch64 "$name" "$tarball"
-    updater darwin-x86_64 "$name" "$tarball"
+    if [ "${NO_UPDATER:-}" != 1 ]; then
+      tarball="$(one "$bundle"/macos/*.app.tar.gz)"
+      name="${PRODUCT}_${VERSION}_universal.app.tar.gz"
+      put "$tarball" "$name"
+      updater darwin-aarch64 "$name" "$tarball"
+      updater darwin-x86_64 "$name" "$tarball"
+    fi
     ;;
   windows-x64 | windows-arm64)
     arch="${kind#windows-}"
