@@ -1,0 +1,203 @@
+//! Every command the UI can invoke. Each one delegates to the [`Backend`]; shell-level work (windows, clipboard,
+//! login item) happens here.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
+use tauri::{AppHandle, State};
+use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_clipboard_manager::ClipboardExt;
+
+use crate::backend::{Backend, BackendError, SessionSink};
+use crate::types::*;
+use crate::{tray, windows};
+
+pub type BackendState = Arc<dyn Backend>;
+type Result<T> = std::result::Result<T, BackendError>;
+type Backends<'a> = State<'a, BackendState>;
+
+#[tauri::command]
+pub async fn app_state(backend: Backends<'_>) -> Result<AppState> {
+    backend.app_state().await
+}
+
+#[tauri::command]
+pub async fn get_settings(backend: Backends<'_>) -> Result<Settings> {
+    backend.get_settings().await
+}
+
+pub fn set_launch_at_login(app: &AppHandle, enabled: bool) -> std::result::Result<(), String> {
+    let autostart = app.autolaunch();
+    if autostart.is_enabled().unwrap_or(!enabled) == enabled {
+        return Ok(());
+    }
+    if enabled { autostart.enable() } else { autostart.disable() }.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn update_settings(app: AppHandle, backend: Backends<'_>, patch: SettingsPatch) -> Result<Settings> {
+    let launch = match patch.launch_at_login {
+        Some(enabled) => Some((enabled, backend.get_settings().await?.launch_at_login)),
+        None => None,
+    };
+    let settings = backend.update_settings(patch).await?;
+    if let Some((enabled, previous)) = launch
+        && let Err(e) = set_launch_at_login(&app, enabled)
+    {
+        let revert = SettingsPatch { launch_at_login: Some(previous), ..Default::default() };
+        let _ = backend.update_settings(revert).await;
+        return Err(BackendError::internal(format!("Could not change the login item: {e}")));
+    }
+    tray::set_language(&app, settings.language);
+    Ok(settings)
+}
+
+#[tauri::command]
+pub async fn refresh_one_time_password(backend: Backends<'_>) -> Result<String> {
+    backend.refresh_one_time_password().await
+}
+
+#[tauri::command]
+pub async fn set_permanent_password(backend: Backends<'_>, password: Option<String>) -> Result<()> {
+    backend.set_permanent_password(password).await
+}
+
+#[tauri::command]
+pub async fn test_relay(backend: Backends<'_>, url: String) -> Result<RelayTest> {
+    backend.test_relay(url).await
+}
+
+#[tauri::command]
+pub async fn request_permission(backend: Backends<'_>, kind: PermissionKind) -> Result<()> {
+    backend.request_permission(kind).await
+}
+
+#[tauri::command]
+pub async fn open_permission_settings(backend: Backends<'_>, kind: PermissionKind) -> Result<()> {
+    backend.open_permission_settings(kind).await
+}
+
+#[tauri::command]
+pub async fn copy_text(app: AppHandle, text: String) -> Result<()> {
+    app.clipboard().write_text(text).map_err(|e| BackendError::internal(format!("Could not copy: {e}")))
+}
+
+#[tauri::command]
+pub async fn list_devices(backend: Backends<'_>) -> Result<Vec<SavedDevice>> {
+    backend.list_devices().await
+}
+
+#[tauri::command]
+pub async fn save_device(
+    request: Request<'_>,
+    backend: Backends<'_>,
+    id: String,
+    name: Option<String>,
+    password: Option<String>,
+    pinned: Option<bool>,
+) -> Result<SavedDevice> {
+    let password_given = matches!(request.body(), InvokeBody::Json(args) if args.get("password").is_some());
+    let request = SaveDeviceRequest { id, name, password: password_given.then_some(password), pinned };
+    backend.save_device(request).await
+}
+
+#[tauri::command]
+pub async fn remove_device(backend: Backends<'_>, id: String) -> Result<()> {
+    backend.remove_device(id).await
+}
+
+#[tauri::command]
+pub async fn presence(backend: Backends<'_>, ids: Vec<String>) -> Result<HashMap<String, Presence>> {
+    backend.presence(ids).await
+}
+
+#[tauri::command]
+pub async fn connect(
+    app: AppHandle,
+    backend: Backends<'_>,
+    id: String,
+    password: Option<String>,
+    remember: Option<bool>,
+) -> Result<ConnectResult> {
+    let session_id = backend.connect(id.clone(), password, remember.unwrap_or(false)).await?;
+    let device_id = rc_proto::id::normalize_id(&id).unwrap_or(id);
+    if let Err(e) = windows::open_session(&app, &session_id, &device_id) {
+        let _ = backend.session_command(session_id, SessionCommand::Disconnect).await;
+        return Err(BackendError::internal(format!("Could not open the session window: {e}")));
+    }
+    Ok(ConnectResult { session_id })
+}
+
+#[tauri::command]
+pub async fn session_attach(
+    backend: Backends<'_>,
+    session_id: String,
+    events: Channel<SessionEvent>,
+    video: Channel<InvokeResponseBody>,
+) -> Result<SessionSnapshot> {
+    backend.session_attach(session_id, SessionSink::new(events, video)).await
+}
+
+#[tauri::command]
+pub async fn session_input(backend: Backends<'_>, session_id: String, events: Vec<InputEvent>) -> Result<()> {
+    backend.session_input(session_id, events).await
+}
+
+#[tauri::command]
+pub async fn session_command(backend: Backends<'_>, session_id: String, command: SessionCommand) -> Result<()> {
+    backend.session_command(session_id, command).await
+}
+
+#[tauri::command]
+pub async fn session_retry_with_password(
+    backend: Backends<'_>,
+    session_id: String,
+    password: String,
+    remember: Option<bool>,
+) -> Result<()> {
+    backend.session_retry_with_password(session_id, password, remember.unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub async fn accept_host_key_change(backend: Backends<'_>, session_id: String) -> Result<()> {
+    backend.accept_host_key_change(session_id).await
+}
+
+#[tauri::command]
+pub async fn incoming_get(backend: Backends<'_>, request_id: String) -> Result<IncomingRequest> {
+    backend.incoming_get(request_id).await
+}
+
+#[tauri::command]
+pub async fn incoming_respond(
+    app: AppHandle,
+    backend: Backends<'_>,
+    request_id: String,
+    accept: bool,
+    permissions: Option<Permissions>,
+) -> Result<()> {
+    let result = backend.incoming_respond(request_id.clone(), accept, permissions).await;
+    windows::close_incoming(&app, &request_id);
+    result
+}
+
+#[tauri::command]
+pub async fn host_session_update(backend: Backends<'_>, session_id: String, permissions: Permissions) -> Result<()> {
+    backend.host_session_update(session_id, permissions).await
+}
+
+#[tauri::command]
+pub async fn host_session_disconnect(backend: Backends<'_>, session_id: String) -> Result<()> {
+    backend.host_session_disconnect(session_id).await
+}
+
+#[tauri::command]
+pub async fn host_chat(backend: Backends<'_>, session_id: String, text: String) -> Result<()> {
+    backend.host_chat(session_id, text).await
+}
+
+#[tauri::command]
+pub async fn debug_action(backend: Backends<'_>, action: String) -> Result<()> {
+    backend.debug_action(&action).await
+}

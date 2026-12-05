@@ -1,0 +1,209 @@
+export type Os = 'macos' | 'windows' | 'linux' | 'web' | 'other'
+export type PermissionState = 'granted' | 'denied' | 'unknown' | 'not-needed'
+export type Permissions = { control: boolean; clipboard: boolean; files: boolean; audio: boolean }
+export type Quality = 'speed' | 'balanced' | 'quality'
+export type PathKind = 'relay' | 'lan' | 'tailscale' | 'direct'
+export type AuthMode = 'one-time-password' | 'permanent-password' | 'approved'
+export type RelayStatus = 'connecting' | 'online' | 'offline' | 'error'
+export type PermissionKind = 'screenRecording' | 'accessibility'
+
+export type HostSession = {
+  sessionId: string
+  viewerName: string
+  viewerOs: Os
+  viewerDeviceId: string | null
+  startedAt: number
+  authMode: AuthMode
+  permissions: Permissions
+  path: PathKind
+}
+
+export type ViewerSessionInfo = { sessionId: string; deviceId: string; name: string }
+
+export type AppState = {
+  deviceId: string
+  deviceName: string
+  version: string
+  os: Os
+  relay: { url: string; custom: boolean; status: RelayStatus; error?: string }
+  oneTimePassword: string | null
+  permanentPasswordSet: boolean
+  permissions: { screenRecording: PermissionState; accessibility: PermissionState }
+  hostSessions: HostSession[]
+  viewerSessions: ViewerSessionInfo[]
+}
+
+export type AcceptIncoming = 'ask' | 'password-only' | 'off'
+export type Theme = 'system' | 'light' | 'dark'
+export type Language = 'system' | 'en' | 'de'
+
+export type Settings = {
+  deviceName: string
+  relayUrl: string | null
+  launchAtLogin: boolean
+  acceptIncoming: AcceptIncoming
+  oneTimePassword: boolean
+  directConnections: boolean
+  defaultQuality: Quality
+  defaultPermissions: Permissions
+  syncClipboard: boolean
+  theme: Theme
+  language: Language
+  autoUpdate: boolean
+}
+
+export type SavedDevice = {
+  id: string
+  name: string
+  os: Os | null
+  lastConnected: number | null
+  hasPassword: boolean
+  fingerprint: string | null
+  pinned: boolean
+}
+
+export type Presence = { online: boolean; lastSeen: number | null }
+
+export type DisplayInfo = {
+  id: number
+  name: string
+  width: number
+  height: number
+  scale: number
+  x: number
+  y: number
+  primary: boolean
+}
+
+export type DirEntry = { name: string; isDir: boolean; size: number; modified: number }
+
+export type FileTransfer = {
+  id: number
+  name: string
+  size: number
+  transferred: number
+  direction: 'upload' | 'download'
+  status: 'waiting' | 'active' | 'done' | 'failed' | 'cancelled'
+  path?: string
+  error?: string
+}
+
+export type MouseButtonName = 'left' | 'right' | 'middle' | 'back' | 'forward'
+
+export type InputEvent =
+  | { t: 'move'; x: number; y: number }
+  | { t: 'button'; button: MouseButtonName; down: boolean }
+  | { t: 'wheel'; dx: number; dy: number }
+  | { t: 'key'; code: string; down: boolean }
+  | { t: 'text'; text: string }
+  | { t: 'release-all' }
+  | { t: 'secure-attention' }
+
+export type SessionCommand =
+  | { t: 'select-display'; id: number }
+  | { t: 'quality'; quality: Quality; maxFps: number }
+  | { t: 'keyframe' }
+  | { t: 'decode-mode'; mode: 'webcodecs' | 'native' }
+  | { t: 'audio'; enabled: boolean }
+  | { t: 'clipboard-sync'; enabled: boolean }
+  | { t: 'chat'; text: string }
+  | { t: 'list-dir'; req: number; path: string }
+  | { t: 'fetch-file'; path: string; saveDir?: string }
+  | { t: 'send-files'; paths: string[]; destDir?: string }
+  | { t: 'cancel-file'; id: number }
+  | { t: 'disconnect' }
+
+export type SessionStatus = 'connecting' | 'handshaking' | 'awaiting-approval' | 'connected' | 'reconnecting' | 'closed'
+
+export type CloseCode =
+  | 'offline'
+  | 'wrong-password'
+  | 'locked-out'
+  | 'denied'
+  | 'password-required'
+  | 'host-key-changed'
+  | 'timeout'
+  | 'version'
+  | 'network'
+  | 'peer-left'
+  | 'closed-by-host'
+  | 'closed-by-me'
+
+export type HostEvent = {
+  type: 'host'
+  name: string
+  os: Os
+  hostname: string
+  displays: DisplayInfo[]
+  activeDisplay: number
+  permissions: Permissions
+  authMode: AuthMode
+  fingerprint: string
+}
+
+export type VideoConfigEvent = {
+  type: 'video-config'
+  display: number
+  width: number
+  height: number
+  codec: 'h264'
+}
+
+export type StatsEvent = {
+  type: 'stats'
+  fps: number
+  kbps: number
+  rttMs: number
+  path: PathKind
+  encoder: string
+}
+
+export type ChatMessage = { from: 'me' | 'peer'; text: string; ts: number }
+
+export type SessionEvent =
+  | { type: 'status'; status: SessionStatus; sas?: string; reason?: string; code?: CloseCode }
+  | HostEvent
+  | VideoConfigEvent
+  | { type: 'cursor-pos'; x: number; y: number; visible: boolean }
+  | { type: 'cursor-shape'; id: number; width: number; height: number; hotX: number; hotY: number; png: string }
+  | { type: 'cursor-ref'; id: number }
+  | StatsEvent
+  | { type: 'permissions'; permissions: Permissions }
+  | ({ type: 'chat' } & ChatMessage)
+  | { type: 'clipboard'; direction: 'sent' | 'received'; kind: 'text' | 'image' }
+  | { type: 'file'; transfer: FileTransfer }
+  | { type: 'dir-listing'; req: number; path: string; entries: DirEntry[]; error: string | null }
+  | { type: 'error'; message: string }
+
+export type SessionSnapshot = {
+  sessionId: string
+  deviceId: string
+  status: SessionStatus
+  sas?: string
+  host?: HostEvent
+  video?: VideoConfigEvent
+}
+
+export type IncomingRequest = {
+  requestId: string
+  viewerName: string
+  viewerOs: Os
+  viewerDeviceId: string | null
+  sas: string
+  permissions: Permissions
+}
+
+export type RelayTestResult = { ok: boolean; latencyMs?: number; error?: string }
+
+export type HostChatEvent = { sessionId: string } & ChatMessage
+export type HostFileEvent = { sessionId: string; transfer: FileTransfer }
+
+export type AppEvents = {
+  'app-state': AppState
+  'incoming-request': { requestId: string }
+  'incoming-cancelled': { requestId: string }
+  'host-chat': HostChatEvent
+  'host-file': HostFileEvent
+}
+
+export type DebugAction = 'incoming' | 'relay-offline' | 'relay-online' | 'permissions-denied' | 'host-session'

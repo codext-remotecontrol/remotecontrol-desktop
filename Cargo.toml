@@ -6,7 +6,7 @@ members = [
   "crates/rc-engine",
   "crates/rc-relay",
   "crates/rc-cli",
-
+  "apps/desktop/src-tauri",
 ]
 default-members = [
   "crates/rc-proto",

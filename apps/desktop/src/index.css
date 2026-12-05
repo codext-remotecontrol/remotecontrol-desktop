@@ -1,0 +1,258 @@
+@import 'tailwindcss';
+@import 'tw-animate-css';
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', 'Inter Variable', Inter,
+    system-ui, sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Display', 'Segoe UI', 'Inter Variable', Inter,
+    system-ui, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', SFMono-Regular, 'Cascadia Mono', 'Segoe UI Mono', Menlo, Consolas, monospace;
+
+  --text-2xs: 10px;
+  --text-2xs--line-height: 13px;
+  --text-xs: 11px;
+  --text-xs--line-height: 14px;
+  --text-sm: 13px;
+  --text-sm--line-height: 18px;
+  --text-base: 14px;
+  --text-base--line-height: 20px;
+  --text-lg: 17px;
+  --text-lg--line-height: 22px;
+  --text-xl: 20px;
+  --text-xl--line-height: 25px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 30px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-fill: var(--fill);
+  --color-fill-strong: var(--fill-strong);
+  --color-tertiary: var(--tertiary);
+  --color-separator: var(--separator);
+}
+
+:root {
+  --radius: 10px;
+  --background: #f3f3f5;
+  --foreground: #1d1d1f;
+  --card: #ffffff;
+  --card-foreground: #1d1d1f;
+  --popover: #ffffff;
+  --popover-foreground: #1d1d1f;
+  --primary: #0a6cf0;
+  --primary-foreground: #ffffff;
+  --secondary: rgb(0 0 0 / 0.055);
+  --secondary-foreground: #1d1d1f;
+  --muted: #ececee;
+  --muted-foreground: #6e6e73;
+  --tertiary: #a1a1a6;
+  --accent: rgb(0 0 0 / 0.045);
+  --accent-foreground: #1d1d1f;
+  --destructive: #e0352b;
+  --border: rgb(0 0 0 / 0.085);
+  --separator: rgb(0 0 0 / 0.07);
+  --input: rgb(0 0 0 / 0.13);
+  --ring: rgb(10 108 240 / 0.5);
+  --success: #28b14c;
+  --warning: #f08c00;
+  --fill: rgb(0 0 0 / 0.04);
+  --fill-strong: rgb(0 0 0 / 0.07);
+}
+
+.dark {
+  --background: #1b1b1d;
+  --foreground: #f2f2f4;
+  --card: #262628;
+  --card-foreground: #f2f2f4;
+  --popover: #2c2c2f;
+  --popover-foreground: #f2f2f4;
+  --primary: #2b8cff;
+  --primary-foreground: #ffffff;
+  --secondary: rgb(255 255 255 / 0.08);
+  --secondary-foreground: #f2f2f4;
+  --muted: #2c2c2f;
+  --muted-foreground: #9a9aa1;
+  --tertiary: #6c6c72;
+  --accent: rgb(255 255 255 / 0.065);
+  --accent-foreground: #f2f2f4;
+  --destructive: #ff5147;
+  --border: rgb(255 255 255 / 0.085);
+  --separator: rgb(255 255 255 / 0.07);
+  --input: rgb(255 255 255 / 0.13);
+  --ring: rgb(43 140 255 / 0.55);
+  --success: #32d15d;
+  --warning: #ffa31a;
+  --fill: rgb(255 255 255 / 0.05);
+  --fill-strong: rgb(255 255 255 / 0.09);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  html {
+    font-size: 16px;
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    @apply bg-background text-foreground font-sans text-sm antialiased;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    font-feature-settings: 'cv11', 'ss01';
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: default;
+    overscroll-behavior: none;
+  }
+  input,
+  textarea,
+  .selectable {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  button,
+  [role='button'],
+  [role='menuitem'],
+  [role='option'],
+  [role='tab'],
+  [role='switch'] {
+    cursor: default;
+  }
+  :focus-visible {
+    outline: none;
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--primary) 28%, transparent);
+  }
+  ::-webkit-scrollbar {
+    width: 11px;
+    height: 11px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background-color: rgb(0 0 0 / 0.18);
+    border: 3px solid transparent;
+    background-clip: content-box;
+    border-radius: 999px;
+  }
+  .dark ::-webkit-scrollbar-thumb {
+    background-color: rgb(255 255 255 / 0.2);
+  }
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+}
+
+@layer utilities {
+  .tabular {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: 'tnum';
+  }
+  .hairline {
+    box-shadow: inset 0 0 0 1px var(--border);
+  }
+  .material-dark {
+    background-color: rgb(28 28 31 / 0.78);
+    -webkit-backdrop-filter: saturate(180%) blur(24px);
+    backdrop-filter: saturate(180%) blur(24px);
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 0.09),
+      0 8px 30px rgb(0 0 0 / 0.35);
+  }
+  .material-solid-dark {
+    background-color: rgb(30 30 33 / 0.96);
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 0.1),
+      0 6px 24px rgb(0 0 0 / 0.28);
+  }
+  .elevated {
+    box-shadow:
+      0 0 0 1px var(--border),
+      0 12px 32px -8px rgb(0 0 0 / 0.18),
+      0 2px 6px rgb(0 0 0 / 0.05);
+  }
+  .dark .elevated {
+    box-shadow:
+      0 0 0 1px var(--border),
+      0 16px 40px -8px rgb(0 0 0 / 0.55);
+  }
+  .focus-ring {
+    @apply focus-visible:ring-[3px] focus-visible:ring-ring/60 focus-visible:outline-none;
+  }
+}
+
+@keyframes rc-pulse-ring {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(1.7);
+    opacity: 0;
+  }
+}
+
+@keyframes rc-breathe {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes rc-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

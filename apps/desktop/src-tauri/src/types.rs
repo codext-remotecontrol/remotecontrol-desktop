@@ -1,0 +1,731 @@
+//! Types shared with the UI. Field names, enum strings and tags follow docs/APP_API.md exactly.
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Os {
+    Macos,
+    Windows,
+    Linux,
+    Web,
+    Other,
+}
+
+impl Os {
+    pub fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Os::Macos
+        } else if cfg!(target_os = "windows") {
+            Os::Windows
+        } else if cfg!(target_os = "linux") {
+            Os::Linux
+        } else {
+            Os::Other
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PermissionState {
+    Granted,
+    Denied,
+    Unknown,
+    NotNeeded,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Permissions {
+    pub control: bool,
+    pub clipboard: bool,
+    pub files: bool,
+    pub audio: bool,
+}
+
+impl Default for Permissions {
+    fn default() -> Self {
+        Self { control: true, clipboard: true, files: true, audio: true }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Quality {
+    Speed,
+    #[default]
+    Balanced,
+    Quality,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PathKind {
+    Relay,
+    Lan,
+    Tailscale,
+    Direct,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AuthMode {
+    OneTimePassword,
+    PermanentPassword,
+    Approved,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RelayStatus {
+    Connecting,
+    Online,
+    Offline,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayInfo {
+    pub url: String,
+    pub custom: bool,
+    pub status: RelayStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemPermissions {
+    pub screen_recording: PermissionState,
+    pub accessibility: PermissionState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PermissionKind {
+    ScreenRecording,
+    Accessibility,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostSession {
+    pub session_id: String,
+    pub viewer_name: String,
+    pub viewer_os: Os,
+    pub viewer_device_id: Option<String>,
+    pub started_at: u64,
+    pub auth_mode: AuthMode,
+    pub permissions: Permissions,
+    pub path: PathKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewerSessionInfo {
+    pub session_id: String,
+    pub device_id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppState {
+    pub device_id: String,
+    pub device_name: String,
+    pub version: String,
+    pub os: Os,
+    pub relay: RelayInfo,
+    pub one_time_password: Option<String>,
+    pub permanent_password_set: bool,
+    pub permissions: SystemPermissions,
+    pub host_sessions: Vec<HostSession>,
+    pub viewer_sessions: Vec<ViewerSessionInfo>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AcceptIncoming {
+    #[default]
+    Ask,
+    PasswordOnly,
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Language {
+    #[default]
+    System,
+    En,
+    De,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    pub device_name: String,
+    pub relay_url: Option<String>,
+    pub launch_at_login: bool,
+    pub accept_incoming: AcceptIncoming,
+    pub one_time_password: bool,
+    pub direct_connections: bool,
+    pub default_quality: Quality,
+    pub default_permissions: Permissions,
+    pub sync_clipboard: bool,
+    pub theme: Theme,
+    pub language: Language,
+    pub auto_update: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            device_name: String::new(),
+            relay_url: None,
+            launch_at_login: false,
+            accept_incoming: AcceptIncoming::Ask,
+            one_time_password: true,
+            direct_connections: true,
+            default_quality: Quality::Balanced,
+            default_permissions: Permissions::default(),
+            sync_clipboard: true,
+            theme: Theme::System,
+            language: Language::System,
+            auto_update: true,
+        }
+    }
+}
+
+/// `Partial<Settings>`: absent fields stay unchanged. `relayUrl: null` resets to the default relay.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SettingsPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    #[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub relay_url: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch_at_login: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accept_incoming: Option<AcceptIncoming>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub one_time_password: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direct_connections: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_quality: Option<Quality>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_permissions: Option<Permissions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sync_clipboard: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<Theme>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<Language>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_update: Option<bool>,
+}
+
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedDevice {
+    pub id: String,
+    pub name: String,
+    pub os: Option<Os>,
+    pub last_connected: Option<u64>,
+    pub has_password: bool,
+    pub fingerprint: Option<String>,
+    pub pinned: bool,
+}
+
+/// Arguments of `save_device`. `password`: `None` = unchanged, `Some(None)` = forget, `Some(Some(_))` = store.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SaveDeviceRequest {
+    pub id: String,
+    pub name: Option<String>,
+    pub password: Option<Option<String>>,
+    pub pinned: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Presence {
+    pub online: bool,
+    pub last_seen: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayTest {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectResult {
+    pub session_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayInfo {
+    pub id: u32,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f64,
+    pub x: i32,
+    pub y: i32,
+    pub primary: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirEntry {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TransferDirection {
+    Upload,
+    Download,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TransferStatus {
+    Waiting,
+    Active,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileTransfer {
+    pub id: u32,
+    pub name: String,
+    pub size: u64,
+    pub transferred: u64,
+    pub direction: TransferDirection,
+    pub status: TransferStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+    Back,
+    Forward,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+pub enum InputEvent {
+    Move { x: f64, y: f64 },
+    Button { button: MouseButton, down: bool },
+    Wheel { dx: f64, dy: f64 },
+    Key { code: String, down: bool },
+    Text { text: String },
+    ReleaseAll,
+    SecureAttention,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DecodeMode {
+    Webcodecs,
+    Native,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+pub enum SessionCommand {
+    SelectDisplay {
+        id: u32,
+    },
+    Quality {
+        quality: Quality,
+        max_fps: u32,
+    },
+    Keyframe,
+    DecodeMode {
+        mode: DecodeMode,
+    },
+    Audio {
+        enabled: bool,
+    },
+    ClipboardSync {
+        enabled: bool,
+    },
+    Chat {
+        text: String,
+    },
+    ListDir {
+        req: u32,
+        path: String,
+    },
+    FetchFile {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        save_dir: Option<String>,
+    },
+    SendFiles {
+        paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dest_dir: Option<String>,
+    },
+    CancelFile {
+        id: u32,
+    },
+    Disconnect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SessionStatus {
+    Connecting,
+    Handshaking,
+    AwaitingApproval,
+    Connected,
+    Reconnecting,
+    Closed,
+}
+
+impl SessionStatus {
+    pub fn is_active(self) -> bool {
+        !matches!(self, SessionStatus::Closed)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CloseCode {
+    Offline,
+    WrongPassword,
+    LockedOut,
+    Denied,
+    PasswordRequired,
+    HostKeyChanged,
+    Timeout,
+    Version,
+    Network,
+    PeerLeft,
+    ClosedByHost,
+    ClosedByMe,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChatFrom {
+    Me,
+    Peer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClipboardDirection {
+    Sent,
+    Received,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClipboardKind {
+    Text,
+    Image,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VideoCodec {
+    H264,
+}
+
+/// Payload of the `host` session event (without its `type` tag).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostEvent {
+    pub name: String,
+    pub os: Os,
+    pub hostname: String,
+    pub displays: Vec<DisplayInfo>,
+    pub active_display: u32,
+    pub permissions: Permissions,
+    pub auth_mode: AuthMode,
+    pub fingerprint: String,
+}
+
+/// Payload of the `video-config` session event (without its `type` tag).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoConfig {
+    pub display: u32,
+    pub width: u32,
+    pub height: u32,
+    pub codec: VideoCodec,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+pub enum SessionEvent {
+    Status {
+        status: SessionStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sas: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<CloseCode>,
+    },
+    Host(HostEvent),
+    VideoConfig(VideoConfig),
+    CursorPos {
+        x: f64,
+        y: f64,
+        visible: bool,
+    },
+    CursorShape {
+        id: u32,
+        width: u32,
+        height: u32,
+        hot_x: u32,
+        hot_y: u32,
+        png: String,
+    },
+    CursorRef {
+        id: u32,
+    },
+    Stats {
+        fps: f64,
+        kbps: f64,
+        rtt_ms: f64,
+        path: PathKind,
+        encoder: String,
+    },
+    Permissions {
+        permissions: Permissions,
+    },
+    Chat {
+        from: ChatFrom,
+        text: String,
+        ts: u64,
+    },
+    Clipboard {
+        direction: ClipboardDirection,
+        kind: ClipboardKind,
+    },
+    File {
+        transfer: FileTransfer,
+    },
+    DirListing {
+        req: u32,
+        path: String,
+        entries: Vec<DirEntry>,
+        error: Option<String>,
+    },
+    Error {
+        message: String,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+enum TaggedRef<'a> {
+    Host(&'a HostEvent),
+    VideoConfig(&'a VideoConfig),
+}
+
+fn tagged_host<S: Serializer>(v: &Option<HostEvent>, s: S) -> Result<S::Ok, S::Error> {
+    match v {
+        Some(h) => TaggedRef::Host(h).serialize(s),
+        None => s.serialize_none(),
+    }
+}
+
+fn tagged_video<S: Serializer>(v: &Option<VideoConfig>, s: S) -> Result<S::Ok, S::Error> {
+    match v {
+        Some(c) => TaggedRef::VideoConfig(c).serialize(s),
+        None => s.serialize_none(),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSnapshot {
+    pub session_id: String,
+    pub device_id: String,
+    pub status: SessionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sas: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "tagged_host")]
+    pub host: Option<HostEvent>,
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "tagged_video")]
+    pub video: Option<VideoConfig>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IncomingRequest {
+    pub request_id: String,
+    pub viewer_name: String,
+    pub viewer_os: Os,
+    pub viewer_device_id: Option<String>,
+    pub sas: String,
+    pub permissions: Permissions,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestIdPayload {
+    pub request_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostChatEvent {
+    pub session_id: String,
+    pub from: ChatFrom,
+    pub text: String,
+    pub ts: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostFileEvent {
+    pub session_id: String,
+    pub transfer: FileTransfer,
+}
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn enums_use_contract_strings() {
+        assert_eq!(serde_json::to_value(Os::Macos).unwrap(), json!("macos"));
+        assert_eq!(serde_json::to_value(PermissionState::NotNeeded).unwrap(), json!("not-needed"));
+        assert_eq!(serde_json::to_value(AuthMode::OneTimePassword).unwrap(), json!("one-time-password"));
+        assert_eq!(serde_json::to_value(AcceptIncoming::PasswordOnly).unwrap(), json!("password-only"));
+        assert_eq!(serde_json::to_value(CloseCode::HostKeyChanged).unwrap(), json!("host-key-changed"));
+        assert_eq!(serde_json::to_value(SessionStatus::AwaitingApproval).unwrap(), json!("awaiting-approval"));
+        assert_eq!(serde_json::to_value(PermissionKind::ScreenRecording).unwrap(), json!("screenRecording"));
+        assert_eq!(serde_json::to_value(DecodeMode::Webcodecs).unwrap(), json!("webcodecs"));
+    }
+
+    #[test]
+    fn tagged_unions() {
+        let input: Vec<InputEvent> = serde_json::from_value(json!([
+            { "t": "move", "x": 0.5, "y": 0.25 },
+            { "t": "button", "button": "left", "down": true },
+            { "t": "release-all" },
+            { "t": "secure-attention" },
+            { "t": "key", "code": "KeyA", "down": false },
+        ]))
+        .unwrap();
+        assert_eq!(input[2], InputEvent::ReleaseAll);
+        let cmd: SessionCommand = serde_json::from_value(json!({ "t": "quality", "quality": "speed", "maxFps": 60 })).unwrap();
+        assert_eq!(cmd, SessionCommand::Quality { quality: Quality::Speed, max_fps: 60 });
+        let cmd: SessionCommand = serde_json::from_value(json!({ "t": "fetch-file", "path": "/a", "saveDir": "/b" })).unwrap();
+        assert_eq!(cmd, SessionCommand::FetchFile { path: "/a".into(), save_dir: Some("/b".into()) });
+        let cmd: SessionCommand = serde_json::from_value(json!({ "t": "send-files", "paths": ["/x"] })).unwrap();
+        assert_eq!(cmd, SessionCommand::SendFiles { paths: vec!["/x".into()], dest_dir: None });
+
+        let ev = SessionEvent::CursorShape { id: 1, width: 2, height: 3, hot_x: 4, hot_y: 5, png: "data:".into() };
+        assert_eq!(
+            serde_json::to_value(ev).unwrap(),
+            json!({ "type": "cursor-shape", "id": 1, "width": 2, "height": 3, "hotX": 4, "hotY": 5, "png": "data:" })
+        );
+        let ev = SessionEvent::Status { status: SessionStatus::Closed, sas: None, reason: None, code: Some(CloseCode::ClosedByMe) };
+        assert_eq!(serde_json::to_value(ev).unwrap(), json!({ "type": "status", "status": "closed", "code": "closed-by-me" }));
+        let ev = SessionEvent::DirListing { req: 1, path: "/".into(), entries: vec![], error: None };
+        assert_eq!(serde_json::to_value(ev).unwrap()["error"], Value::Null);
+        let ev = SessionEvent::Stats { fps: 30.0, kbps: 1.0, rtt_ms: 9.0, path: PathKind::Lan, encoder: "x".into() };
+        assert_eq!(serde_json::to_value(ev).unwrap()["rttMs"], json!(9.0));
+    }
+
+    #[test]
+    fn snapshot_embeds_tagged_events() {
+        let host = HostEvent {
+            name: "Mac".into(),
+            os: Os::Macos,
+            hostname: "mac.local".into(),
+            displays: vec![],
+            active_display: 1,
+            permissions: Permissions::default(),
+            auth_mode: AuthMode::Approved,
+            fingerprint: "AB12 CD34 EF56 7890".into(),
+        };
+        let video = VideoConfig { display: 1, width: 1920, height: 1080, codec: VideoCodec::H264 };
+        let snap = SessionSnapshot {
+            session_id: "s".into(),
+            device_id: "123456789".into(),
+            status: SessionStatus::Connected,
+            sas: None,
+            host: Some(host.clone()),
+            video: Some(video.clone()),
+        };
+        let v = serde_json::to_value(&snap).unwrap();
+        assert_eq!(v["host"]["type"], json!("host"));
+        assert_eq!(v["host"]["activeDisplay"], json!(1));
+        assert_eq!(v["host"]["authMode"], json!("approved"));
+        assert_eq!(v["video"], json!({ "type": "video-config", "display": 1, "width": 1920, "height": 1080, "codec": "h264" }));
+        assert!(v.get("sas").is_none());
+        assert_eq!(serde_json::to_value(SessionEvent::Host(host)).unwrap(), v["host"]);
+        assert_eq!(serde_json::to_value(SessionEvent::VideoConfig(video)).unwrap(), v["video"]);
+    }
+
+    #[test]
+    fn settings_patch_distinguishes_null_and_missing() {
+        let p: SettingsPatch = serde_json::from_value(json!({ "relayUrl": null })).unwrap();
+        assert_eq!(p.relay_url, Some(None));
+        let p: SettingsPatch = serde_json::from_value(json!({ "relayUrl": "wss://x" })).unwrap();
+        assert_eq!(p.relay_url, Some(Some("wss://x".into())));
+        let p: SettingsPatch = serde_json::from_value(json!({ "launchAtLogin": true })).unwrap();
+        assert_eq!(p.relay_url, None);
+        assert_eq!(p.launch_at_login, Some(true));
+        let s: Settings = serde_json::from_value(json!({ "theme": "dark" })).unwrap();
+        assert_eq!(s.theme, Theme::Dark);
+        assert!(s.direct_connections);
+        let v = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(v["relayUrl"], Value::Null);
+        assert_eq!(v["acceptIncoming"], json!("ask"));
+        assert_eq!(v["defaultPermissions"], json!({ "control": true, "clipboard": true, "files": true, "audio": true }));
+    }
+}

@@ -1,0 +1,175 @@
+use std::time::Duration;
+
+use tauri::webview::Color;
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+
+use crate::commands::BackendState;
+use crate::types::SessionCommand;
+
+pub const MAIN: &str = "main";
+pub const HOST_OVERLAY: &str = "host-overlay";
+const OVERLAY_WIDTH: f64 = 600.0;
+const OVERLAY_HEIGHT: f64 = 64.0;
+
+pub fn session_label(session_id: &str) -> String {
+    format!("session-{session_id}")
+}
+
+pub fn incoming_label(request_id: &str) -> String {
+    format!("incoming-{request_id}")
+}
+
+fn route(path: &str) -> WebviewUrl {
+    WebviewUrl::App(format!("index.html#/{path}").into())
+}
+
+fn backend(app: &AppHandle) -> Option<BackendState> {
+    app.try_state::<BackendState>().map(|s| s.inner().clone())
+}
+
+pub fn show_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn overlay_title_bar(builder: WebviewWindowBuilder<'_, tauri::Wry, AppHandle>) -> WebviewWindowBuilder<'_, tauri::Wry, AppHandle> {
+    builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn overlay_title_bar(builder: WebviewWindowBuilder<'_, tauri::Wry, AppHandle>) -> WebviewWindowBuilder<'_, tauri::Wry, AppHandle> {
+    builder
+}
+
+pub fn open_session(app: &AppHandle, session_id: &str, device_id: &str) -> tauri::Result<WebviewWindow> {
+    let label = session_label(session_id);
+    if let Some(window) = app.get_webview_window(&label) {
+        let _ = window.set_focus();
+        return Ok(window);
+    }
+    let title = format!("{} - RemoteControl", rc_proto::id::format_id(device_id));
+    let builder = WebviewWindowBuilder::new(app, &label, route(&format!("session/{session_id}")))
+        .title(title)
+        .inner_size(1280.0, 800.0)
+        .min_inner_size(640.0, 400.0)
+        .center()
+        .prevent_overflow()
+        .background_color(Color(11, 11, 13, 255))
+        .focused(true);
+    let window = overlay_title_bar(builder).build()?;
+    let handle = app.clone();
+    let session_id = session_id.to_string();
+    window.on_window_event(move |event| {
+        if let WindowEvent::Destroyed = event {
+            let Some(backend) = backend(&handle) else { return };
+            let session_id = session_id.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = backend.session_command(session_id, SessionCommand::Disconnect).await;
+            });
+        }
+    });
+    Ok(window)
+}
+
+pub fn open_incoming(app: &AppHandle, request_id: &str) {
+    let label = incoming_label(request_id);
+    if let Some(window) = app.get_webview_window(&label) {
+        let _ = window.set_focus();
+        return;
+    }
+    let builder = WebviewWindowBuilder::new(app, &label, route(&format!("incoming/{request_id}")))
+        .title("Incoming connection - RemoteControl")
+        .inner_size(420.0, 340.0)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .always_on_top(true)
+        .visible_on_all_workspaces(true)
+        .center()
+        .focused(true)
+        .disable_drag_drop_handler();
+    match overlay_title_bar(builder).build() {
+        Ok(window) => {
+            let _ = window.set_focus();
+            let _ = window.request_user_attention(Some(tauri::UserAttentionType::Critical));
+            let handle = app.clone();
+            let request_id = request_id.to_string();
+            window.on_window_event(move |event| {
+                if let WindowEvent::Destroyed = event {
+                    let Some(backend) = backend(&handle) else { return };
+                    let request_id = request_id.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = backend.incoming_respond(request_id, false, None).await;
+                    });
+                }
+            });
+        }
+        Err(e) => tracing::error!("could not open the incoming request window: {e}"),
+    }
+}
+
+pub fn close_incoming(app: &AppHandle, request_id: &str) {
+    if let Some(window) = app.get_webview_window(&incoming_label(request_id)) {
+        let _ = window.destroy();
+    }
+}
+
+pub fn close_incoming_later(app: &AppHandle, request_id: String) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        close_incoming(&app, &request_id);
+    });
+}
+
+pub fn sync_host_overlay(app: &AppHandle, show: bool) {
+    match (show, app.get_webview_window(HOST_OVERLAY)) {
+        (true, None) => {
+            if let Err(e) = open_host_overlay(app) {
+                tracing::error!("could not open the host overlay: {e}");
+            }
+        }
+        (false, Some(window)) => {
+            let _ = window.destroy();
+        }
+        _ => {}
+    }
+}
+
+fn overlay_position(app: &AppHandle) -> (f64, f64) {
+    match app.primary_monitor() {
+        Ok(Some(monitor)) => {
+            let scale = monitor.scale_factor();
+            let area = monitor.work_area();
+            let x = area.position.x as f64 / scale + (area.size.width as f64 / scale - OVERLAY_WIDTH) / 2.0;
+            let y = area.position.y as f64 / scale + 8.0;
+            (x.max(0.0), y.max(0.0))
+        }
+        _ => (240.0, 40.0),
+    }
+}
+
+fn open_host_overlay(app: &AppHandle) -> tauri::Result<()> {
+    let (x, y) = overlay_position(app);
+    WebviewWindowBuilder::new(app, HOST_OVERLAY, route("host-overlay"))
+        .title("RemoteControl")
+        .inner_size(OVERLAY_WIDTH, OVERLAY_HEIGHT)
+        .position(x, y)
+        .transparent(true)
+        .decorations(false)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .visible_on_all_workspaces(true)
+        .disable_drag_drop_handler()
+        .build()?;
+    Ok(())
+}
