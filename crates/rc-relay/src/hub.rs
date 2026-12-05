@@ -431,6 +431,8 @@ struct Conn {
     writer: Option<JoinHandle<()>>,
     grace: Option<Pin<Box<Sleep>>>,
     shutdown: watch::Receiver<bool>,
+    /// The stream stopped inside an oversized frame; reading on would only parse its payload as garbage.
+    unreadable: bool,
 }
 
 impl Conn {
@@ -443,6 +445,7 @@ impl Conn {
             tx,
             writer: Some(writer),
             grace: None,
+            unreadable: false,
             shutdown,
         }
     }
@@ -460,13 +463,18 @@ impl Conn {
         }
         loop {
             tokio::select! {
-                m = self.stream.next() => match m {
+                // After an oversized frame the socket stays open (unread) until the close frame had time to reach
+                // the client; closing it with unread data would reset it and could swallow the close frame.
+                m = self.stream.next(), if !self.unreadable => match m {
                     Some(Ok(Message::Binary(b))) if b.len() > MAX_FRAME => return Some(In::TooLarge),
                     Some(Ok(Message::Binary(b))) => return Some(In::Binary(b)),
                     Some(Ok(Message::Text(t))) if t.len() > MAX_FRAME => return Some(In::TooLarge),
                     Some(Ok(Message::Text(t))) => return Some(In::Text(t)),
                     Some(Ok(Message::Close(_))) | None => return None,
-                    Some(Err(tungstenite::Error::Capacity(_))) => return Some(In::TooLarge),
+                    Some(Err(tungstenite::Error::Capacity(_))) => {
+                        self.unreadable = true;
+                        return Some(In::TooLarge);
+                    }
                     Some(Err(_)) => return None,
                     Some(Ok(_)) => {}
                 },
