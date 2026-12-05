@@ -40,7 +40,8 @@ impl TauriShell {
 impl Shell for TauriShell {
     fn emit(&self, event: AppEvent) {
         match event {
-            AppEvent::AppState(state) => {
+            AppEvent::AppState(mut state) => {
+                state.host_error = windows::current_host_error();
                 self.send_to(
                     &[windows::MAIN, windows::HOST_OVERLAY],
                     events::APP_STATE,
@@ -81,7 +82,7 @@ impl Shell for TauriShell {
                 file,
             ),
             AppEvent::HostError(error) => {
-                windows::show_host_error(&self.app);
+                windows::show_host_error(&self.app, &error);
                 notify(&self.app, &error.message);
                 self.send_to(
                     &[windows::MAIN, windows::HOST_OVERLAY],

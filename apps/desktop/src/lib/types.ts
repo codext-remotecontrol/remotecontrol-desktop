@@ -31,6 +31,8 @@ export type AppState = {
   permissions: { screenRecording: PermissionState; accessibility: PermissionState }
   hostSessions: HostSession[]
   viewerSessions: ViewerSessionInfo[]
+  /** A host session that just failed, shown by the overlay for a few seconds. */
+  hostError?: HostErrorEvent
 }
 
 export type AcceptIncoming = 'ask' | 'password-only' | 'off'

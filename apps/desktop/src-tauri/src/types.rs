@@ -148,6 +148,9 @@ pub struct AppState {
     pub permissions: SystemPermissions,
     pub host_sessions: Vec<HostSession>,
     pub viewer_sessions: Vec<ViewerSessionInfo>,
+    /// A host session that just failed (for example no screen recording permission), shown for a few seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_error: Option<HostErrorEvent>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

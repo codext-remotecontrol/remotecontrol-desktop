@@ -16,6 +16,7 @@ const EXPANDED = { width: 600, height: 420 }
 export default function HostOverlay() {
   const t = useT()
   const sessions = useApp((s) => s.state?.hostSessions ?? NO_SESSIONS)
+  const earlierError = useApp((s) => s.state?.hostError?.message ?? null)
   const [now, setNow] = useState(Date.now())
   const [expanded, setExpanded] = useState(false)
   const [chat, setChat] = useState<Record<string, ChatMessage[]>>({})
@@ -65,7 +66,8 @@ export default function HostOverlay() {
   }, [expanded])
 
   const primary: HostSession | undefined = sessions[sessions.length - 1]
-  if (error && !primary) {
+  const shownError = error ?? earlierError
+  if (shownError && !primary) {
     return (
       <div className="flex h-full w-full flex-col items-center px-2 pt-2 text-white">
         <motion.div
@@ -75,8 +77,8 @@ export default function HostOverlay() {
           className="flex h-11 max-w-full items-center gap-2.5 rounded-full py-1 pr-1 pl-3.5 material-solid-dark"
         >
           <AlertTriangle className="size-4 shrink-0 text-[#ffb340]" />
-          <span className="min-w-0 truncate text-[13px] font-medium" title={error}>
-            {t('overlay.error', { message: error })}
+          <span className="min-w-0 truncate text-[13px] font-medium" title={shownError}>
+            {t('overlay.error', { message: shownError })}
           </span>
           <PillButton label={t('common.close')} onClick={() => void hideWindow()}>
             <X className="size-4" />

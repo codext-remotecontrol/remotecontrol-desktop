@@ -296,6 +296,7 @@ impl Inner {
             },
             host_sessions,
             viewer_sessions,
+            host_error: None,
         }
     }
 

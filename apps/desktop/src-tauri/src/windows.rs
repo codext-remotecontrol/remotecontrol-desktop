@@ -7,7 +7,7 @@ use tauri::webview::Color;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 use crate::commands::BackendState;
-use crate::types::SessionCommand;
+use crate::types::{HostErrorEvent, SessionCommand};
 
 pub const MAIN: &str = "main";
 pub const HOST_OVERLAY: &str = "host-overlay";
@@ -107,7 +107,7 @@ pub fn open_session(
 pub fn open_incoming(app: &AppHandle, request_id: &str) {
     let label = incoming_label(request_id);
     if let Some(window) = app.get_webview_window(&label) {
-        let _ = window.set_focus();
+        let _ = window.request_user_attention(Some(tauri::UserAttentionType::Critical));
         return;
     }
     let builder = WebviewWindowBuilder::new(app, &label, route(&format!("incoming/{request_id}")))
@@ -120,6 +120,8 @@ pub fn open_incoming(app: &AppHandle, request_id: &str) {
         .visible_on_all_workspaces(true)
         .center()
         .focused(false)
+        // One click on Accept is enough even though the prompt never takes focus; the arm delay still applies.
+        .accept_first_mouse(true)
         .disable_drag_drop_handler();
     match overlay_title_bar(builder).build() {
         Ok(window) => {
@@ -161,7 +163,22 @@ static OVERLAY_LINGER: Mutex<Option<Instant>> = Mutex::new(None);
 const ERROR_LINGER: Duration = Duration::from_secs(10);
 
 /// Keeps the overlay visible for a while after a sharing error, even when no session is left.
-pub fn show_host_error(app: &AppHandle) {
+static HOST_ERROR: Mutex<Option<HostErrorEvent>> = Mutex::new(None);
+
+/// The last host session error while the overlay still shows it. The overlay may load after the error happened.
+pub fn current_host_error() -> Option<HostErrorEvent> {
+    let lingering = OVERLAY_LINGER
+        .lock()
+        .is_some_and(|until| until > Instant::now());
+    if lingering {
+        HOST_ERROR.lock().clone()
+    } else {
+        None
+    }
+}
+
+pub fn show_host_error(app: &AppHandle, error: &HostErrorEvent) {
+    *HOST_ERROR.lock() = Some(error.clone());
     *OVERLAY_LINGER.lock() = Some(Instant::now() + ERROR_LINGER);
     if app.get_webview_window(HOST_OVERLAY).is_none()
         && let Err(e) = open_host_overlay(app)

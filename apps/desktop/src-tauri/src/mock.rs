@@ -182,6 +182,7 @@ impl Inner {
                 permissions: st.permissions,
                 host_sessions: st.host_sessions.clone(),
                 viewer_sessions: Vec::new(),
+                host_error: None,
             };
             let names: HashMap<String, String> = st
                 .data

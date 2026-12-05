@@ -19,7 +19,9 @@ type Backends<'a> = State<'a, BackendState>;
 
 #[tauri::command]
 pub async fn app_state(backend: Backends<'_>) -> Result<AppState> {
-    backend.app_state().await
+    let mut state = backend.app_state().await?;
+    state.host_error = windows::current_host_error();
+    Ok(state)
 }
 
 #[tauri::command]
