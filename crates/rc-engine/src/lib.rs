@@ -1,1 +1,28 @@
+//! Session engine of RemoteControl: the host service (this computer is shared), viewer sessions (control another
+//! computer), and the transports between them (relay, LAN, Tailscale). See `README.md` for the API overview.
 
+pub mod api;
+mod channel;
+mod clipsync;
+mod direct;
+mod files;
+pub mod host;
+mod host_session;
+pub mod identity;
+mod link;
+pub mod pipeline;
+pub mod platform;
+pub mod relay;
+pub mod video;
+pub mod viewer;
+
+pub use api::*;
+pub use host::{DirectConfig, HostConfig, HostEventFn, HostService, HostState};
+pub use identity::{Identity, KnownHosts};
+pub use pipeline::PipelineStats;
+pub use platform::{
+    ClipboardAccess, MemoryClipboard, Platform, SyntheticFrameInfo, SyntheticHandles,
+    SyntheticOptions, synthetic_frame_info,
+};
+pub use relay::{PresenceInfo, RelayCheck};
+pub use viewer::{EventSink, VideoSink, ViewerOptions, ViewerSession};

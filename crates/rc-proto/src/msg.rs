@@ -187,6 +187,10 @@ pub enum Msg {
     Candidates { addrs: Vec<String> },
     /// Sent as the last message on the old path; everything after it uses the new one.
     SwitchPath { to: Option<PathKind> },
+
+    // ---- appended in v1.1 (keep new variants at the end so older peers still decode the ones above)
+    /// Host -> viewer: name of the video encoder in use ("videotoolbox", "openh264", ...), for the stats display.
+    EncoderInfo { name: String },
 }
 
 impl Msg {
@@ -211,6 +215,7 @@ mod tests {
             Msg::Key { code: "KeyA".into(), down: true },
             Msg::Clipboard(ClipboardData::Text("hello".into())),
             Msg::Candidates { addrs: vec!["192.168.1.10:21118".into()] },
+            Msg::EncoderInfo { name: "openh264".into() },
         ];
         for m in msgs {
             assert_eq!(Msg::decode(&m.encode()).unwrap(), m);

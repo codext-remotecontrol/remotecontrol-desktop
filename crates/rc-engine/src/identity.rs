@@ -1,0 +1,278 @@
+//! Device identity (id + Ed25519 key) and the viewer's pinned host keys, persisted in the app's data directory.
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use parking_lot::Mutex;
+use rc_proto::IdentityKey;
+use serde::{Deserialize, Serialize};
+
+const IDENTITY_FILE: &str = "identity.json";
+const KNOWN_HOSTS_FILE: &str = "known_hosts.json";
+
+#[derive(Serialize, Deserialize)]
+struct IdentityFile {
+    id: String,
+    key: String,
+}
+
+/// This device's 9-digit id and long-term identity key. Cheap to clone; the id can change (see
+/// [`Identity::regenerate_id`]) and every clone sees the change.
+#[derive(Clone)]
+pub struct Identity {
+    inner: Arc<Mutex<IdentityState>>,
+    path: Option<PathBuf>,
+}
+
+struct IdentityState {
+    id: String,
+    key: IdentityKey,
+}
+
+impl std::fmt::Debug for Identity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = self.inner.lock();
+        write!(f, "Identity({}, {:?})", s.id, s.key)
+    }
+}
+
+impl Identity {
+    /// Loads `identity.json` from `data_dir`, or creates a fresh id and key and saves them (mode 0600 on Unix).
+    pub fn load_or_create(data_dir: &Path) -> std::io::Result<Self> {
+        std::fs::create_dir_all(data_dir)?;
+        let path = data_dir.join(IDENTITY_FILE);
+        if let Ok(bytes) = std::fs::read(&path) {
+            match Self::parse(&bytes) {
+                Some((id, key)) => {
+                    return Ok(Self {
+                        inner: Arc::new(Mutex::new(IdentityState { id, key })),
+                        path: Some(path),
+                    });
+                }
+                None => {
+                    tracing::warn!(path = %path.display(), "identity file unreadable, creating a new identity")
+                }
+            }
+        }
+        let me = Self {
+            inner: Arc::new(Mutex::new(IdentityState {
+                id: rc_proto::id::generate_id(),
+                key: IdentityKey::generate(),
+            })),
+            path: Some(path),
+        };
+        me.save()?;
+        Ok(me)
+    }
+
+    /// An identity that lives only in memory (tests, `rc-cli` without `--data`).
+    pub fn ephemeral() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(IdentityState {
+                id: rc_proto::id::generate_id(),
+                key: IdentityKey::generate(),
+            })),
+            path: None,
+        }
+    }
+
+    /// An in-memory identity with a given id and key.
+    pub fn from_parts(id: String, key: IdentityKey) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(IdentityState { id, key })),
+            path: None,
+        }
+    }
+
+    fn parse(bytes: &[u8]) -> Option<(String, IdentityKey)> {
+        let f: IdentityFile = serde_json::from_slice(bytes).ok()?;
+        let id = rc_proto::id::normalize_id(&f.id)?;
+        let key: [u8; 32] = B64.decode(f.key.trim()).ok()?.try_into().ok()?;
+        Some((id, IdentityKey::from_bytes(&key)))
+    }
+
+    pub fn id(&self) -> String {
+        self.inner.lock().id.clone()
+    }
+
+    pub fn key(&self) -> IdentityKey {
+        self.inner.lock().key.clone()
+    }
+
+    pub fn public_key(&self) -> [u8; 32] {
+        self.inner.lock().key.public()
+    }
+
+    pub fn fingerprint(&self) -> String {
+        rc_proto::keys::fingerprint(&self.public_key())
+    }
+
+    /// Picks a new random id (keeping the key) and saves it. Used when the relay answers `id_taken`.
+    pub fn regenerate_id(&self) -> std::io::Result<String> {
+        let id = {
+            let mut s = self.inner.lock();
+            let mut id = rc_proto::id::generate_id();
+            while id == s.id {
+                id = rc_proto::id::generate_id();
+            }
+            s.id = id.clone();
+            id
+        };
+        self.save()?;
+        Ok(id)
+    }
+
+    fn save(&self) -> std::io::Result<()> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        let body = {
+            let s = self.inner.lock();
+            serde_json::to_vec_pretty(&IdentityFile {
+                id: s.id.clone(),
+                key: B64.encode(s.key.to_bytes()),
+            })
+            .map_err(std::io::Error::other)?
+        };
+        write_private(path, &body)
+    }
+}
+
+/// Writes a file atomically (temp file + rename), readable only by the current user on Unix.
+pub(crate) fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
+        f.write_all(body)?;
+        f.sync_all()?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    }
+    std::fs::rename(&tmp, path)
+}
+
+/// Host keys the viewer pinned per device id (trust on first use).
+#[derive(Clone, Default)]
+pub struct KnownHosts {
+    inner: Arc<Mutex<BTreeMap<String, String>>>,
+    path: Option<PathBuf>,
+}
+
+impl KnownHosts {
+    /// Loads `known_hosts.json` from `data_dir` (empty when missing).
+    pub fn load(data_dir: &Path) -> Self {
+        let path = data_dir.join(KNOWN_HOSTS_FILE);
+        let map = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<BTreeMap<String, String>>(&b).ok())
+            .unwrap_or_default();
+        Self {
+            inner: Arc::new(Mutex::new(map)),
+            path: Some(path),
+        }
+    }
+
+    /// Not persisted.
+    pub fn in_memory() -> Self {
+        Self::default()
+    }
+
+    pub fn get(&self, device_id: &str) -> Option<[u8; 32]> {
+        let m = self.inner.lock();
+        B64.decode(m.get(device_id)?).ok()?.try_into().ok()
+    }
+
+    pub fn fingerprint(&self, device_id: &str) -> Option<String> {
+        self.get(device_id).map(|k| rc_proto::keys::fingerprint(&k))
+    }
+
+    pub fn pin(&self, device_id: &str, key: [u8; 32]) {
+        let body = {
+            let mut m = self.inner.lock();
+            m.insert(device_id.to_string(), B64.encode(key));
+            serde_json::to_vec_pretty(&*m).unwrap_or_default()
+        };
+        self.persist(&body);
+    }
+
+    pub fn forget(&self, device_id: &str) {
+        let body = {
+            let mut m = self.inner.lock();
+            m.remove(device_id);
+            serde_json::to_vec_pretty(&*m).unwrap_or_default()
+        };
+        self.persist(&body);
+    }
+
+    fn persist(&self, body: &[u8]) {
+        if let Some(path) = &self.path {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(e) = write_private(path, body) {
+                tracing::warn!("saving known hosts failed: {e}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identity_persists_and_regenerates() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = Identity::load_or_create(dir.path()).unwrap();
+        let b = Identity::load_or_create(dir.path()).unwrap();
+        assert_eq!(a.id(), b.id());
+        assert_eq!(a.public_key(), b.public_key());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.path().join(IDENTITY_FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let old = a.id();
+        let new = a.regenerate_id().unwrap();
+        assert_ne!(old, new);
+        assert_eq!(a.id(), new);
+        let c = Identity::load_or_create(dir.path()).unwrap();
+        assert_eq!(c.id(), new);
+        assert_eq!(c.public_key(), a.public_key());
+
+        std::fs::write(dir.path().join(IDENTITY_FILE), b"garbage").unwrap();
+        let d = Identity::load_or_create(dir.path()).unwrap();
+        assert_ne!(d.public_key(), a.public_key());
+    }
+
+    #[test]
+    fn known_hosts_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let k = KnownHosts::load(dir.path());
+        assert!(k.get("123456789").is_none());
+        k.pin("123456789", [7; 32]);
+        let k2 = KnownHosts::load(dir.path());
+        assert_eq!(k2.get("123456789"), Some([7; 32]));
+        assert!(k2.fingerprint("123456789").is_some());
+        k2.forget("123456789");
+        assert!(KnownHosts::load(dir.path()).get("123456789").is_none());
+    }
+}

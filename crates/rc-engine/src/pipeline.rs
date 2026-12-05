@@ -1,0 +1,651 @@
+//! Host video pipeline: a dedicated capture + encode thread (off the async runtime) with the flow control of
+//! docs/PROTOCOL.md (at most 3 unacknowledged frames; while the window is full nothing is captured, encoded
+//! frames are never dropped) and an AIMD bitrate controller fed by frame acknowledgements.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use parking_lot::{Condvar, Mutex};
+use rc_media::{CaptureOptions, Captured, Capturer, EncoderConfig, MediaError, VideoEncoder};
+use rc_proto::msg::{Codec, Msg};
+
+use crate::api::Quality;
+use crate::channel::Outbox;
+use crate::platform::Platform;
+
+pub(crate) const MAX_IN_FLIGHT: usize = 3;
+/// Safety net: if the oldest frame is unacknowledged this long, assume its ack was lost.
+const ACK_TIMEOUT: Duration = Duration::from_secs(5);
+const START_BITRATE: u32 = 4_000_000;
+const MIN_BITRATE: u32 = 300_000;
+/// How long the screen may stay unchanged before a requested key frame forces a fresh capture.
+const KEY_REFRESH_AFTER: Duration = Duration::from_millis(150);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Preset {
+    /// 0 = native.
+    pub max_width: u32,
+    pub fps: u32,
+    pub max_bitrate: u32,
+}
+
+/// Errors that retrying will not fix (no permission, unsupported session such as Wayland).
+fn is_fatal(e: &MediaError) -> bool {
+    matches!(e, MediaError::Permission(_) | MediaError::Unsupported(_))
+}
+
+/// Largest picture any encoder gets (OpenH264 refuses more, hardware encoders may fail at 5K+).
+pub(crate) const MAX_ENCODE: (u32, u32) = (3840, 2160);
+
+/// `max_width` for the capturer: the preset's width, reduced so the scaled picture also fits [`MAX_ENCODE`]
+/// (portrait and ultrawide displays); 0 (native) when the display already fits.
+pub(crate) fn capture_width(preset_width: u32, display: Option<(u32, u32)>) -> u32 {
+    let Some((w, h)) = display.filter(|(w, h)| *w > 0 && *h > 0) else {
+        return preset_width;
+    };
+    let fit = (w as u64 * MAX_ENCODE.1 as u64 / h as u64).min(MAX_ENCODE.0 as u64) as u32;
+    let limit = preset_width.min(fit).max(2);
+    if w <= limit { 0 } else { limit }
+}
+
+pub(crate) fn preset(q: Quality) -> Preset {
+    match q {
+        Quality::Speed => Preset {
+            max_width: 1600,
+            fps: 60,
+            max_bitrate: 8_000_000,
+        },
+        Quality::Balanced => Preset {
+            max_width: 1920,
+            fps: 60,
+            max_bitrate: 16_000_000,
+        },
+        Quality::Quality => Preset {
+            max_width: 3840,
+            fps: 30,
+            max_bitrate: 30_000_000,
+        },
+    }
+}
+
+struct InFlight {
+    seq: u32,
+    sent: Instant,
+    bytes: usize,
+}
+
+struct State {
+    stop: bool,
+    in_flight: VecDeque<InFlight>,
+    want_key: bool,
+    display: u32,
+    quality: Quality,
+    max_fps: u32,
+    reconfigure: bool,
+    bitrate: u32,
+    blocked_since: Option<Instant>,
+    blocked: Duration,
+    sent_bytes: u64,
+    stats: PipelineStats,
+}
+
+/// Counters for tests and diagnostics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PipelineStats {
+    pub frames: u64,
+    pub key_frames: u64,
+    pub max_in_flight: usize,
+    pub unchanged: u64,
+}
+
+/// Shared between the session task and the capture thread.
+pub(crate) struct Pipeline {
+    state: Mutex<State>,
+    cv: Condvar,
+}
+
+impl Pipeline {
+    pub fn new(display: u32, quality: Quality) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(State {
+                stop: false,
+                in_flight: VecDeque::new(),
+                want_key: true,
+                display,
+                quality,
+                max_fps: 0,
+                reconfigure: true,
+                bitrate: START_BITRATE.min(preset(quality).max_bitrate),
+                blocked_since: None,
+                blocked: Duration::ZERO,
+                sent_bytes: 0,
+                stats: PipelineStats::default(),
+            }),
+            cv: Condvar::new(),
+        })
+    }
+
+    pub fn stop(&self) {
+        self.state.lock().stop = true;
+        self.cv.notify_all();
+    }
+
+    pub fn request_key(&self) {
+        self.state.lock().want_key = true;
+        self.cv.notify_all();
+    }
+
+    pub fn select_display(&self, id: u32) {
+        let mut s = self.state.lock();
+        if s.display != id {
+            s.display = id;
+            s.reconfigure = true;
+        }
+        s.want_key = true;
+        self.cv.notify_all();
+    }
+
+    pub fn set_quality(&self, q: Quality, max_fps: u32) {
+        let mut s = self.state.lock();
+        if s.quality != q || s.max_fps != max_fps {
+            s.quality = q;
+            s.max_fps = max_fps;
+            s.bitrate = s.bitrate.min(preset(q).max_bitrate);
+            s.reconfigure = true;
+        }
+        self.cv.notify_all();
+    }
+
+    /// The viewer acknowledged `seq` (and everything before it). Returns (bytes, delay) of that frame.
+    pub fn ack(&self, seq: u32) -> Option<(usize, Duration)> {
+        let mut s = self.state.lock();
+        let mut found = None;
+        while let Some(f) = s.in_flight.front() {
+            if seq.wrapping_sub(f.seq) >= u32::MAX / 2 {
+                break;
+            }
+            let f = s.in_flight.pop_front().expect("front exists");
+            if f.seq == seq {
+                found = Some((f.bytes, f.sent.elapsed()));
+            }
+        }
+        if found.is_some() {
+            self.cv.notify_all();
+        }
+        found
+    }
+
+    /// Frames sent on a path that failed may never be acknowledged: forget them and start with a key frame.
+    pub fn reset_window(&self) {
+        let mut s = self.state.lock();
+        s.in_flight.clear();
+        s.want_key = true;
+        self.cv.notify_all();
+    }
+
+    pub fn bitrate(&self) -> u32 {
+        self.state.lock().bitrate
+    }
+
+    pub fn max_bitrate(&self) -> u32 {
+        preset(self.state.lock().quality).max_bitrate
+    }
+
+    pub fn set_bitrate(&self, bps: u32) {
+        self.state.lock().bitrate = bps;
+    }
+
+    /// Bytes sent and time spent with a full window since the last call.
+    pub fn take_interval(&self) -> (u64, Duration) {
+        let mut s = self.state.lock();
+        let mut blocked = std::mem::take(&mut s.blocked);
+        if let Some(since) = s.blocked_since.as_mut() {
+            blocked += since.elapsed();
+            *since = Instant::now();
+        }
+        (std::mem::take(&mut s.sent_bytes), blocked)
+    }
+
+    pub fn stats(&self) -> PipelineStats {
+        self.state.lock().stats
+    }
+
+    /// Starts the capture thread.
+    pub fn spawn(
+        self: &Arc<Self>,
+        platform: Platform,
+        outbox: Outbox,
+        epoch: Instant,
+        on_fatal: impl Fn(String) + Send + 'static,
+    ) {
+        let me = self.clone();
+        let r = std::thread::Builder::new()
+            .name("rc-capture".into())
+            .spawn(move || me.run(platform, outbox, epoch, on_fatal));
+        if let Err(e) = r {
+            tracing::error!("capture thread failed to start: {e}");
+        }
+    }
+
+    fn run(&self, platform: Platform, outbox: Outbox, epoch: Instant, on_fatal: impl Fn(String)) {
+        let mut cap: Option<Box<dyn Capturer>> = None;
+        let mut enc: Option<Box<dyn VideoEncoder>> = None;
+        let mut enc_size = (0, 0);
+        let mut enc_bitrate = 0;
+        let mut enc_name = "";
+        let mut fps = 30;
+        let mut seq = 0u32;
+        let mut failures = 0u32;
+        let mut unchanged_since: Option<Instant> = None;
+        loop {
+            // Wait for room in the window.
+            let (reconfigure, display, quality, max_fps, bitrate) = {
+                let mut s = self.state.lock();
+                loop {
+                    if s.stop {
+                        return;
+                    }
+                    if s.in_flight.len() < MAX_IN_FLIGHT {
+                        break;
+                    }
+                    if s.in_flight
+                        .front()
+                        .is_some_and(|f| f.sent.elapsed() > ACK_TIMEOUT)
+                    {
+                        tracing::debug!("frame acks timed out, resetting the window");
+                        s.in_flight.clear();
+                        s.want_key = true;
+                        break;
+                    }
+                    if s.blocked_since.is_none() {
+                        s.blocked_since = Some(Instant::now());
+                    }
+                    self.cv.wait_for(&mut s, Duration::from_millis(50));
+                }
+                if let Some(since) = s.blocked_since.take() {
+                    s.blocked += since.elapsed();
+                }
+                let r = (s.reconfigure, s.display, s.quality, s.max_fps, s.bitrate);
+                s.reconfigure = false;
+                r
+            };
+
+            if reconfigure || cap.is_none() {
+                let p = preset(quality);
+                fps = if max_fps > 0 {
+                    p.fps.min(max_fps).max(1)
+                } else {
+                    p.fps
+                };
+                cap = None;
+                enc = None;
+                let size = (platform.displays)()
+                    .ok()
+                    .and_then(|ds| ds.into_iter().find(|d| d.id == display))
+                    .map(|d| (d.width, d.height));
+                let opts = CaptureOptions {
+                    display,
+                    max_width: capture_width(p.max_width, size),
+                    fps,
+                    show_cursor: false,
+                };
+                match (platform.open_capturer)(&opts) {
+                    Ok(c) => {
+                        cap = Some(c);
+                        failures = 0;
+                        self.state.lock().want_key = true;
+                    }
+                    Err(MediaError::NoDisplay(id)) if id != 0 => {
+                        tracing::info!(id, "display is gone, showing the primary display");
+                        let mut s = self.state.lock();
+                        s.display = 0;
+                        s.reconfigure = true;
+                        continue;
+                    }
+                    Err(e) if is_fatal(&e) => {
+                        tracing::warn!("screen capture unavailable: {e}");
+                        on_fatal(e.to_string());
+                        return;
+                    }
+                    Err(e) => {
+                        failures += 1;
+                        if failures == 1 || failures.is_power_of_two() {
+                            tracing::warn!("opening the screen capture failed: {e}");
+                        }
+                        self.state.lock().reconfigure = true;
+                        self.sleep_unless_stopped(Duration::from_millis(
+                            (250 * failures as u64).min(5000),
+                        ));
+                        continue;
+                    }
+                }
+            }
+            let Some(capturer) = cap.as_mut() else {
+                continue;
+            };
+
+            let frame_timeout = Duration::from_millis(100);
+            let captured = match capturer.next(frame_timeout) {
+                Ok(c) => c,
+                Err(e) => {
+                    tracing::warn!("capture failed: {e}");
+                    cap = None;
+                    self.state.lock().reconfigure = true;
+                    self.sleep_unless_stopped(Duration::from_millis(200));
+                    continue;
+                }
+            };
+            let frame = match captured {
+                Captured::Frame(f) => {
+                    unchanged_since = None;
+                    f
+                }
+                Captured::Unchanged | Captured::Timeout => {
+                    let mut s = self.state.lock();
+                    if matches!(captured, Captured::Unchanged) {
+                        s.stats.unchanged += 1;
+                    }
+                    let since = *unchanged_since.get_or_insert_with(Instant::now);
+                    if s.want_key && since.elapsed() > KEY_REFRESH_AFTER {
+                        // A static screen yields no frame to encode; reopening the capture delivers a fresh one.
+                        s.reconfigure = true;
+                        unchanged_since = None;
+                    }
+                    continue;
+                }
+            };
+
+            if enc.is_none() || enc_size != (frame.width, frame.height) {
+                let cfg = EncoderConfig {
+                    width: frame.width,
+                    height: frame.height,
+                    fps,
+                    bitrate_bps: bitrate,
+                    hardware: true,
+                };
+                match (platform.open_encoder)(&cfg) {
+                    Ok(e) => {
+                        if e.name() != enc_name {
+                            enc_name = e.name();
+                            if !outbox.video_blocking(Msg::EncoderInfo {
+                                name: enc_name.to_string(),
+                            }) {
+                                return;
+                            }
+                        }
+                        enc = Some(e);
+                        enc_size = (frame.width, frame.height);
+                        enc_bitrate = bitrate;
+                        let cfg_msg = Msg::VideoConfig {
+                            display,
+                            width: frame.width,
+                            height: frame.height,
+                            codec: Codec::H264,
+                        };
+                        if !outbox.video_blocking(cfg_msg) {
+                            return;
+                        }
+                        self.state.lock().want_key = true;
+                    }
+                    Err(e) => {
+                        tracing::warn!("opening the video encoder failed: {e}");
+                        if is_fatal(&e) {
+                            on_fatal(e.to_string());
+                            return;
+                        }
+                        self.sleep_unless_stopped(Duration::from_secs(1));
+                        continue;
+                    }
+                }
+            }
+            let Some(encoder) = enc.as_mut() else {
+                continue;
+            };
+            if bitrate != enc_bitrate {
+                encoder.set_bitrate(bitrate);
+                enc_bitrate = bitrate;
+            }
+            let force_key = self.state.lock().want_key;
+            let encoded = match encoder.encode(&frame, force_key) {
+                Ok(Some(e)) => e,
+                Ok(None) => continue,
+                Err(e) => {
+                    tracing::warn!("encoding failed: {e}");
+                    enc = None;
+                    continue;
+                }
+            };
+            seq = seq.wrapping_add(1);
+            let ts_us = frame
+                .captured_at
+                .saturating_duration_since(epoch)
+                .as_micros() as u64;
+            {
+                let mut s = self.state.lock();
+                if encoded.key {
+                    s.want_key = false;
+                    s.stats.key_frames += 1;
+                }
+                s.in_flight.push_back(InFlight {
+                    seq,
+                    sent: Instant::now(),
+                    bytes: encoded.data.len(),
+                });
+                s.sent_bytes += encoded.data.len() as u64;
+                s.stats.frames += 1;
+                s.stats.max_in_flight = s.stats.max_in_flight.max(s.in_flight.len());
+            }
+            if !outbox.video_blocking(Msg::VideoFrame {
+                seq,
+                key: encoded.key,
+                ts_us,
+                data: encoded.data,
+            }) {
+                return;
+            }
+        }
+    }
+
+    fn sleep_unless_stopped(&self, d: Duration) {
+        let mut s = self.state.lock();
+        if !s.stop {
+            self.cv.wait_for(&mut s, d);
+        }
+    }
+}
+
+/// AIMD on frame acknowledgements: back off by 25% (towards the measured throughput) when frames take clearly
+/// longer than the best recent delay or the window keeps filling up; otherwise add ~8% when the encoder actually
+/// uses the current rate.
+pub(crate) struct Aimd {
+    acked_bytes: u64,
+    delays: Vec<Duration>,
+    base: Option<(Duration, Instant)>,
+    last: Instant,
+}
+
+impl Aimd {
+    pub fn new() -> Self {
+        Self {
+            acked_bytes: 0,
+            delays: Vec::new(),
+            base: None,
+            last: Instant::now(),
+        }
+    }
+
+    pub fn on_ack(&mut self, bytes: usize, delay: Duration) {
+        self.acked_bytes += bytes as u64;
+        if self.delays.len() < 1024 {
+            self.delays.push(delay);
+        }
+        let stale = self
+            .base
+            .is_none_or(|(_, at)| at.elapsed() > Duration::from_secs(10));
+        if stale || self.base.is_some_and(|(b, _)| delay < b) {
+            self.base = Some((delay, Instant::now()));
+        }
+    }
+
+    /// Returns the new bitrate. Call about twice a second.
+    pub fn tick(&mut self, current: u32, max: u32, sent_bytes: u64, blocked: Duration) -> u32 {
+        let elapsed = self.last.elapsed();
+        self.last = Instant::now();
+        self.decide(elapsed, current, max, sent_bytes, blocked)
+    }
+
+    /// One AIMD step over an interval of `elapsed`.
+    fn decide(
+        &mut self,
+        elapsed: Duration,
+        current: u32,
+        max: u32,
+        sent_bytes: u64,
+        blocked: Duration,
+    ) -> u32 {
+        let secs = elapsed.max(Duration::from_millis(1)).as_secs_f64();
+        let throughput = (self.acked_bytes as f64 * 8.0 / secs) as u32;
+        let sent_rate = (sent_bytes as f64 * 8.0 / secs) as u32;
+        let avg = if self.delays.is_empty() {
+            None
+        } else {
+            Some(self.delays.iter().sum::<Duration>() / self.delays.len() as u32)
+        };
+        self.acked_bytes = 0;
+        self.delays.clear();
+        let base = self.base.map(|(b, _)| b).unwrap_or_default();
+        let delay_limit = base + (base / 2).max(Duration::from_millis(40));
+        let delayed = avg.is_some_and(|a| a > delay_limit);
+        let starved = blocked.as_secs_f64() > secs * 0.3;
+        let next = if delayed || starved {
+            let mut r = (current as f64 * 0.75) as u32;
+            if throughput > 0 {
+                r = r
+                    .min((throughput as f64 * 0.9) as u32)
+                    .max((current as f64 * 0.5) as u32);
+            }
+            r
+        } else if sent_rate as f64 >= current as f64 * 0.6 {
+            current.saturating_add((current / 12).max(250_000))
+        } else {
+            current
+        };
+        next.clamp(MIN_BITRATE, max)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presets_follow_the_spec() {
+        assert_eq!(
+            preset(Quality::Speed),
+            Preset {
+                max_width: 1600,
+                fps: 60,
+                max_bitrate: 8_000_000
+            }
+        );
+        assert_eq!(
+            preset(Quality::Balanced),
+            Preset {
+                max_width: 1920,
+                fps: 60,
+                max_bitrate: 16_000_000
+            }
+        );
+        assert_eq!(
+            preset(Quality::Quality),
+            Preset {
+                max_width: 3840,
+                fps: 30,
+                max_bitrate: 30_000_000
+            }
+        );
+    }
+
+    #[test]
+    fn capture_never_exceeds_4k() {
+        let q = preset(Quality::Quality).max_width;
+        assert_eq!(capture_width(q, Some((3024, 1964))), 0, "MacBook native");
+        assert_eq!(
+            capture_width(q, Some((5120, 2880))),
+            3840,
+            "5K scales to 3840x2160"
+        );
+        assert_eq!(
+            capture_width(q, Some((5120, 1440))),
+            3840,
+            "ultrawide: 3840x1080"
+        );
+        assert_eq!(
+            capture_width(q, Some((2160, 3840))),
+            1215,
+            "portrait 4K: height 2160"
+        );
+        assert_eq!(capture_width(q, Some((3840, 2160))), 0);
+        let b = preset(Quality::Balanced).max_width;
+        assert_eq!(capture_width(b, Some((3024, 1964))), 1920);
+        assert_eq!(capture_width(b, Some((1920, 1080))), 0);
+        assert_eq!(capture_width(b, None), 1920);
+        let (w, h) = crate::platform::scaled_size(2160, 3840, capture_width(q, Some((2160, 3840))));
+        assert!(w <= 3840 && h <= 2160, "{w}x{h}");
+    }
+
+    #[test]
+    fn ack_is_cumulative_and_wraps() {
+        let p = Pipeline::new(1, Quality::Balanced);
+        {
+            let mut s = p.state.lock();
+            for seq in [u32::MAX - 1, u32::MAX, 0, 1] {
+                s.in_flight.push_back(InFlight {
+                    seq,
+                    sent: Instant::now(),
+                    bytes: 10,
+                });
+            }
+        }
+        assert!(p.ack(u32::MAX).is_some());
+        assert_eq!(p.state.lock().in_flight.len(), 2);
+        assert!(p.ack(1).is_some());
+        assert!(p.state.lock().in_flight.is_empty());
+        assert!(p.ack(5).is_none());
+    }
+
+    #[test]
+    fn aimd_increases_when_clear_and_backs_off_when_delayed() {
+        let half = Duration::from_millis(500);
+        let mut a = Aimd::new();
+        for _ in 0..30 {
+            a.on_ack(10_000, Duration::from_millis(5));
+        }
+        // the encoder used 3 of 4 Mbps and frames came back quickly: add
+        let up = a.decide(
+            half,
+            4_000_000,
+            16_000_000,
+            3_000_000 / 8 / 2,
+            Duration::ZERO,
+        );
+        assert!(up > 4_000_000, "{up}");
+        // little content: no reason to raise the rate
+        let same = a.decide(half, up, 16_000_000, 100_000 / 8 / 2, Duration::ZERO);
+        assert_eq!(same, up);
+        // frames take far longer than the best recent delay: back off, but not below half
+        for _ in 0..30 {
+            a.on_ack(10_000, Duration::from_millis(200));
+        }
+        let down = a.decide(half, up, 16_000_000, 0, Duration::ZERO);
+        assert!(down < up && down >= up / 2, "{down} {up}");
+        // the window was full most of the interval: back off
+        let starved = a.decide(half, down, 16_000_000, 0, Duration::from_millis(400));
+        assert!(starved < down);
+        let capped = a.decide(half, 15_900_000, 16_000_000, 10_000_000, Duration::ZERO);
+        assert_eq!(capped, 16_000_000);
+        let floor = a.decide(half, MIN_BITRATE, 16_000_000, 0, Duration::from_secs(5));
+        assert_eq!(floor, MIN_BITRATE);
+    }
+}
