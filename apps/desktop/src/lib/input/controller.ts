@@ -1,7 +1,7 @@
 import type { InputEvent } from '../types'
 import { InputBatcher } from './batcher'
 import { toRemote, type Rect } from './coords'
-import { keyAction, mouseButtonName, PressedKeys } from './keys'
+import { buttonBit, buttonsDiff, keyAction, mouseButtonName } from './keys'
 import { normalizeWheel } from './wheel'
 
 export type InputControllerOptions = {
@@ -30,7 +30,7 @@ const MODIFIERS = new Set([
 
 export class InputController {
   private readonly batcher: InputBatcher
-  private readonly pressed = new PressedKeys()
+  private buttonMask = 0
   private readonly pressedCodes = new Set<string>()
   private enabled = true
   private composing = false
@@ -54,6 +54,7 @@ export class InputController {
     on(s, 'pointerup', (e: PointerEvent) => this.onPointerUp(e))
     on(s, 'pointercancel', (e: PointerEvent) => this.onPointerUp(e))
     on(s, 'pointerleave', (e: PointerEvent) => o.onLocalPointer(0, 0, e.buttons !== 0))
+    on(s, 'mousedown', (e: MouseEvent) => e.preventDefault())
     on(s, 'contextmenu', (e: MouseEvent) => e.preventDefault())
     on(s, 'auxclick', (e: MouseEvent) => e.preventDefault())
     on(s, 'wheel', (e: WheelEvent) => this.onWheel(e), { passive: false })
@@ -96,36 +97,44 @@ export class InputController {
     return toRemote(e.clientX, e.clientY, rect)
   }
 
+  private syncButtons(e: PointerEvent, target: number, allowPress: boolean) {
+    let next = target
+    if (!allowPress) next &= this.buttonMask
+    if (next === this.buttonMask) return false
+    const p = this.point(e)
+    if (p) this.batcher.push({ t: 'move', x: p.x, y: p.y })
+    for (const change of buttonsDiff(this.buttonMask, next)) this.batcher.push({ t: 'button', ...change })
+    this.buttonMask = next
+    return true
+  }
+
   private onPointerMove(e: PointerEvent) {
     const p = this.point(e)
     if (!p) return
     this.o.onLocalPointer(p.x, p.y, p.inside)
     if (!this.enabled) return
+    if (this.syncButtons(e, e.buttons, p.inside)) return
     if (!p.inside && e.buttons === 0) return
     this.batcher.push({ t: 'move', x: p.x, y: p.y })
   }
 
   private onPointerDown(e: PointerEvent) {
-    e.preventDefault()
     this.capture()
     if (!this.enabled) return
     const p = this.point(e)
-    const name = mouseButtonName(e.button)
-    if (!p || !name || !p.inside) return
+    if (!p || !p.inside) return
     this.o.surface.setPointerCapture?.(e.pointerId)
-    this.batcher.push({ t: 'move', x: p.x, y: p.y })
-    this.pressed.button(name, true)
-    this.batcher.push({ t: 'button', button: name, down: true })
+    this.syncButtons(e, e.buttons || buttonBit(mouseButtonName(e.button) ?? 'left'), true)
   }
 
   private onPointerUp(e: PointerEvent) {
-    const name = mouseButtonName(e.button)
+    if (e.type !== 'pointercancel' && e.buttons !== 0) {
+      if (this.enabled) this.syncButtons(e, e.buttons, false)
+      return
+    }
     if (this.o.surface.hasPointerCapture?.(e.pointerId)) this.o.surface.releasePointerCapture(e.pointerId)
-    if (!this.enabled || !name) return
-    if (!this.pressed.button(name, false)) return
-    const p = this.point(e)
-    if (p) this.batcher.push({ t: 'move', x: p.x, y: p.y })
-    this.batcher.push({ t: 'button', button: name, down: false })
+    if (!this.enabled) return
+    this.syncButtons(e, 0, false)
   }
 
   private onWheel(e: WheelEvent) {
@@ -139,6 +148,13 @@ export class InputController {
   }
 
   private onKey(e: KeyboardEvent, down: boolean) {
+    if (!down && this.pressedCodes.has(e.code)) {
+      e.preventDefault()
+      this.pressedCodes.delete(e.code)
+      this.batcher.push({ t: 'key', code: e.code, down: false })
+      this.releaseCommandChords(e.code)
+      return
+    }
     const action = keyAction(e, this.o.isMac)
     if (action === 'compose') return
     if (action === 'release-focus') {
@@ -151,22 +167,23 @@ export class InputController {
     e.preventDefault()
     e.stopPropagation()
     if (action === 'ignore' || !this.enabled) return
-    if (down) {
-      this.pressedCodes.add(e.code)
-      this.pressed.key(e.code, true)
-      this.batcher.push({ t: 'key', code: e.code, down: true })
+    if (e.code === 'CapsLock' && this.o.isMac) {
+      this.batcher.push({ t: 'key', code: 'CapsLock', down: true })
+      this.batcher.push({ t: 'key', code: 'CapsLock', down: false })
       return
     }
-    this.pressedCodes.delete(e.code)
-    this.pressed.key(e.code, false)
-    this.batcher.push({ t: 'key', code: e.code, down: false })
-    if (this.o.isMac && (e.code === 'MetaLeft' || e.code === 'MetaRight')) {
-      for (const code of [...this.pressedCodes]) {
-        if (MODIFIERS.has(code)) continue
-        this.pressedCodes.delete(code)
-        this.pressed.key(code, false)
-        this.batcher.push({ t: 'key', code, down: false })
-      }
+    if (down) {
+      this.pressedCodes.add(e.code)
+      this.batcher.push({ t: 'key', code: e.code, down: true })
+    }
+  }
+
+  private releaseCommandChords(code: string) {
+    if (!this.o.isMac || (code !== 'MetaLeft' && code !== 'MetaRight')) return
+    for (const other of [...this.pressedCodes]) {
+      if (MODIFIERS.has(other)) continue
+      this.pressedCodes.delete(other)
+      this.batcher.push({ t: 'key', code: other, down: false })
     }
   }
 
@@ -182,8 +199,8 @@ export class InputController {
   }
 
   releaseAll() {
-    if (!this.pressed.any && this.pressedCodes.size === 0) return
-    this.pressed.clear()
+    if (this.buttonMask === 0 && this.pressedCodes.size === 0) return
+    this.buttonMask = 0
     this.pressedCodes.clear()
     this.batcher.push({ t: 'release-all' })
     this.batcher.flush()

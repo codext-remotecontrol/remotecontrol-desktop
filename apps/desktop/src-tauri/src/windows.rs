@@ -68,6 +68,7 @@ pub fn open_session(app: &AppHandle, session_id: &str, device_id: &str) -> tauri
             let Some(backend) = backend(&handle) else { return };
             let session_id = session_id.clone();
             tauri::async_runtime::spawn(async move {
+                let _ = backend.session_command(session_id.clone(), SessionCommand::Disconnect).await;
                 let _ = backend.session_command(session_id, SessionCommand::Disconnect).await;
             });
         }

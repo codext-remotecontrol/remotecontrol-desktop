@@ -7,7 +7,8 @@ type Phase = 'idle' | 'checking' | 'available' | 'up-to-date' | 'downloading' | 
 type PendingUpdate = {
   version: string
   notes?: string
-  install: (onProgress: (fraction: number | null) => void) => Promise<void>
+  download: (onProgress: (fraction: number | null) => void) => Promise<void>
+  install: () => Promise<void>
 }
 
 type UpdaterState = {
@@ -27,6 +28,7 @@ export const useUpdater = create<UpdaterState>(() => ({
 }))
 
 let pending: PendingUpdate | null = null
+let downloaded = false
 let timer: ReturnType<typeof setInterval> | null = null
 
 async function fetchUpdate(): Promise<PendingUpdate | null> {
@@ -35,12 +37,13 @@ async function fetchUpdate(): Promise<PendingUpdate | null> {
     if (!wants) return null
     return {
       version: '2.0.1',
-      install: async (onProgress) => {
+      download: async (onProgress) => {
         for (let i = 0; i <= 10; i++) {
           onProgress(i / 10)
           await new Promise((r) => setTimeout(r, 120))
         }
       },
+      install: async () => {},
     }
   }
   const { check } = await import('@tauri-apps/plugin-updater')
@@ -49,10 +52,10 @@ async function fetchUpdate(): Promise<PendingUpdate | null> {
   return {
     version: update.version,
     notes: update.body,
-    install: async (onProgress) => {
+    download: async (onProgress) => {
       let total = 0
       let done = 0
-      await update.downloadAndInstall((e) => {
+      await update.download((e) => {
         if (e.event === 'Started') total = e.data.contentLength ?? 0
         else if (e.event === 'Progress') {
           done += e.data.chunkLength
@@ -60,6 +63,7 @@ async function fetchUpdate(): Promise<PendingUpdate | null> {
         } else if (e.event === 'Finished') onProgress(1)
       })
     },
+    install: () => update.install(),
   }
 }
 
@@ -74,14 +78,19 @@ export async function checkForUpdates(opts: { silent?: boolean } = {}): Promise<
   useUpdater.setState({ phase: 'checking', error: null })
   try {
     const u = await fetchUpdate()
-    pending = u
     if (!u) {
+      pending = null
+      downloaded = false
       useUpdater.setState({ phase: 'up-to-date', version: null, lastChecked: Date.now() })
       return
     }
+    if (u.version !== pending?.version) {
+      pending = u
+      downloaded = false
+    }
     useUpdater.setState({ phase: 'available', version: u.version, lastChecked: Date.now() })
     const settings = useApp.getState().settings
-    if (opts.silent && settings?.autoUpdate && !busy()) await installUpdate()
+    if (opts.silent && settings?.autoUpdate && !busy()) await installUpdate({ onlyWhenIdle: true })
   } catch (e) {
     useUpdater.setState({
       phase: opts.silent ? 'idle' : 'error',
@@ -91,12 +100,21 @@ export async function checkForUpdates(opts: { silent?: boolean } = {}): Promise<
   }
 }
 
-export async function installUpdate(): Promise<void> {
+export async function installUpdate(opts: { onlyWhenIdle?: boolean } = {}): Promise<void> {
   if (!pending) return
-  useUpdater.setState({ phase: 'downloading', progress: 0 })
+  const update = pending
   try {
-    await pending.install((p) => useUpdater.setState({ progress: p }))
+    if (!downloaded) {
+      useUpdater.setState({ phase: 'downloading', progress: 0 })
+      await update.download((p) => useUpdater.setState({ progress: p }))
+      downloaded = true
+    }
+    if (opts.onlyWhenIdle && busy()) {
+      useUpdater.setState({ phase: 'available', progress: null })
+      return
+    }
     useUpdater.setState({ phase: 'installing' })
+    await update.install()
     if (isTauri) {
       const { relaunch } = await import('@tauri-apps/plugin-process')
       await relaunch()

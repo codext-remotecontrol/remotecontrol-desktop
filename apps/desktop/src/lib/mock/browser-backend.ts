@@ -357,6 +357,16 @@ class MockSession {
         y: 0,
         primary: false,
       },
+      {
+        id: 3,
+        name: this.os === 'windows' ? 'LG 32UN880' : 'Pro Display XDR',
+        width: 3840,
+        height: 2160,
+        scale: 2,
+        x: 4480,
+        y: 0,
+        primary: false,
+      },
     ]
   }
 
@@ -413,7 +423,6 @@ class MockSession {
   private startLoop() {
     if (this.loop) clearInterval(this.loop)
     let lastStats = 0
-    let frames = 0
     let bytes = 0
     let idlePhase = 0
     this.loop = setInterval(() => {
@@ -435,7 +444,6 @@ class MockSession {
             f.v,
           )
           this.videoCh?.onmessage(pkt.buffer as ArrayBuffer)
-          frames++
           bytes += pkt.byteLength / 20
         }
       } else {
@@ -449,7 +457,6 @@ class MockSession {
             out.data,
           )
           this.videoCh?.onmessage(pkt.buffer as ArrayBuffer)
-          frames++
           bytes += out.key ? pkt.byteLength / 40 : pkt.byteLength / 8
         }
       }
@@ -477,10 +484,8 @@ class MockSession {
             this.os === 'windows' ? 'Media Foundation H.264' : this.os === 'macos' ? 'VideoToolbox H.264' : 'OpenH264',
         })
         lastStats = t
-        frames = 0
         bytes = 0
       }
-      void frames
     }, 1000 / 30)
   }
 

@@ -35,6 +35,7 @@ export type SessionState = {
   video?: VideoConfigEvent
   stats?: StatsEvent
   local?: PipelineStats
+  frameSize?: { width: number; height: number }
   permissions?: Permissions
   everConnected: boolean
   firstFrame: boolean
@@ -102,7 +103,9 @@ export function applyEvent(e: SessionEvent): void {
         reason: e.reason,
         everConnected: get().everConnected || e.status === 'connected',
       })
-      if (e.status !== 'connected' && e.status !== 'reconnecting') set({ firstFrame: false })
+      if (e.status === 'connecting' || e.status === 'handshaking' || e.status === 'awaiting-approval') {
+        set({ firstFrame: false })
+      }
       break
     case 'host':
       set({ host: e, permissions: e.permissions })

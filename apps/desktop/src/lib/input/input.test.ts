@@ -3,7 +3,7 @@ import type { InputEvent } from '../types'
 import { InputBatcher } from './batcher'
 import { normalizeWheel } from './wheel'
 import { computeLayout, fromRemote, toRemote } from './coords'
-import { isReleaseCombo, keyAction, mouseButtonName, PressedKeys, type KeyLike } from './keys'
+import { buttonsDiff, isReleaseCombo, keyAction, mouseButtonName, PressedKeys, type KeyLike } from './keys'
 import { cursorCssCandidates, remoteCursorIndependent } from './cursor'
 
 function manualBatcher() {
@@ -150,6 +150,18 @@ describe('keys', () => {
     expect(keyAction(key({ isComposing: true }), true)).toBe('compose')
     expect(keyAction(key({ keyCode: 229, key: 'Process' }), false)).toBe('compose')
     expect(keyAction(key({ code: '' }), false)).toBe('ignore')
+  })
+
+  it('derives button transitions from the buttons bitmask', () => {
+    expect(buttonsDiff(0, 1)).toEqual([{ button: 'left', down: true }])
+    expect(buttonsDiff(1, 3)).toEqual([{ button: 'right', down: true }])
+    expect(buttonsDiff(3, 2)).toEqual([{ button: 'left', down: false }])
+    expect(buttonsDiff(2, 0)).toEqual([{ button: 'right', down: false }])
+    expect(buttonsDiff(0, 24)).toEqual([
+      { button: 'back', down: true },
+      { button: 'forward', down: true },
+    ])
+    expect(buttonsDiff(5, 5)).toEqual([])
   })
 
   it('maps mouse buttons', () => {

@@ -47,6 +47,7 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
   const firstFrame = useSession((s) => s.firstFrame)
   const settings = useApp((s) => s.settings)
   const savedName = useSession((s) => s.savedName)
+  const frameSize = useSession((s) => s.frameSize)
   const everConnected = useSession((s) => s.everConnected)
 
   const command = useCallback(
@@ -61,29 +62,58 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
     return () => forceDark(false)
   }, [])
 
+  const quiet = useCallback(
+    (c: SessionCommand) => {
+      if (useSession.getState().status !== 'connected') return
+      api.sessionCommand(sessionId, c).catch(() => {})
+    },
+    [sessionId],
+  )
+
   useEffect(() => {
-    useSession.setState({ sessionId, panel: null, chat: [], unread: 0, transfers: {}, firstFrame: false })
+    useSession.setState({
+      sessionId,
+      panel: null,
+      chat: [],
+      unread: 0,
+      transfers: {},
+      firstFrame: false,
+      frameSize: undefined,
+    })
     const pipeline = new VideoPipeline({
-      requestKeyframe: () => command({ t: 'keyframe' }),
-      setDecodeMode: (m) => command({ t: 'decode-mode', mode: m }),
+      requestKeyframe: () => quiet({ t: 'keyframe' }),
+      setDecodeMode: (m) => quiet({ t: 'decode-mode', mode: m }),
       onModeChange: (m) => setMode(m),
       onFirstFrame: () => useSession.setState({ firstFrame: true }),
+      onFrameSize: (width, height) => useSession.setState({ frameSize: { width, height } }),
       onStats: (s) => useSession.setState({ local: s }),
     })
     pipelineRef.current = pipeline
     setMode(pipeline.mode)
     pipeline.attachCanvas(canvasRef.current)
     let alive = true
-    const onEvent = (e: SessionEvent) => {
-      if (!alive) return
+    let ready = false
+    let early: SessionEvent[] = []
+    const handle = (e: SessionEvent) => {
+      const before = useSession.getState().status
       applyEvent(e)
       if (e.type === 'video-config') pipeline.resetForNewStream()
       else if (e.type === 'clipboard' && e.direction === 'received') {
         toast(t('clip.received', { name: useSession.getState().host?.name ?? '' }))
       } else if (e.type === 'error') toast(e.message, 'error')
-      else if (e.type === 'status' && e.status === 'connected') {
-        setTimeout(() => controllerRef.current?.capture(), 50)
+      else if (e.type === 'status') {
+        if (e.status === 'connected' && before !== 'connected') {
+          pipeline.onConnected()
+          setTimeout(() => controllerRef.current?.capture(), 50)
+        } else if (e.status !== 'connected' && before === 'connected') {
+          pipeline.onDisconnected()
+        }
       }
+    }
+    const onEvent = (e: SessionEvent) => {
+      if (!alive) return
+      if (ready) handle(e)
+      else early.push(e)
     }
     const attach = setTimeout(() => {
       api
@@ -91,7 +121,11 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
         .then((snap) => {
           if (!alive) return
           applySnapshot(snap)
-          pipeline.start()
+          if (snap.status === 'connected') pipeline.onConnected()
+          ready = true
+          const queued = early
+          early = []
+          queued.forEach(handle)
           api
             .listDevices()
             .then((list) => {
@@ -112,7 +146,7 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
       pipeline.destroy()
       pipelineRef.current = null
     }
-  }, [sessionId, command])
+  }, [sessionId, quiet])
 
   const setCanvas = useCallback((el: HTMLCanvasElement | null) => {
     canvasRef.current = el
@@ -145,20 +179,24 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
   }, [])
 
   const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
+  const picture = frameSize ?? (video ? { width: video.width, height: video.height } : null)
   const rect: Rect | null = useMemo(() => {
-    if (!video) return null
-    return snapToDevicePixels(computeLayout(container, { width: video.width, height: video.height }, scale, dpr), dpr)
-  }, [container, video, scale, dpr])
+    if (!picture) return null
+    return snapToDevicePixels(computeLayout(container, picture, scale, dpr), dpr)
+  }, [container, picture?.width, picture?.height, scale, dpr])
 
   useEffect(() => {
     const surface = surfaceRef.current
     const keyboard = keyboardRef.current
     if (!surface || !keyboard) return
+    let inputChain: Promise<void> = Promise.resolve()
     const c = new InputController({
       surface,
       keyboard,
       getRect: () => canvasRef.current?.getBoundingClientRect() ?? null,
-      send: (events) => void api.sessionInput(sessionId, events).catch(() => {}),
+      send: (events) => {
+        inputChain = inputChain.then(() => api.sessionInput(sessionId, events)).catch(() => {})
+      },
       isMac,
       onReleaseFocus: () => toast(t('kb.released')),
       onCaptureChange: (captured) => useSession.setState({ captured }),
@@ -185,13 +223,8 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
     }
     const check = () => {
       const pos = useSession.getState().cursorPos
-      const independent = remoteCursorIndependent(
-        pos,
-        localPointer.current,
-        performance.now(),
-        video.width,
-        video.height,
-      )
+      const size = useSession.getState().frameSize ?? video
+      const independent = remoteCursorIndependent(pos, localPointer.current, performance.now(), size.width, size.height)
       setShowRemoteCursor(viewOnly ? pos.visible : independent)
     }
     check()
@@ -200,7 +233,7 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
   }, [status, video, viewOnly, cursorPos])
 
   const shape = cursorId != null ? cursorShapes[cursorId] : undefined
-  const displayScale = rect && video ? rect.width / video.width : 1
+  const displayScale = rect && picture ? rect.width / picture.width : 1
   useEffect(() => {
     const el = surfaceRef.current
     if (!el) return
@@ -217,6 +250,7 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
       return
     }
     for (const candidate of cursorCssCandidates(shape, displayScale)) {
+      el.style.cursor = ''
       el.style.cursor = candidate
       if (el.style.cursor) return
     }
@@ -306,7 +340,7 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
     trustNewKey: () => void api.acceptHostKeyChange(sessionId).catch((e) => toast(String(e?.message ?? e), 'error')),
   }
 
-  const scaledDown = rect && video ? rect.width * dpr < video.width - 1 : false
+  const scaledDown = rect && picture ? rect.width * dpr < picture.width - 1 : false
   const showVideo = status === 'connected' || status === 'reconnecting' || (status === 'closed' && firstFrame)
 
   return (

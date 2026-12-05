@@ -48,6 +48,28 @@ export function mouseButtonName(button: number): MouseButtonName | null {
   }
 }
 
+const BUTTON_BITS: [number, MouseButtonName][] = [
+  [1, 'left'],
+  [2, 'right'],
+  [4, 'middle'],
+  [8, 'back'],
+  [16, 'forward'],
+]
+
+export function buttonsDiff(prev: number, next: number): { button: MouseButtonName; down: boolean }[] {
+  const out: { button: MouseButtonName; down: boolean }[] = []
+  for (const [bit, name] of BUTTON_BITS) {
+    const was = (prev & bit) !== 0
+    const is = (next & bit) !== 0
+    if (was !== is) out.push({ button: name, down: is })
+  }
+  return out
+}
+
+export function buttonBit(name: MouseButtonName): number {
+  return BUTTON_BITS.find(([, n]) => n === name)?.[0] ?? 0
+}
+
 export class PressedKeys {
   private keys = new Set<string>()
   private buttons = new Set<MouseButtonName>()

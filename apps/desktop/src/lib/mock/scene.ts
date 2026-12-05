@@ -155,7 +155,6 @@ export class DesktopScene {
   private lastSecond = -1
   private lastChart = 0
   private dirty: DirtyRect[] = []
-  private clicks: { x: number; y: number; at: number }[] = []
 
   constructor(
     readonly width: number,
@@ -620,10 +619,6 @@ export class DesktopScene {
       this.chart.push(this.sample(nowMs / 120))
       this.drawChartArea()
     }
-    if (this.clicks.length) {
-      const live = this.clicks.filter((c) => nowMs - c.at < 600)
-      if (live.length !== this.clicks.length) this.clicks = live
-    }
   }
 
   key(code: string, shift: boolean) {
@@ -644,9 +639,5 @@ export class DesktopScene {
   text(t: string) {
     this.typed = (this.typed + t).slice(-48)
     this.drawCode()
-  }
-
-  click(x: number, y: number, nowMs: number) {
-    this.clicks.push({ x, y, at: nowMs })
   }
 }

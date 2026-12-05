@@ -20,11 +20,15 @@ export type PipelineHooks = {
   setDecodeMode: (mode: DecodeMode) => void
   onModeChange: (mode: DecodeMode) => void
   onFirstFrame: () => void
+  onFrameSize: (width: number, height: number) => void
   onStats: (s: PipelineStats) => void
 }
 
+type Acceleration = 'prefer-hardware' | 'no-preference' | 'prefer-software'
+
 const KEYFRAME_THROTTLE_MS = 400
 const MAX_QUEUE = 60
+const MAX_DECODER_FAILURES = 3
 
 export function webCodecsAvailable(): boolean {
   if (typeof window === 'undefined') return false
@@ -39,6 +43,7 @@ export class VideoPipeline {
   private gl: I420Renderer | null = null
   private decoder: VideoDecoder | null = null
   private configKey: string | null = null
+  private configGen = 0
   private configuring = false
   private queue: H264Packet[] = []
   private needKey = true
@@ -54,6 +59,8 @@ export class VideoPipeline {
   private height = 0
   private codec: string | null = null
   private hardware: boolean | null = null
+  private failures = 0
+  private avoidHardware = false
   private gotFirst = false
   private destroyed = false
 
@@ -73,8 +80,16 @@ export class VideoPipeline {
     }, 1000)
   }
 
-  start() {
-    if (this.mode === 'native') this.hooks.setDecodeMode('native')
+  onConnected() {
+    this.hooks.setDecodeMode(this.mode)
+    this.needKey = true
+    this.requestKeyframe(true)
+  }
+
+  onDisconnected() {
+    this.gotFirst = false
+    this.queue = []
+    this.needKey = true
   }
 
   attachCanvas(canvas: HTMLCanvasElement | null) {
@@ -87,7 +102,7 @@ export class VideoPipeline {
       try {
         this.gl = new I420Renderer(canvas)
       } catch {
-        this.ctx2d = null
+        this.gl = null
       }
     } else {
       this.ctx2d = canvas.getContext('2d', { alpha: false, desynchronized: true })
@@ -136,9 +151,8 @@ export class VideoPipeline {
     if (sps) {
       const k = Array.from(sps.data, (b) => b.toString(16).padStart(2, '0')).join('')
       if (k !== this.configKey) {
-        this.configKey = k
         this.queue = []
-        void this.configure(sps.data)
+        void this.configure(sps.data, k)
       }
     }
     if (this.configuring || !this.decoder || this.decoder.state !== 'configured') {
@@ -168,11 +182,11 @@ export class VideoPipeline {
     try {
       dec.decode(new EncodedVideoChunk({ type: pkt.key ? 'key' : 'delta', timestamp: pkt.tsUs, data: pkt.data }))
     } catch {
-      this.recover()
+      this.fail()
     }
   }
 
-  private async configure(spsNal: Uint8Array) {
+  private async configure(spsNal: Uint8Array, key: string) {
     let sps
     try {
       sps = parseSps(spsNal)
@@ -180,6 +194,8 @@ export class VideoPipeline {
       this.requestKeyframe()
       return
     }
+    this.configKey = key
+    const gen = ++this.configGen
     const codec = codecString(sps)
     this.configuring = true
     const base: VideoDecoderConfig = {
@@ -188,33 +204,34 @@ export class VideoPipeline {
       codedHeight: sps.codedHeight,
       optimizeForLatency: true,
     }
+    const order: Acceleration[] = this.avoidHardware
+      ? ['prefer-software', 'no-preference']
+      : ['prefer-hardware', 'no-preference', 'prefer-software']
     let chosen: VideoDecoderConfig | null = null
-    for (const hw of ['prefer-hardware', 'no-preference'] as const) {
+    for (const hw of order) {
       try {
         const res = await VideoDecoder.isConfigSupported({ ...base, hardwareAcceleration: hw })
         if (res.supported) {
           chosen = { ...base, hardwareAcceleration: hw }
-          this.hardware = hw === 'prefer-hardware'
+          this.hardware = hw === 'prefer-hardware' ? true : hw === 'prefer-software' ? false : null
           break
         }
       } catch {
         /* try the next option */
       }
     }
-    if (this.destroyed) return
+    if (this.destroyed || gen !== this.configGen) return
     this.configuring = false
     if (!chosen) {
       this.switchToNative()
       return
     }
     this.codec = codec
-    this.width = sps.width
-    this.height = sps.height
     try {
       if (!this.decoder || this.decoder.state === 'closed') this.decoder = this.createDecoder()
       this.decoder.configure(chosen)
     } catch {
-      this.switchToNative()
+      this.fail()
       return
     }
     this.needKey = true
@@ -227,13 +244,14 @@ export class VideoPipeline {
   private createDecoder() {
     return new VideoDecoder({
       output: (frame) => {
+        this.failures = 0
         const t0 = this.submitted.get(frame.timestamp)
         if (t0 != null) {
           this.submitted.delete(frame.timestamp)
           const d = performance.now() - t0
           this.decodeMs = this.decodeMs === 0 ? d : this.decodeMs * 0.9 + d * 0.1
         }
-        if (this.destroyed) {
+        if (this.destroyed || this.mode !== 'webcodecs') {
           frame.close()
           return
         }
@@ -241,12 +259,18 @@ export class VideoPipeline {
         this.pendingFrame = frame
         this.schedule()
       },
-      error: () => this.recover(),
+      error: () => this.fail(),
     })
   }
 
-  private recover() {
-    if (this.destroyed) return
+  private fail() {
+    if (this.destroyed || this.mode !== 'webcodecs') return
+    this.failures++
+    if (this.failures >= MAX_DECODER_FAILURES) {
+      this.switchToNative()
+      return
+    }
+    if (this.hardware !== false) this.avoidHardware = true
     try {
       if (this.decoder && this.decoder.state !== 'closed') this.decoder.close()
     } catch {
@@ -254,19 +278,24 @@ export class VideoPipeline {
     }
     this.decoder = null
     this.configKey = null
+    this.configGen++
+    this.configuring = false
     this.needKey = true
     this.queue = []
-    this.requestKeyframe(true)
+    this.requestKeyframe()
   }
 
   private switchToNative() {
     if (this.mode === 'native') return
     try {
-      this.decoder?.close()
+      if (this.decoder && this.decoder.state !== 'closed') this.decoder.close()
     } catch {
       /* ignore */
     }
     this.decoder = null
+    this.pendingFrame?.close()
+    this.pendingFrame = null
+    this.queue = []
     this.mode = 'native'
     this.codec = null
     this.hardware = null
@@ -282,6 +311,13 @@ export class VideoPipeline {
     })
   }
 
+  private setSize(w: number, h: number) {
+    if (w === this.width && h === this.height) return
+    this.width = w
+    this.height = h
+    this.hooks.onFrameSize(w, h)
+  }
+
   private draw() {
     if (this.mode === 'webcodecs') {
       const frame = this.pendingFrame
@@ -295,8 +331,7 @@ export class VideoPipeline {
           canvas.width = w
           canvas.height = h
         }
-        this.width = w
-        this.height = h
+        this.setSize(w, h)
         this.ctx2d.drawImage(frame, 0, 0, w, h)
         this.markDrawn()
       }
@@ -307,8 +342,7 @@ export class VideoPipeline {
       this.pendingI420 = null
       if (this.gl) {
         this.gl.draw(p)
-        this.width = p.width
-        this.height = p.height
+        this.setSize(p.width, p.height)
         this.markDrawn()
       }
     }
