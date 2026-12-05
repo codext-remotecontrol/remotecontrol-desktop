@@ -2,8 +2,8 @@
 //!
 //! SCStream delivers IOSurface-backed BGRA pixel buffers (already scaled to the output size by the window server)
 //! on a private dispatch queue. The newest one is parked in a slot; `next()` takes it, locks it read-only and hands
-//! out the surface memory directly (no copy). The VideoToolbox encoder recognises such frames and encodes the
-//! surface itself (see `surface_for`), so the hardware path never copies a pixel on the CPU.
+//! out the surface memory directly (no copy). Encoders convert from there in one pass; the VideoToolbox encoder can
+//! also recognise such frames (`surface_for`) and convert the surface on the GPU.
 
 use std::collections::HashMap;
 use std::sync::mpsc;

@@ -93,6 +93,37 @@ pub fn bgra_to_i420(bgra: &[u8], stride: usize, width: u32, height: u32, dst: &m
     yuv::bgra_to_yuv420(&mut image, bgra, stride as u32, RANGE, MATRIX, YuvConversionMode::Balanced).map_err(err)
 }
 
+/// Converts a BGRA picture into NV12 planes (Y, interleaved UV) with their own strides, e.g. a locked CVPixelBuffer.
+#[allow(clippy::too_many_arguments)]
+pub fn bgra_to_nv12(
+    bgra: &[u8],
+    stride: usize,
+    width: u32,
+    height: u32,
+    y: &mut [u8],
+    y_stride: usize,
+    uv: &mut [u8],
+    uv_stride: usize,
+) -> Result<()> {
+    if width == 0 || height == 0 {
+        return Err(MediaError::Other(anyhow::anyhow!("empty picture")));
+    }
+    check(stride, width as usize * 4, "bgra stride")?;
+    check(bgra.len(), stride * (height as usize - 1) + width as usize * 4, "bgra")?;
+    let (cw, ch) = chroma_size(width, height);
+    check(y.len(), y_stride * (height as usize - 1) + width as usize, "y plane")?;
+    check(uv.len(), uv_stride * (ch as usize - 1) + cw as usize * 2, "uv plane")?;
+    let mut image = yuv::YuvBiPlanarImageMut {
+        y_plane: yuv::BufferStoreMut::Borrowed(y),
+        y_stride: y_stride as u32,
+        uv_plane: yuv::BufferStoreMut::Borrowed(uv),
+        uv_stride: uv_stride as u32,
+        width,
+        height,
+    };
+    yuv::bgra_to_yuv_nv12(&mut image, bgra, stride as u32, RANGE, MATRIX, YuvConversionMode::Balanced).map_err(err)
+}
+
 /// Planes of an I420 picture with their own strides (decoder output).
 pub struct I420Planes<'a> {
     pub y: &'a [u8],
@@ -232,6 +263,29 @@ mod tests {
             let mut bgra2 = vec![0; (w * h * 4) as usize];
             i420_to_bgra(&yuv.data, w, h, &mut bgra2).unwrap();
             assert_eq!(rgb_of_bgra(&bgra2, w, h, w as usize * 4), rgb_of_rgba(&rgba));
+        }
+    }
+
+    #[test]
+    fn nv12_matches_i420() {
+        let (w, h, stride) = (35, 19, 35 * 4 + 8);
+        let bgra = pattern(w, h, stride);
+        let mut i420 = I420::default();
+        bgra_to_i420(&bgra, stride, w, h, &mut i420).unwrap();
+        let (cw, ch) = chroma_size(w, h);
+        let (ys, uvs) = (40, 48);
+        let mut y = vec![0u8; ys * h as usize];
+        let mut uv = vec![0u8; uvs * ch as usize];
+        bgra_to_nv12(&bgra, stride, w, h, &mut y, ys, &mut uv, uvs).unwrap();
+        let (ey, eu, ev) = i420.planes();
+        for r in 0..h as usize {
+            assert_eq!(&y[r * ys..r * ys + w as usize], &ey[r * w as usize..(r + 1) * w as usize]);
+        }
+        for r in 0..ch as usize {
+            for c in 0..cw as usize {
+                assert_eq!(uv[r * uvs + 2 * c], eu[r * cw as usize + c]);
+                assert_eq!(uv[r * uvs + 2 * c + 1], ev[r * cw as usize + c]);
+            }
         }
     }
 

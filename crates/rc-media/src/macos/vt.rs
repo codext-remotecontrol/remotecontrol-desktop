@@ -18,12 +18,14 @@ use objc2_core_media::{
     kCMTimeInvalid, kCMVideoCodecType_H264,
 };
 use objc2_core_video::{
-    CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight,
-    CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferPool,
-    CVPixelBufferUnlockBaseAddress, kCVImageBufferColorPrimaries_ITU_R_709_2,
-    kCVImageBufferTransferFunction_ITU_R_709_2, kCVImageBufferYCbCrMatrix_ITU_R_601_4, kCVPixelBufferHeightKey,
+    CVAttachmentMode, CVBuffer, CVPixelBuffer, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane,
+    CVPixelBufferGetHeight, CVPixelBufferGetHeightOfPlane, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress,
+    CVPixelBufferLockFlags, CVPixelBufferPool, CVPixelBufferUnlockBaseAddress,
+    kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferColorPrimariesKey,
+    kCVImageBufferTransferFunction_ITU_R_709_2, kCVImageBufferTransferFunctionKey,
+    kCVImageBufferYCbCrMatrix_ITU_R_601_4, kCVImageBufferYCbCrMatrixKey, kCVPixelBufferHeightKey,
     kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey,
-    kCVPixelFormatType_32BGRA,
+    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 use objc2_video_toolbox::*;
@@ -125,6 +127,8 @@ fn number(v: i64) -> CFRetained<CFNumber> {
 struct Session {
     session: CFRetained<VTCompressionSession>,
     pool: Option<CFRetained<CVPixelBufferPool>>,
+    /// BGRA surface -> NV12 (BT.601 limited) on the GPU, for frames straight from ScreenCaptureKit.
+    transfer: Option<CFRetained<VTPixelTransferSession>>,
     profile: &'static str,
 }
 
@@ -153,10 +157,67 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         unsafe {
+            if let Some(t) = &self.transfer {
+                t.invalidate();
+            }
             self.session.complete_frames(kCMTimeInvalid);
             self.session.invalidate();
         }
     }
+}
+
+fn pixel_transfer() -> Option<CFRetained<VTPixelTransferSession>> {
+    let mut raw: *mut VTPixelTransferSession = null_mut();
+    let status = unsafe { VTPixelTransferSession::create(None, NonNull::from(&mut raw)) };
+    let session = unsafe { CFRetained::from_raw(NonNull::new(raw).filter(|_| status == 0)?) };
+    unsafe {
+        VTSessionSetProperty(&session, kVTPixelTransferPropertyKey_RealTime, Some(CFBoolean::new(true)));
+        VTSessionSetProperty(
+            &session,
+            kVTPixelTransferPropertyKey_DestinationYCbCrMatrix,
+            Some(kCVImageBufferYCbCrMatrix_ITU_R_601_4),
+        );
+    }
+    Some(session)
+}
+
+/// Marks a pixel buffer as BT.601 matrix, BT.709 primaries and transfer (sRGB screen content).
+fn tag_colors(pb: &CVPixelBuffer) {
+    let mode = CVAttachmentMode::ShouldPropagate;
+    unsafe {
+        CVBuffer::set_attachment(pb, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_601_4, mode);
+        CVBuffer::set_attachment(pb, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, mode);
+        CVBuffer::set_attachment(
+            pb,
+            kCVImageBufferTransferFunctionKey,
+            kCVImageBufferTransferFunction_ITU_R_709_2,
+            mode,
+        );
+    }
+}
+
+/// Locks a bi-planar pixel buffer and hands its Y and UV planes (with strides) to `f`.
+fn with_planes(pb: &CVPixelBuffer, f: impl FnOnce(&mut [u8], usize, &mut [u8], usize) -> Result<()>) -> Result<()> {
+    if unsafe { CVPixelBufferLockBaseAddress(pb, CVPixelBufferLockFlags::empty()) } != 0 {
+        return Err(os_err("lock pixel buffer", 0));
+    }
+    let plane = |i: usize| {
+        let base = CVPixelBufferGetBaseAddressOfPlane(pb, i) as *mut u8;
+        let stride = CVPixelBufferGetBytesPerRowOfPlane(pb, i);
+        let rows = CVPixelBufferGetHeightOfPlane(pb, i);
+        (base, stride, rows)
+    };
+    let ((yb, ys, yr), (cb, cs, cr)) = (plane(0), plane(1));
+    let res = if yb.is_null() || cb.is_null() {
+        Err(os_err("pixel buffer planes", 0))
+    } else {
+        // SAFETY: the planes are locked for writing and `rows * stride` bytes long.
+        let y = unsafe { std::slice::from_raw_parts_mut(yb, ys * yr) };
+        let uv = unsafe { std::slice::from_raw_parts_mut(cb, cs * cr) };
+        f(y, ys, uv, cs)
+    };
+    unsafe { CVPixelBufferUnlockBaseAddress(pb, CVPixelBufferLockFlags::empty()) };
+    res
 }
 
 pub struct VtEncoder {
@@ -170,7 +231,9 @@ pub struct VtEncoder {
     last_pts: i64,
     /// Frames sent to the encoder whose output we haven't collected.
     pending: usize,
-    zero_copy: bool,
+    gpu_convert: bool,
+    need_key: bool,
+    last_convert: Duration,
 }
 
 // SAFETY: VTCompressionSession and CVPixelBufferPool are thread-safe CF objects; access goes through `&mut self`.
@@ -188,9 +251,13 @@ impl VtEncoder {
             start: Instant::now(),
             last_pts: -1,
             pending: 0,
-            zero_copy: true,
+            gpu_convert: false,
+            need_key: true,
+            last_convert: Duration::ZERO,
         };
         enc.session = Some(enc.create_session()?);
+        enc.verify_color()?;
+        enc.need_key = true;
         Ok(enc)
     }
 
@@ -199,9 +266,16 @@ impl VtEncoder {
         self.session.as_ref().map_or("", |s| s.profile)
     }
 
-    /// Whether frames from the ScreenCaptureKit capturer are encoded straight from their IOSurface (default on).
-    pub fn set_zero_copy(&mut self, on: bool) {
-        self.zero_copy = on;
+    /// Time the last `encode` spent getting the frame into the encoder's NV12 buffer (GPU or CPU conversion).
+    pub fn last_convert_time(&self) -> Duration {
+        self.last_convert
+    }
+
+    /// Converts frames that come straight from the ScreenCaptureKit capturer on the GPU (VTPixelTransferSession)
+    /// instead of the CPU. Off by default: the CPU conversion (NEON, ~1.8 ms at 3024x1986) finishes the frame
+    /// ~0.7 ms sooner because the encoder waits for the GPU work; on means less CPU load.
+    pub fn set_gpu_convert(&mut self, on: bool) {
+        self.gpu_convert = on;
     }
 
     fn create_session(&self) -> Result<Session> {
@@ -217,7 +291,8 @@ impl VtEncoder {
             &[t, t],
         );
         let empty = CFDictionary::<CFString, CFType>::empty();
-        let (fmt, wn, hn) = (number(kCVPixelFormatType_32BGRA as i64), number(w as i64), number(h as i64));
+        let (fmt, wn, hn) =
+            (number(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange as i64), number(w as i64), number(h as i64));
         let attrs = CFDictionary::<CFString, CFType>::from_slices(
             &[
                 unsafe { kCVPixelBufferPixelFormatTypeKey },
@@ -243,7 +318,8 @@ impl VtEncoder {
             )
         };
         let session = NonNull::new(raw).filter(|_| status == 0).ok_or_else(|| os_err("session create", status))?;
-        let mut s = Session { session: unsafe { CFRetained::from_raw(session) }, pool: None, profile: "" };
+        let mut s =
+            Session { session: unsafe { CFRetained::from_raw(session) }, pool: None, transfer: None, profile: "" };
 
         s.require("RealTime", unsafe { kVTCompressionPropertyKey_RealTime }, t)?;
         s.require(
@@ -283,33 +359,88 @@ impl VtEncoder {
             }
             s.pool = s.session.pixel_buffer_pool();
         }
+        s.transfer = pixel_transfer();
         Ok(s)
     }
 
-    /// Copies a BGRA frame into a pixel buffer from the session's pool.
-    fn copy_to_pool(&self, frame: &FrameRef<'_>, w: u32, h: u32) -> Result<CFRetained<CVPixelBuffer>> {
-        let pool = self.session.as_ref().and_then(|s| s.pool.as_ref()).ok_or_else(|| os_err("pixel buffer pool", 0))?;
+    /// An NV12 (BT.601 limited range) pixel buffer from the session's pool holding `frame`, converted in one pass
+    /// from the caller's (or the capture surface's) memory; on the GPU when enabled and the frame is a capture surface.
+    fn input_buffer(&self, frame: &FrameRef<'_>, w: u32, h: u32) -> Result<CFRetained<CVPixelBuffer>> {
+        let session = self.session.as_ref().ok_or_else(|| os_err("session", 0))?;
+        let pool = session.pool.as_ref().ok_or_else(|| os_err("pixel buffer pool", 0))?;
         let mut raw: *mut CVPixelBuffer = null_mut();
         let status = unsafe { CVPixelBufferPool::create_pixel_buffer(None, pool, NonNull::from(&mut raw)) };
         let pb = NonNull::new(raw).filter(|_| status == 0).ok_or_else(|| os_err("pixel buffer", status))?;
         let pb = unsafe { CFRetained::from_raw(pb) };
-        if unsafe { CVPixelBufferLockBaseAddress(&pb, CVPixelBufferLockFlags::empty()) } != 0 {
-            return Err(os_err("lock pixel buffer", 0));
-        }
-        let dst = CVPixelBufferGetBaseAddress(&pb) as *mut u8;
-        let dst_stride = CVPixelBufferGetBytesPerRow(&pb);
-        let rows = (h as usize).min(CVPixelBufferGetHeight(&pb));
-        let row_bytes = (w as usize * 4).min(dst_stride).min(CVPixelBufferGetWidth(&pb) * 4);
-        if dst_stride == frame.stride && row_bytes == w as usize * 4 && frame.bgra.len() >= frame.stride * rows {
-            unsafe { std::ptr::copy_nonoverlapping(frame.bgra.as_ptr(), dst, frame.stride * rows) };
-        } else {
-            for y in 0..rows {
-                let src = &frame.bgra[y * frame.stride..y * frame.stride + row_bytes];
-                unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst.add(y * dst_stride), row_bytes) };
+        tag_colors(&pb);
+        if self.gpu_convert
+            && let Some(transfer) = &session.transfer
+            && let Some(src) = capture::surface_for(frame.bgra)
+            && CVPixelBufferGetWidth(&src) == w as usize
+            && CVPixelBufferGetHeight(&src) == h as usize
+        {
+            match unsafe { transfer.transfer_image(&src, &pb) } {
+                0 => return Ok(pb),
+                s => tracing::debug!("pixel transfer failed ({s}), converting on the CPU"),
             }
         }
-        unsafe { CVPixelBufferUnlockBaseAddress(&pb, CVPixelBufferLockFlags::empty()) };
+        with_planes(&pb, |y, ys, uv, uvs| color::bgra_to_nv12(frame.bgra, frame.stride, w, h, y, ys, uv, uvs))?;
         Ok(pb)
+    }
+
+    /// Encodes a mid-gray key frame and checks that VideoToolbox signals BT.601 limited range, like every other
+    /// encoder here. Some systems (e.g. virtual machines) encode full range no matter what we ask for.
+    fn verify_color(&mut self) -> Result<()> {
+        let session = self.session.as_ref().ok_or_else(|| os_err("session", 0))?;
+        let pool = session.pool.as_ref().ok_or_else(|| os_err("pixel buffer pool", 0))?;
+        let mut raw: *mut CVPixelBuffer = null_mut();
+        let status = unsafe { CVPixelBufferPool::create_pixel_buffer(None, pool, NonNull::from(&mut raw)) };
+        let pb = NonNull::new(raw).filter(|_| status == 0).ok_or_else(|| os_err("pixel buffer", status))?;
+        let pb = unsafe { CFRetained::from_raw(pb) };
+        tag_colors(&pb);
+        with_planes(&pb, |y, _, uv, _| {
+            y.fill(128);
+            uv.fill(128);
+            Ok(())
+        })?;
+        self.last_pts += 1;
+        let out = self.submit(&pb, unsafe { CMTime::new(self.last_pts, 1_000_000) }, true)?;
+        let sps = out.as_ref().and_then(|f| h264::find_nal(&f.data, 7)).and_then(h264::parse_sps);
+        match sps.and_then(|s| s.color) {
+            Some(c) if !c.full_range && c.matrix == 6 => Ok(()),
+            other => Err(MediaError::Unsupported(if other.is_some() {
+                "VideoToolbox ignores the requested BT.601 limited range here"
+            } else {
+                "VideoToolbox stream without colour description"
+            })),
+        }
+    }
+
+    fn submit(&mut self, pb: &CVPixelBuffer, pts: CMTime, force_key: bool) -> Output {
+        let props = force_key.then(|| {
+            CFDictionary::<CFString, CFBoolean>::from_slices(
+                &[unsafe { kVTEncodeFrameOptionKey_ForceKeyFrame }],
+                &[CFBoolean::new(true)],
+            )
+        });
+        let session = &self.session.as_ref().ok_or_else(|| os_err("session", 0))?.session;
+        let mut flags = VTEncodeInfoFlags::empty();
+        let status = unsafe {
+            session.encode_frame(
+                pb,
+                pts,
+                kCMTimeInvalid,
+                props.as_deref().map(|p| p.as_opaque()),
+                null_mut(),
+                &mut flags,
+            )
+        };
+        if status != 0 {
+            self.session = None;
+            return Err(os_err("EncodeFrame", status));
+        }
+        self.pending += 1;
+        self.take_output(pts)
     }
 
     fn next_pts(&mut self, frame: &FrameRef<'_>) -> CMTime {
@@ -357,36 +488,12 @@ impl VideoEncoder for VtEncoder {
             self.session = Some(self.create_session()?);
             force_key = true;
         }
-        let surface = if self.zero_copy { capture::surface_for(frame.bgra) } else { None };
-        let pb = match surface {
-            Some(pb) if CVPixelBufferGetWidth(&pb) == w as usize && CVPixelBufferGetHeight(&pb) == h as usize => pb,
-            _ => self.copy_to_pool(frame, w, h)?,
-        };
+        let t = Instant::now();
+        let pb = self.input_buffer(frame, w, h)?;
+        self.last_convert = t.elapsed();
         let pts = self.next_pts(frame);
-        let props = force_key.then(|| {
-            CFDictionary::<CFString, CFBoolean>::from_slices(
-                &[unsafe { kVTEncodeFrameOptionKey_ForceKeyFrame }],
-                &[CFBoolean::new(true)],
-            )
-        });
-        let session = &self.session.as_ref().unwrap().session;
-        let mut flags = VTEncodeInfoFlags::empty();
-        let status = unsafe {
-            session.encode_frame(
-                &pb,
-                pts,
-                kCMTimeInvalid,
-                props.as_deref().map(|p| p.as_opaque()),
-                null_mut(),
-                &mut flags,
-            )
-        };
-        if status != 0 {
-            self.session = None;
-            return Err(os_err("EncodeFrame", status));
-        }
-        self.pending += 1;
-        self.take_output(pts)
+        let key = force_key || std::mem::take(&mut self.need_key);
+        self.submit(&pb, pts, key)
     }
 
     fn set_bitrate(&mut self, bps: u32) {
@@ -506,6 +613,55 @@ mod tests {
         assert!(out.key);
         let sps = h264::parse_sps(h264::find_nal(&out.data, 7).unwrap()).unwrap();
         assert_eq!((sps.width, sps.height), (800, 600));
+    }
+
+    /// The GPU path (capture surface -> NV12) must produce the same picture as the CPU path.
+    #[test]
+    fn gpu_and_cpu_conversion_agree() {
+        if permission(PermissionKind::ScreenRecording) != PermissionState::Granted {
+            eprintln!("skipped: no screen recording permission");
+            return;
+        }
+        let d = displays().unwrap().remove(0);
+        let opts = CaptureOptions { display: d.id, max_width: 1280, fps: 30, show_cursor: false };
+        let Ok(mut cap) = capture::SckCapturer::new(&opts) else { return };
+        let (w, h) = cap.size();
+        let Some(mut enc) = encoder(w, h, 4_000_000) else { return };
+        let start = Instant::now();
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(5), "no frame");
+            let Captured::Frame(f) = cap.next(Duration::from_millis(500)).unwrap() else { continue };
+            assert!(capture::surface_for(f.bgra).is_some());
+            let read = |pb: &CVPixelBuffer| {
+                let mut out = Vec::new();
+                with_planes(pb, |y, ys, uv, uvs| {
+                    for r in 0..h as usize {
+                        out.extend_from_slice(&y[r * ys..r * ys + w as usize]);
+                    }
+                    for r in 0..h as usize / 2 {
+                        out.extend_from_slice(&uv[r * uvs..r * uvs + w as usize]);
+                    }
+                    Ok(())
+                })
+                .unwrap();
+                out
+            };
+            enc.set_gpu_convert(true);
+            let t = Instant::now();
+            let gpu = read(&enc.input_buffer(&f, w, h).unwrap());
+            let gpu_ms = t.elapsed().as_secs_f64() * 1000.0;
+            enc.set_gpu_convert(false);
+            let t = Instant::now();
+            let cpu = read(&enc.input_buffer(&f, w, h).unwrap());
+            let cpu_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let ny = (w * h) as usize;
+            let y_max = gpu[..ny].iter().zip(&cpu[..ny]).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            let mean = gpu.iter().zip(&cpu).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / gpu.len() as f64;
+            eprintln!("{w}x{h}: gpu {gpu_ms:.2} ms, cpu {cpu_ms:.2} ms, luma max diff {y_max}, mean diff {mean:.3}");
+            // Luma may only differ by rounding; chroma differs a little at sharp edges (other downsampling filter).
+            assert!(y_max <= 2 && mean < 0.6, "GPU and CPU conversion differ: luma max {y_max}, mean {mean}");
+            break;
+        }
     }
 
     #[test]

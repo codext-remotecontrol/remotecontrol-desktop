@@ -38,15 +38,15 @@ impl Stat {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Enc {
-    VideoToolbox { zero_copy: bool },
+    VideoToolbox { gpu: bool },
     OpenH264,
 }
 
 impl Enc {
     fn label(self) -> &'static str {
         match self {
-            Enc::VideoToolbox { zero_copy: true } => "videotoolbox",
-            Enc::VideoToolbox { zero_copy: false } => "videotoolbox+copy",
+            Enc::VideoToolbox { gpu: false } => "videotoolbox",
+            Enc::VideoToolbox { gpu: true } => "videotoolbox (gpu)",
             Enc::OpenH264 => "openh264",
         }
     }
@@ -54,8 +54,8 @@ impl Enc {
 
 enum Encoder {
     #[cfg(target_os = "macos")]
-    Vt(rc_media::macos::VtEncoder),
-    Sw(OpenH264Encoder, I420),
+    Vt(Box<rc_media::macos::VtEncoder>),
+    Sw(Box<(OpenH264Encoder, I420)>),
 }
 
 impl Encoder {
@@ -70,14 +70,14 @@ impl Encoder {
         };
         match kind {
             #[cfg(target_os = "macos")]
-            Enc::VideoToolbox { zero_copy } => {
+            Enc::VideoToolbox { gpu } => {
                 let mut e = rc_media::macos::VtEncoder::new(&cfg)?;
-                e.set_zero_copy(zero_copy);
-                Ok(Self::Vt(e))
+                e.set_gpu_convert(gpu);
+                Ok(Self::Vt(Box::new(e)))
             }
             #[cfg(not(target_os = "macos"))]
             Enc::VideoToolbox { .. } => Err(MediaError::Unsupported("videotoolbox")),
-            Enc::OpenH264 => Ok(Self::Sw(OpenH264Encoder::new(&cfg)?, I420::default())),
+            Enc::OpenH264 => Ok(Self::Sw(Box::new((OpenH264Encoder::new(&cfg)?, I420::default())))),
         }
     }
 
@@ -88,9 +88,11 @@ impl Encoder {
             Self::Vt(e) => {
                 let t = Instant::now();
                 let out = e.encode(f, key)?;
-                Ok((Duration::ZERO, t.elapsed(), out))
+                let total = t.elapsed();
+                Ok((e.last_convert_time(), total.saturating_sub(e.last_convert_time()), out))
             }
-            Self::Sw(e, yuv) => {
+            Self::Sw(sw) => {
+                let (e, yuv) = &mut **sw;
                 let t = Instant::now();
                 color::bgra_to_i420(f.bgra, f.stride, f.width & !1, f.height & !1, yuv)?;
                 let convert = t.elapsed();
@@ -129,8 +131,7 @@ impl Run {
     }
 }
 
-const ENCODERS: [Enc; 3] =
-    [Enc::VideoToolbox { zero_copy: true }, Enc::VideoToolbox { zero_copy: false }, Enc::OpenH264];
+const ENCODERS: [Enc; 3] = [Enc::VideoToolbox { gpu: false }, Enc::VideoToolbox { gpu: true }, Enc::OpenH264];
 
 fn live(display: &DisplayInfo, max_width: u32, kind: Enc, secs: f64) -> Result<Option<(u32, u32, Vec<u8>)>> {
     let opts = CaptureOptions { display: display.id, max_width, fps: 60, show_cursor: false };
@@ -275,7 +276,10 @@ fn main() -> Result<()> {
     }
     let screen = permission(PermissionKind::ScreenRecording);
     println!("screen recording: {screen:?}, accessibility: {:?}", permission(PermissionKind::Accessibility));
-    println!("times in ms: mean (p50/p95); sizes in KiB (P frames, key frames)\n");
+    println!("times in ms: mean (p50/p95); sizes in KiB (P frames, key frames)");
+    println!(
+        "videotoolbox: convert = BGRA->NV12 on the CPU straight from the capture surface, (gpu) = VTPixelTransfer\n"
+    );
 
     let mut base = None;
     if screen == PermissionState::Granted {
@@ -309,13 +313,13 @@ fn main() -> Result<()> {
     }
 
     let native = base.unwrap_or_else(|| synthetic(d.width & !1, d.height & !1));
-    println!("encoder throughput, 240 frames scrolled 4 px each (convert = BGRA->I420 on the CPU)");
+    println!("encoder throughput, 240 frames scrolled 4 px each (convert = BGRA->NV12/I420 on the CPU)");
     println!(
         "  {:>9}  {:<17} {:<21}  {:<21}  {:>14}  {:>7} {:>7}",
         "size", "encoder", "convert", "encode", "", "P KiB", "key KiB"
     );
     for pic in [native.clone(), scale_to(&native, 1920)] {
-        for kind in [Enc::VideoToolbox { zero_copy: false }, Enc::OpenH264] {
+        for kind in [Enc::VideoToolbox { gpu: false }, Enc::OpenH264] {
             if let Err(e) = throughput(&pic, kind, 240) {
                 println!("  {}x{} {}: {e}", pic.0, pic.1, kind.label());
             }
