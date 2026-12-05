@@ -242,9 +242,7 @@ impl ViewerHandshake {
         if !keys::verify(&sh.host_key, &sig_message(&th), &sh.sig) {
             return Err(Error::BadSignature);
         }
-        if let Some(pinned) = pinned_host_key
-            && pinned != sh.host_key
-        {
+        if pinned_host_key.is_some_and(|pinned| pinned != sh.host_key) {
             return Err(Error::HostKeyChanged);
         }
         let dh = dh(self.eph, &sh.eph)?;
