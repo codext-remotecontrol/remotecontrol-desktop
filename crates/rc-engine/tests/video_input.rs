@@ -1,0 +1,346 @@
+mod common;
+
+use std::time::{Duration, Instant};
+
+use common::raw::RawViewer;
+use common::*;
+use rc_engine::*;
+use rc_media::synthetic::InputEvent as Rec;
+use rc_proto::msg::Msg;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn in_flight_cap_holds_without_acks() {
+    let relay = TestRelay::start().await;
+    let host = start_host(&relay, |_, _| {}).await;
+    let (mut raw, auth) = RawViewer::connect(&relay.url, &host.id, "secret!").await;
+    assert!(matches!(auth, Msg::AuthOk { .. }));
+    // the synthetic screen changes 60 times a second, but without acks only 3 frames may be in flight
+    let frames = raw.frames_for(Duration::from_millis(1500)).await;
+    assert_eq!(frames.len(), 3, "{frames:?}");
+    assert!(frames[0].1, "first frame is a key frame");
+    assert_eq!(frames.iter().map(|f| f.0).collect::<Vec<_>>(), [1, 2, 3]);
+    // one ack opens the window by exactly one frame
+    raw.send(Msg::VideoAck { seq: 1 }).await;
+    let more = raw.frames_for(Duration::from_millis(800)).await;
+    assert_eq!(more.len(), 1, "{more:?}");
+    assert_eq!(more[0].0, 4);
+    // acks are cumulative
+    raw.send(Msg::VideoAck { seq: 4 }).await;
+    let more = raw.frames_for(Duration::from_millis(800)).await;
+    assert_eq!(more.iter().map(|f| f.0).collect::<Vec<_>>(), [5, 6, 7]);
+    let sid = host.service.sessions()[0].session_id.clone();
+    let stats = host.service.video_stats(&sid).await.unwrap();
+    assert_eq!(stats.max_in_flight, 3);
+    assert_eq!(stats.frames, 7);
+    // acking everything keeps frames flowing
+    raw.send(Msg::VideoAck { seq: 7 }).await;
+    let start = Instant::now();
+    let mut n = 0;
+    while start.elapsed() < Duration::from_secs(1) {
+        if let Some(Msg::VideoFrame { seq, .. }) = raw.recv(Duration::from_millis(500)).await {
+            raw.send(Msg::VideoAck { seq }).await;
+            n += 1;
+        }
+    }
+    assert!(n >= 30, "only {n} frames per second with prompt acks");
+    host.service.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unchanged_screen_sends_nothing() {
+    let relay = TestRelay::start().await;
+    let host = start_host(&relay, |_, s| s.static_screen = true).await;
+    let (mut raw, _) = RawViewer::connect(&relay.url, &host.id, "secret!").await;
+    let mut got = Vec::new();
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    while let Some(m) = raw
+        .recv(deadline.saturating_duration_since(Instant::now()))
+        .await
+    {
+        if let Msg::VideoFrame { seq, key, .. } = m {
+            raw.send(Msg::VideoAck { seq }).await;
+            got.push((seq, key));
+        }
+    }
+    assert_eq!(
+        got,
+        [(1, true)],
+        "a static screen yields one key frame and then nothing"
+    );
+    let sid = host.service.sessions()[0].session_id.clone();
+    let stats = host.service.video_stats(&sid).await.unwrap();
+    assert_eq!(stats.frames, 1);
+    assert!(stats.unchanged > 10, "{stats:?}");
+    // a key frame request on a static screen still produces a fresh key frame
+    raw.send(Msg::RequestKeyframe).await;
+    let frames = raw.frames_for(Duration::from_millis(1500)).await;
+    assert_eq!(frames, [(2, true)]);
+    host.service.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn video_flows_and_displays_switch() {
+    let relay = TestRelay::start().await;
+    let host = start_host(&relay, |_, s| *s = SyntheticOptions::two_displays()).await;
+    let mut v = connect(&relay, &host.id, |o| o.password = Some("secret!".into()));
+    wait_status(&mut v, SessionStatus::Connected).await;
+    let cfg = next_matching(&mut v.events, T, "video config", |e| match e {
+        SessionEvent::VideoConfig(c) => Some(*c),
+        _ => None,
+    })
+    .await;
+    assert_eq!((cfg.display, cfg.width, cfg.height), (1, 640, 360));
+    // frames arrive continuously, in order, with acks keeping the window open
+    let start = Instant::now();
+    let mut last = 0;
+    let mut n = 0;
+    while start.elapsed() < Duration::from_secs(1) {
+        let f = next_frame(&mut v).await;
+        let h = video::parse_header(&f).unwrap();
+        assert!(h.seq > last);
+        last = h.seq;
+        n += 1;
+    }
+    assert!(n >= 40, "{n} fps");
+    let stats = next_matching(&mut v.events, T, "stats", |e| match e {
+        SessionEvent::Stats {
+            fps,
+            kbps,
+            path,
+            encoder,
+            ..
+        } => Some((*fps, *kbps, *path, encoder.clone())),
+        _ => None,
+    })
+    .await;
+    assert!(stats.0 > 30.0, "{stats:?}");
+    assert!(stats.1 > 0);
+    assert_eq!(stats.2, PathKind::Relay);
+    assert_eq!(stats.3, "synthetic");
+
+    v.session.command(SessionCommand::SelectDisplay { id: 2 });
+    let cfg = next_matching(&mut v.events, T, "video config of display 2", |e| match e {
+        SessionEvent::VideoConfig(c) if c.display == 2 => Some(*c),
+        _ => None,
+    })
+    .await;
+    assert_eq!((cfg.width, cfg.height), (800, 600));
+    // the first frame of the new display is a key frame of the new size
+    loop {
+        let f = next_frame(&mut v).await;
+        let h = video::parse_header(&f).unwrap();
+        let info = synthetic_frame_info(&f[h.payload_offset..]).unwrap();
+        if info.width == 800 {
+            assert!(h.key);
+            break;
+        }
+    }
+    assert_eq!(v.session.snapshot().host.unwrap().active_display, 2);
+
+    // quality change reopens the capture with the preset's limits
+    v.session.command(SessionCommand::Quality {
+        quality: Quality::Speed,
+        max_fps: 30,
+    });
+    let h = host.handles.clone();
+    wait_until(T, move || {
+        h.capturers_opened
+            .lock()
+            .iter()
+            .any(|o| o.fps == 30 && o.max_width == 1600)
+    })
+    .await;
+    host.service.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_decode_mode_delivers_i420() {
+    let relay = TestRelay::start().await;
+    let host = start_host(&relay, |_, _| {}).await;
+    let mut v = connect(&relay, &host.id, |o| {
+        o.password = Some("secret!".into());
+        o.decode_mode = DecodeMode::Native;
+    });
+    wait_status(&mut v, SessionStatus::Connected).await;
+    let mut seen = 0;
+    while seen < 10 {
+        let f = next_frame(&mut v).await;
+        let h = video::parse_header(&f).unwrap();
+        if !h.i420 {
+            continue;
+        }
+        assert_eq!(h.size, Some((640, 360)));
+        assert_eq!(f.len() - h.payload_offset, 640 * 360 * 3 / 2);
+        seen += 1;
+    }
+    // back to webcodecs: Annex B with a key frame first
+    v.session.command(SessionCommand::DecodeMode {
+        mode: DecodeMode::Webcodecs,
+    });
+    loop {
+        let f = next_frame(&mut v).await;
+        let h = video::parse_header(&f).unwrap();
+        if !h.i420 {
+            assert!(h.key);
+            assert_eq!(&f[h.payload_offset..h.payload_offset + 4], &[0, 0, 0, 1]);
+            break;
+        }
+    }
+    host.service.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn input_needs_control_and_permissions_change_live() {
+    let relay = TestRelay::start().await;
+    let mut host = start_host(&relay, |_, _| {}).await;
+    let mut v = connect(&relay, &host.id, |o| o.password = Some("secret!".into()));
+    wait_status(&mut v, SessionStatus::Connected).await;
+    next_matching(&mut v.events, T, "host details", |e| {
+        matches!(e, SessionEvent::Host(_)).then_some(())
+    })
+    .await;
+    v.session.input(vec![
+        InputEvent::Move { x: 0.1, y: 0.1 },
+        InputEvent::Move { x: 0.25, y: 0.5 },
+        InputEvent::Button {
+            button: MouseButton::Left,
+            down: true,
+        },
+        InputEvent::Button {
+            button: MouseButton::Left,
+            down: false,
+        },
+        InputEvent::Wheel { dx: 0.0, dy: 120.0 },
+        InputEvent::Key {
+            code: "KeyA".into(),
+            down: true,
+        },
+        InputEvent::Key {
+            code: "KeyA".into(),
+            down: false,
+        },
+        InputEvent::Text {
+            text: "ö€".into()
+        },
+        InputEvent::Move {
+            x: f32::NAN,
+            y: 0.5,
+        },
+        InputEvent::Move { x: 2.0, y: -1.0 },
+    ]);
+    let h = host.handles.clone();
+    wait_until(T, move || h.input_events().len() >= 8).await;
+    let got = host.handles.input_events();
+    assert_eq!(
+        got[..8],
+        [
+            Rec::Move { x: 0.25, y: 0.5 },
+            Rec::Button {
+                button: rc_media::MouseButton::Left,
+                down: true
+            },
+            Rec::Button {
+                button: rc_media::MouseButton::Left,
+                down: false
+            },
+            Rec::Wheel { dx: 0.0, dy: 120.0 },
+            Rec::Key {
+                code: "KeyA".into(),
+                down: true
+            },
+            Rec::Key {
+                code: "KeyA".into(),
+                down: false
+            },
+            Rec::Text("ö€".into()),
+            Rec::Move { x: 1.0, y: 0.0 },
+        ],
+        "consecutive moves are coalesced, NaN dropped, coordinates clamped"
+    );
+
+    // revoke control: the viewer is told, input stops, pressed keys are released
+    let sid = host.service.sessions()[0].session_id.clone();
+    let perms = Permissions {
+        control: false,
+        clipboard: true,
+        files: true,
+        audio: true,
+    };
+    assert!(host.service.set_permissions(&sid, perms));
+    let p = next_matching(&mut v.events, T, "permissions", |e| match e {
+        SessionEvent::Permissions { permissions } => Some(*permissions),
+        _ => None,
+    })
+    .await;
+    assert_eq!(p, perms);
+    next_matching(&mut host.events, T, "session changed", |e| match e {
+        HostEvent::SessionChanged(s) if !s.permissions.control => Some(()),
+        _ => None,
+    })
+    .await;
+    let h = host.handles.clone();
+    wait_until(T, move || h.input_events().last() == Some(&Rec::ReleaseAll)).await;
+    let before = host.handles.input_events().len();
+    v.session.input(vec![
+        InputEvent::Key {
+            code: "KeyB".into(),
+            down: true,
+        },
+        InputEvent::Move { x: 0.5, y: 0.5 },
+    ]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        host.handles.input_events().len(),
+        before,
+        "no input without the control permission"
+    );
+
+    // a viewer that sends input anyway (raw protocol) is ignored too
+    let (mut raw, _) = RawViewer::connect(&relay.url, &host.id, "secret!").await;
+    let sid2 = host
+        .service
+        .sessions()
+        .iter()
+        .find(|s| s.session_id != sid)
+        .unwrap()
+        .session_id
+        .clone();
+    host.service.set_permissions(&sid2, perms);
+    while !matches!(raw.recv(T).await, Some(Msg::PermissionsChanged(_))) {}
+    raw.send(Msg::Key {
+        code: "KeyC".into(),
+        down: true,
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!host.handles.input_events().contains(&Rec::Key {
+        code: "KeyC".into(),
+        down: true
+    }));
+
+    // control back on
+    host.service.set_permissions(&sid, Permissions::default());
+    next_matching(&mut v.events, T, "permissions", |e| match e {
+        SessionEvent::Permissions { permissions } if permissions.control => Some(()),
+        _ => None,
+    })
+    .await;
+    v.session.input(vec![InputEvent::Key {
+        code: "KeyD".into(),
+        down: true,
+    }]);
+    let h = host.handles.clone();
+    wait_until(T, move || {
+        h.input_events().contains(&Rec::Key {
+            code: "KeyD".into(),
+            down: true,
+        })
+    })
+    .await;
+    // ending the session releases everything
+    v.session.disconnect();
+    wait_closed(&mut v).await;
+    let h = host.handles.clone();
+    wait_until(T, move || h.input_events().last() == Some(&Rec::ReleaseAll)).await;
+    host.service.shutdown().await;
+}
