@@ -383,6 +383,7 @@ pub struct DxgiCapturer {
     mapped: Option<ID3D11Texture2D>,
     have_frame: bool,
     retry_at: Option<Instant>,
+    lost_since: Option<Instant>,
     cursor: Option<super::cursor::WinCursor>,
     use_gpu: bool,
     /// Time spent turning the last acquired frame into the output picture.
@@ -418,6 +419,7 @@ impl DxgiCapturer {
             mapped: None,
             have_frame: false,
             retry_at: None,
+            lost_since: None,
             cursor: opts.show_cursor.then(super::cursor::WinCursor::new),
             use_gpu: std::env::var_os("RC_DXGI_CPU_SCALE").is_none(),
             process_time: Duration::ZERO,
@@ -465,7 +467,16 @@ impl DxgiCapturer {
 
     fn open_duplication(&mut self) -> std::result::Result<(), OpenError> {
         if self.dev.is_none() {
-            self.dev = Some(open_device(&self.gdi_name).map_err(OpenError::Fatal)?);
+            // Look the monitor up again by its stable id: its GDI name can change when displays come and go.
+            let mon = display::find(self.display).map_err(OpenError::Fatal)?;
+            self.gdi_name = mon.gdi_name;
+            match open_device(&self.gdi_name) {
+                Ok(d) => self.dev = Some(d),
+                Err(e) => {
+                    tracing::debug!("{e}");
+                    return Err(OpenError::Transient(DXGI_ERROR_NOT_FOUND));
+                }
+            }
         }
         let dev = self.dev.as_ref().unwrap();
         super::attach_input_desktop();
@@ -654,8 +665,17 @@ impl Capturer for DxgiCapturer {
                 return Ok(Captured::Timeout);
             }
             match self.open_duplication() {
-                Ok(()) => self.retry_at = None,
+                Ok(()) => {
+                    self.retry_at = None;
+                    self.lost_since = None;
+                }
                 Err(OpenError::Transient(_)) => {
+                    let since = *self.lost_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() > Duration::from_secs(2) {
+                        // The display topology may have changed: enumerate adapters and outputs again.
+                        self.dev = None;
+                        self.lost_since = Some(Instant::now());
+                    }
                     self.retry_at = Some(Instant::now() + Duration::from_millis(250));
                     std::thread::sleep(
                         Duration::from_millis(50)

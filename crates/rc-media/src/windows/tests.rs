@@ -995,53 +995,77 @@ fn windows_capture_breakdown() {
     let dev = super::capture::open_device(&mon.gdi_name).unwrap();
     let staging = super::capture::staging(&dev.device, d.width, d.height).unwrap();
     let dup = unsafe { dev.output.DuplicateOutput(&dev.device) }.unwrap();
-    let (mut wait, mut copy, mut release, mut map) = (
-        Duration::ZERO,
-        Duration::ZERO,
-        Duration::ZERO,
-        Duration::ZERO,
-    );
-    let mut n = 0u32;
-    for _ in 0..40 {
-        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
-        let mut res = None;
-        let t0 = Instant::now();
-        if unsafe { dup.AcquireNextFrame(500, &mut info, &mut res) }.is_err() {
-            continue;
+    for map_first in [false, true] {
+        let (mut wait, mut copy, mut release, mut map) = (
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        let mut n = 0u32;
+        for _ in 0..40 {
+            let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+            let mut res = None;
+            let t0 = Instant::now();
+            if unsafe { dup.AcquireNextFrame(500, &mut info, &mut res) }.is_err() {
+                continue;
+            }
+            let t1 = Instant::now();
+            let tex: ID3D11Texture2D = res.unwrap().cast().unwrap();
+            unsafe { dev.ctx.CopyResource(&staging, &tex) };
+            let t2 = Instant::now();
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            let (t3, t4);
+            if map_first {
+                unsafe {
+                    dev.ctx
+                        .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut m))
+                        .unwrap()
+                };
+                t3 = Instant::now();
+                drop(tex);
+                unsafe { dup.ReleaseFrame().unwrap() };
+                t4 = Instant::now();
+                map += t3 - t2;
+                release += t4 - t3;
+            } else {
+                drop(tex);
+                unsafe { dup.ReleaseFrame().unwrap() };
+                t3 = Instant::now();
+                unsafe {
+                    dev.ctx
+                        .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut m))
+                        .unwrap()
+                };
+                t4 = Instant::now();
+                release += t3 - t2;
+                map += t4 - t3;
+            }
+            unsafe { dev.ctx.Unmap(&staging, 0) };
+            if n == 0 {
+                (map, release) = (Duration::ZERO, Duration::ZERO);
+            } else {
+                wait += t1 - t0;
+                copy += t2 - t1;
+            }
+            n += 1;
         }
-        let t1 = Instant::now();
-        let tex: ID3D11Texture2D = res.unwrap().cast().unwrap();
-        unsafe { dev.ctx.CopyResource(&staging, &tex) };
-        let t2 = Instant::now();
-        drop(tex);
-        unsafe { dup.ReleaseFrame().unwrap() };
-        let t3 = Instant::now();
-        let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-        unsafe {
-            dev.ctx
-                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut m))
-                .unwrap()
-        };
-        let t4 = Instant::now();
-        unsafe { dev.ctx.Unmap(&staging, 0) };
-        if n > 0 {
-            wait += t1 - t0;
-            copy += t2 - t1;
-            release += t3 - t2;
-            map += t4 - t3;
-        }
-        n += 1;
+        let k = (n - 1).max(1);
+        println!(
+            "DXGI {}x{} ({}) over {k} frames: acquire wait {:.2?}, CopyResource {:.2?}, ReleaseFrame {:.2?}, Map {:.2?}",
+            d.width,
+            d.height,
+            if map_first {
+                "map, then release"
+            } else {
+                "release, then map"
+            },
+            wait / k,
+            copy / k,
+            release / k,
+            map / k
+        );
     }
-    let k = (n - 1).max(1);
-    println!(
-        "DXGI {}x{} over {k} frames: acquire wait {:.2?}, CopyResource {:.2?}, ReleaseFrame {:.2?}, Map {:.2?}",
-        d.width,
-        d.height,
-        wait / k,
-        copy / k,
-        release / k,
-        map / k
-    );
     unsafe {
         let screen = GetDC(None);
         let mem = CreateCompatibleDC(Some(screen));
