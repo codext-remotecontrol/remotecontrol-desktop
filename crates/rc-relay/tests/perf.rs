@@ -126,7 +126,7 @@ async fn burst(relay: &Relay, secs: u64, host_to_viewer: bool) -> (f64, u64) {
                         first.get_or_insert_with(Instant::now);
                         frames += 1;
                         bytes += b.len() as u64;
-                        if frames % ACK_EVERY == 0 {
+                        if frames.is_multiple_of(ACK_EVERY) {
                             rtx.send(Message::Binary(Bytes::copy_from_slice(
                                 &frames.to_le_bytes(),
                             )))
