@@ -61,6 +61,7 @@ jobs:
       updater: ${{ steps.secrets.outputs.updater }}
       apple: ${{ steps.secrets.outputs.apple }}
       windows: ${{ steps.secrets.outputs.windows }}
+      pnpm: ${{ steps.version.outputs.pnpm }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -83,12 +84,15 @@ jobs:
         id: version
         env:
           DRY_RUN: ${{ inputs.dry_run == true }}
+          PNPM_DEFAULT: "12"
         run: |
           version=$(scripts/check-version.sh "${TAG#v}")
           prerelease=false latest=true
           if [[ "$TAG" == *-* ]] || [ "$DRY_RUN" = true ]; then prerelease=true latest=false; fi
           echo "App version $version, pre-release: $prerelease, dry run: $DRY_RUN"
           { echo "version=$version"; echo "prerelease=$prerelease"; echo "latest=$latest"; } >> "$GITHUB_OUTPUT"
+          # pnpm as pinned by "packageManager", else the major version that wrote the lockfile.
+          jq -e .packageManager apps/desktop/package.json >/dev/null || echo "pnpm=$PNPM_DEFAULT" >> "$GITHUB_OUTPUT"
 
       - name: Check the signing secrets
         id: secrets
@@ -205,6 +209,7 @@ jobs:
       - uses: pnpm/action-setup@v6
         if: runner.os == 'Linux'
         with:
+          version: ${{ needs.prepare.outputs.pnpm }}
           package_json_file: apps/desktop/package.json
           cache: true
           cache_dependency_path: apps/desktop/pnpm-lock.yaml
@@ -249,6 +254,7 @@ jobs:
 
       - uses: pnpm/action-setup@v6
         with:
+          version: ${{ needs.prepare.outputs.pnpm }}
           package_json_file: apps/desktop/package.json
           cache: true
           cache_dependency_path: apps/desktop/pnpm-lock.yaml
@@ -371,6 +377,7 @@ jobs:
 
       - uses: pnpm/action-setup@v6
         with:
+          version: ${{ needs.prepare.outputs.pnpm }}
           package_json_file: apps/desktop/package.json
           cache: true
           cache_dependency_path: apps/desktop/pnpm-lock.yaml
@@ -475,6 +482,7 @@ jobs:
 
       - uses: pnpm/action-setup@v6
         with:
+          version: ${{ needs.prepare.outputs.pnpm }}
           package_json_file: apps/desktop/package.json
           cache: true
           cache_dependency_path: apps/desktop/pnpm-lock.yaml
