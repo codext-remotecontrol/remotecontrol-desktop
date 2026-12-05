@@ -112,9 +112,18 @@ accept only increasing counters. Messages above 192 KiB are split into fragments
 `rc_proto::msg::Msg`, postcard encoded. Flow:
 
 1. Host: `AuthOk` (or `AwaitingApproval`, then `AuthOk` / `Bye`), then `HostInfo`, `VideoConfig`, key frame.
-2. Video: `VideoFrame` (H.264 Annex B). The viewer answers every frame with `VideoAck { seq }`. The host keeps at
-   most 3 unacknowledged frames in flight and skips capturing (never drops encoded frames) while the window is full,
-   and adapts the bitrate (AIMD) to the measured throughput and RTT. Unchanged screens send nothing.
+2. Video: `VideoFrame` (H.264 Annex B). The viewer answers every frame (cumulatively) with `VideoAck { seq }`. The
+   host limits what is unacknowledged and skips capturing (never drops encoded frames) while the window is full:
+   * frames: `clamp(ceil(srtt * fps) + 1, 3, 12)` (srtt from `Ping`/`Pong`, fps = current target), so long paths
+     still get the full frame rate;
+   * bytes: at most `1.5 * delivery_rate * base_delay`, where the delivery rate is the 2 s windowed maximum of
+     per-ack samples (bytes acknowledged while the frame was in flight / its ack delay) and the base delay is the
+     ack delay of a frame sent while nothing else was in flight (no queueing in it). Two frames may always be in
+     flight. A base delay older than 10 s is re-measured by letting the window drain once. This keeps a slow
+     uplink from building a queue: delay stays near RTT plus a few frame transmission times.
+
+   The bitrate adapts (AIMD) to frame-ack delay above the base delay, window stalls and measured throughput.
+   Unchanged screens send nothing.
 3. Cursor: sent separately (`CursorPos`, `CursorShape`/`CursorRef`); the viewer draws it locally for zero-latency
    pointer feel.
 4. Input: viewer sends `MouseMove`/`MouseButton`/`Wheel`/`Key`/`Text`; the host ignores input without the control

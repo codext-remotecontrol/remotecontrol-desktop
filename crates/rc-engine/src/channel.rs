@@ -32,6 +32,7 @@ const RELAY: LinkId = 0;
 const GONE: LinkId = LinkId::MAX;
 
 const PING_EVERY: Duration = Duration::from_secs(2);
+const MIN_RTT_WINDOW: Duration = Duration::from_secs(10);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const DIRECT_SILENCE: Duration = Duration::from_secs(6);
 const SESSION_SILENCE: Duration = Duration::from_secs(15);
@@ -107,6 +108,8 @@ impl Outbox {
 #[derive(Default)]
 pub(crate) struct ChannelStats {
     rtt_us: AtomicU64,
+    /// Lowest RTT seen on the current path in the last [`MIN_RTT_WINDOW`] (base delay without queueing).
+    min_rtt_us: AtomicU64,
     send_path: AtomicU8,
     recv_path: AtomicU8,
     pub bytes_in: AtomicU64,
@@ -119,6 +122,20 @@ impl ChannelStats {
             0 => None,
             us => Some(Duration::from_micros(us)),
         }
+    }
+
+    pub fn min_rtt(&self) -> Option<Duration> {
+        match self.min_rtt_us.load(Ordering::Relaxed) {
+            0 => None,
+            us => Some(Duration::from_micros(us)),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn set_rtt(&self, rtt: Duration, min: Duration) {
+        self.rtt_us.store(rtt.as_micros() as u64, Ordering::Relaxed);
+        self.min_rtt_us
+            .store(min.as_micros() as u64, Ordering::Relaxed);
     }
 }
 
@@ -286,6 +303,7 @@ pub(crate) fn spawn(
         last_rx: now,
         last_ping: now.checked_sub(PING_EVERY).unwrap_or(now),
         srtt_us: 0,
+        min_rtt: None,
         bad_packets: 0,
         first_packet,
         shut: false,
@@ -616,6 +634,7 @@ struct Receiver {
     last_rx: Instant,
     last_ping: Instant,
     srtt_us: u64,
+    min_rtt: Option<(u64, Instant)>,
     bad_packets: u64,
     first_packet: Option<Vec<u8>>,
     shut: bool,
@@ -693,7 +712,12 @@ impl Receiver {
 
     /// Reports a path change; the RTT estimate starts over on the new path.
     fn emit_path(&mut self, fallback: bool) {
+        // RTT estimates start over on the new path; ping right away.
         self.srtt_us = 0;
+        self.min_rtt = None;
+        self.last_ping = Instant::now()
+            .checked_sub(PING_EVERY)
+            .unwrap_or(self.last_ping);
         let recv = self.recv_kind();
         self.stats.recv_path.store(recv.code(), Ordering::Relaxed);
         self.deliver(ChannelEvent::Path {
@@ -875,6 +899,15 @@ impl Receiver {
             self.stats
                 .rtt_us
                 .store(self.srtt_us.max(1), Ordering::Relaxed);
+            let fresh = self
+                .min_rtt
+                .is_none_or(|(m, at)| sample <= m || at.elapsed() > MIN_RTT_WINDOW);
+            if fresh {
+                self.min_rtt = Some((sample, Instant::now()));
+                self.stats
+                    .min_rtt_us
+                    .store(sample.max(1), Ordering::Relaxed);
+            }
         }
     }
 

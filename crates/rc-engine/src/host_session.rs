@@ -264,7 +264,7 @@ pub(crate) async fn run(
         display: Mutex::new(active),
         listings: Arc::new(tokio::sync::Semaphore::new(2)),
     });
-    let pipeline = Pipeline::new(active_id, Quality::Balanced);
+    let pipeline = Pipeline::new(active_id, Quality::Balanced, channel.stats.clone());
     let (fatal_tx, mut fatal_rx) = mpsc::unbounded_channel::<String>();
     pipeline.spawn(platform.clone(), outbox.clone(), Instant::now(), move |e| {
         let _ = fatal_tx.send(e);
@@ -438,8 +438,8 @@ async fn handle_msg(
     let perms = info.permissions;
     match m {
         Msg::VideoAck { seq } => {
-            if let Some((bytes, delay)) = pipeline.ack(seq) {
-                aimd.on_ack(bytes, delay);
+            if let Some((bytes, delay, clean)) = pipeline.ack(seq) {
+                aimd.on_ack(bytes, delay, clean);
             }
         }
         Msg::RequestKeyframe => pipeline.request_key(),

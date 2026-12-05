@@ -6,8 +6,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use rc_media::synthetic::{
-    InputEvent as RecordedInput, PassthroughEncoder, RecordingInjector, SyntheticCapturer,
-    SyntheticCursor,
+    InputEvent as RecordedInput, RecordingInjector, SyntheticCapturer, SyntheticCursor,
 };
 use rc_media::{
     CaptureOptions, Captured, Capturer, CursorTracker, DecodedFrame, DisplayInfo, EncodedFrame,
@@ -89,6 +88,7 @@ impl Platform {
         let displays2 = opts.displays.clone();
         let static_screen = opts.static_screen;
         let unsupported = opts.capture_unsupported;
+        let frame_bytes = opts.frame_bytes;
         let opened = handles.capturers_opened.clone();
         let captured = handles.frames_captured.clone();
         let injector = handles.input.clone();
@@ -106,22 +106,24 @@ impl Platform {
                     .ok_or(MediaError::NoDisplay(o.display))?;
                 let (w, h) = scaled_size(d.width, d.height, o.max_width);
                 opened.lock().push(o.clone());
-                let mut inner = SyntheticCapturer::new(w, h, o.fps.max(1));
+                // The pattern is drawn on demand; pacing happens here on a fixed cadence.
+                let mut inner = SyntheticCapturer::new(w, h, 100_000);
                 inner.static_every_other = false;
                 Ok(Box::new(SynthCapture {
                     inner,
+                    period: Duration::from_secs(1) / o.fps.max(1),
+                    next_at: Instant::now(),
                     display: o.display,
                     static_screen,
                     delivered: false,
                     counter: captured.clone(),
                 }) as Box<dyn Capturer>)
             }),
-            open_encoder: Arc::new(|cfg: &EncoderConfig| {
+            open_encoder: Arc::new(move |cfg: &EncoderConfig| {
                 Ok(Box::new(SyntheticEncoder {
-                    inner: PassthroughEncoder {
-                        bitrate: cfg.bitrate_bps,
-                    },
                     frame: 0,
+                    bitrate: cfg.bitrate_bps,
+                    pad_to: frame_bytes,
                 }) as Box<dyn VideoEncoder>)
             }),
             open_decoder: Arc::new(|| {
@@ -160,6 +162,8 @@ pub struct SyntheticOptions {
     pub static_screen: bool,
     /// Opening the capture fails with `MediaError::Unsupported(this)` (like a Wayland session).
     pub capture_unsupported: Option<&'static str>,
+    /// Pad every encoded frame to at least this many bytes (0 = tiny frames).
+    pub frame_bytes: usize,
     pub device_name: String,
 }
 
@@ -169,6 +173,7 @@ impl Default for SyntheticOptions {
             displays: vec![rc_media::synthetic::display()],
             static_screen: false,
             capture_unsupported: None,
+            frame_bytes: 0,
             device_name: "Synthetic".into(),
         }
     }
@@ -208,6 +213,8 @@ impl SyntheticHandles {
 
 struct SynthCapture {
     inner: SyntheticCapturer,
+    period: Duration,
+    next_at: Instant,
     display: u32,
     static_screen: bool,
     delivered: bool,
@@ -224,11 +231,24 @@ impl Capturer for SynthCapture {
     }
 
     fn next(&mut self, timeout: Duration) -> MResult<Captured<'_>> {
+        let now = Instant::now();
+        if self.next_at > now {
+            let wait = self.next_at - now;
+            if wait > timeout {
+                std::thread::sleep(timeout);
+                return Ok(Captured::Timeout);
+            }
+            std::thread::sleep(wait);
+        }
+        // Fixed cadence; after a long pause (window full) start over instead of bursting.
+        self.next_at += self.period;
+        if self.next_at + self.period < Instant::now() {
+            self.next_at = Instant::now() + self.period;
+        }
         if self.static_screen && self.delivered {
-            std::thread::sleep(timeout.min(Duration::from_millis(16)));
             return Ok(Captured::Unchanged);
         }
-        let r = self.inner.next(timeout)?;
+        let r = self.inner.next(Duration::from_millis(1))?;
         if matches!(r, Captured::Frame(_)) {
             self.delivered = true;
             *self.counter.lock() += 1;
@@ -242,30 +262,44 @@ fn epoch() -> Instant {
     *EPOCH.get_or_init(Instant::now)
 }
 
-/// The pass-through encoder plus a frame counter and the capture time, so in-process tests can measure the
-/// latency from capture to the viewer: `[00 00 00 01][marker][w u32][h u32][sum u32][frame u64][capture ns u64]`.
+/// "Encodes" a frame as a small fake Annex B payload with a frame counter and the capture time, so in-process
+/// tests can measure the latency from capture to the viewer:
+/// `[00 00 00 01][0x65 key | 0x41][RCSY][w u32][h u32][frame u64][capture ns u64][zero padding]`.
 struct SyntheticEncoder {
-    inner: PassthroughEncoder,
     frame: u64,
+    bitrate: u32,
+    /// Pad every frame to at least this many bytes.
+    pad_to: usize,
 }
+
+const SYNTH_MAGIC: &[u8; 4] = b"RCSY";
+const SYNTH_HEADER: usize = 33;
 
 impl VideoEncoder for SyntheticEncoder {
     fn encode(&mut self, frame: &FrameRef<'_>, force_key: bool) -> MResult<Option<EncodedFrame>> {
-        let mut out = self.inner.encode(frame, force_key)?;
-        if let Some(e) = &mut out {
-            self.frame += 1;
-            e.data.extend_from_slice(&self.frame.to_le_bytes());
-            let ns = frame
-                .captured_at
-                .saturating_duration_since(epoch())
-                .as_nanos() as u64;
-            e.data.extend_from_slice(&ns.to_le_bytes());
+        self.frame += 1;
+        let mut data = Vec::with_capacity(SYNTH_HEADER.max(self.pad_to));
+        data.extend_from_slice(&[0, 0, 0, 1, if force_key { 0x65 } else { 0x41 }]);
+        data.extend_from_slice(SYNTH_MAGIC);
+        data.extend_from_slice(&frame.width.to_le_bytes());
+        data.extend_from_slice(&frame.height.to_le_bytes());
+        data.extend_from_slice(&self.frame.to_le_bytes());
+        let ns = frame
+            .captured_at
+            .saturating_duration_since(epoch())
+            .as_nanos() as u64;
+        data.extend_from_slice(&ns.to_le_bytes());
+        if data.len() < self.pad_to {
+            data.resize(self.pad_to, 0);
         }
-        Ok(out)
+        Ok(Some(EncodedFrame {
+            data,
+            key: force_key,
+        }))
     }
 
     fn set_bitrate(&mut self, bps: u32) {
-        self.inner.set_bitrate(bps)
+        self.bitrate = bps;
     }
 
     fn name(&self) -> &'static str {
@@ -285,9 +319,7 @@ pub struct SyntheticFrameInfo {
 }
 
 pub fn synthetic_frame_info(annex_b: &[u8]) -> Option<SyntheticFrameInfo> {
-    if annex_b.len() != 33
-        || !matches!(annex_b.get(4), Some(0x65 | 0x41))
-        || annex_b[..4] != [0, 0, 0, 1]
+    if annex_b.len() < SYNTH_HEADER || annex_b[..4] != [0, 0, 0, 1] || &annex_b[5..9] != SYNTH_MAGIC
     {
         return None;
     }
@@ -295,8 +327,8 @@ pub fn synthetic_frame_info(annex_b: &[u8]) -> Option<SyntheticFrameInfo> {
     let u64_at = |i: usize| u64::from_le_bytes(annex_b[i..i + 8].try_into().unwrap());
     let captured = epoch() + Duration::from_nanos(u64_at(25));
     Some(SyntheticFrameInfo {
-        width: u32_at(5),
-        height: u32_at(9),
+        width: u32_at(9),
+        height: u32_at(13),
         key: annex_b[4] == 0x65,
         frame: u64_at(17),
         age: Instant::now().saturating_duration_since(captured),

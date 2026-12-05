@@ -1,6 +1,9 @@
 //! Host video pipeline: a dedicated capture + encode thread (off the async runtime) with the flow control of
-//! docs/PROTOCOL.md (at most 3 unacknowledged frames; while the window is full nothing is captured, encoded
-//! frames are never dropped) and an AIMD bitrate controller fed by frame acknowledgements.
+//! docs/PROTOCOL.md and an AIMD bitrate controller fed by frame acknowledgements.
+//!
+//! Flow control: at most `clamp(ceil(srtt * fps) + 1, 3, 12)` frames are unacknowledged, and the unacknowledged
+//! bytes stay below 1.5 x delivery rate x min RTT (two frames may always be in flight), so a slow uplink never
+//! builds a queue. While the window is full nothing is captured; encoded frames are never dropped.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -11,10 +14,18 @@ use rc_media::{CaptureOptions, Captured, Capturer, EncoderConfig, MediaError, Vi
 use rc_proto::msg::{Codec, Msg};
 
 use crate::api::Quality;
-use crate::channel::Outbox;
+use crate::channel::{ChannelStats, Outbox};
 use crate::platform::Platform;
 
-pub(crate) const MAX_IN_FLIGHT: usize = 3;
+pub(crate) const MIN_WINDOW: usize = 3;
+/// Frames that may always be in flight, whatever the byte limit says, so capture and encoding overlap with
+/// transmission.
+const ALWAYS_IN_FLIGHT: usize = 2;
+pub(crate) const MAX_WINDOW: usize = 12;
+/// Delivery rate samples older than this (relative to the newest one) are forgotten.
+const RATE_WINDOW: Duration = Duration::from_secs(2);
+/// The base delay is re-measured (by letting the window drain once) when it is older than this.
+const BASE_STALE: Duration = Duration::from_secs(10);
 /// Safety net: if the oldest frame is unacknowledged this long, assume its ack was lost.
 const ACK_TIMEOUT: Duration = Duration::from_secs(5);
 const START_BITRATE: u32 = 4_000_000;
@@ -73,6 +84,37 @@ struct InFlight {
     seq: u32,
     sent: Instant,
     bytes: usize,
+    /// Total acknowledged bytes when this frame was sent (for delivery rate samples).
+    delivered_at_send: u64,
+    /// Nothing else was in flight when this frame was sent, so its ack delay has no queueing in it.
+    clean: bool,
+}
+
+/// How many frames and bytes may be unacknowledged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Window {
+    pub frames: usize,
+    pub bytes: Option<usize>,
+}
+
+/// Frame limit from the smoothed RTT and the frame rate; byte limit from the delivery rate and the base RTT.
+pub(crate) fn window(
+    fps: u32,
+    srtt: Option<Duration>,
+    min_rtt: Option<Duration>,
+    rate_bps: Option<f64>,
+) -> Window {
+    let frames = match srtt {
+        Some(rtt) => {
+            ((rtt.as_secs_f64() * fps as f64).ceil() as usize + 1).clamp(MIN_WINDOW, MAX_WINDOW)
+        }
+        None => MIN_WINDOW,
+    };
+    let bytes = match (rate_bps, min_rtt) {
+        (Some(rate), Some(rtt)) => Some((1.5 * rate / 8.0 * rtt.as_secs_f64()) as usize),
+        _ => None,
+    };
+    Window { frames, bytes }
 }
 
 struct State {
@@ -87,7 +129,34 @@ struct State {
     blocked_since: Option<Instant>,
     blocked: Duration,
     sent_bytes: u64,
+    in_flight_bytes: usize,
+    delivered: u64,
+    /// (time, bits per second) delivery rate samples.
+    rates: VecDeque<(Instant, f64)>,
+    /// Lowest ack delay of a clean frame, and when it was measured.
+    base: Option<(Duration, Instant)>,
+    /// Waiting for the window to drain to take a clean sample.
+    probing: bool,
+    fps: u32,
     stats: PipelineStats,
+}
+
+impl State {
+    fn delivery_rate(&self) -> Option<f64> {
+        self.rates.iter().map(|(_, r)| *r).reduce(f64::max)
+    }
+
+    fn may_send(&self, w: Window) -> bool {
+        if self.probing {
+            return self.in_flight.is_empty();
+        }
+        self.in_flight.len() < ALWAYS_IN_FLIGHT
+            || (self.in_flight.len() < w.frames && w.bytes.is_none_or(|b| self.in_flight_bytes < b))
+    }
+
+    fn base_delay(&self) -> Option<Duration> {
+        self.base.map(|(b, _)| b)
+    }
 }
 
 /// Counters for tests and diagnostics.
@@ -97,17 +166,22 @@ pub struct PipelineStats {
     pub key_frames: u64,
     pub max_in_flight: usize,
     pub unchanged: u64,
+    /// Current limits (frames, bytes; 0 = no byte limit yet).
+    pub window_frames: usize,
+    pub window_bytes: usize,
 }
 
 /// Shared between the session task and the capture thread.
 pub(crate) struct Pipeline {
     state: Mutex<State>,
     cv: Condvar,
+    net: Arc<ChannelStats>,
 }
 
 impl Pipeline {
-    pub fn new(display: u32, quality: Quality) -> Arc<Self> {
+    pub fn new(display: u32, quality: Quality, net: Arc<ChannelStats>) -> Arc<Self> {
         Arc::new(Self {
+            net,
             state: Mutex::new(State {
                 stop: false,
                 in_flight: VecDeque::new(),
@@ -120,6 +194,12 @@ impl Pipeline {
                 blocked_since: None,
                 blocked: Duration::ZERO,
                 sent_bytes: 0,
+                in_flight_bytes: 0,
+                delivered: 0,
+                rates: VecDeque::new(),
+                base: None,
+                probing: false,
+                fps: preset(quality).fps,
                 stats: PipelineStats::default(),
             }),
             cv: Condvar::new(),
@@ -158,17 +238,46 @@ impl Pipeline {
     }
 
     /// The viewer acknowledged `seq` (and everything before it). Returns (bytes, delay) of that frame.
-    pub fn ack(&self, seq: u32) -> Option<(usize, Duration)> {
+    /// The viewer acknowledged `seq` (and everything before it). Returns the frame's size, its ack delay and
+    /// whether it was a clean (queue-free) sample.
+    pub fn ack(&self, seq: u32) -> Option<(usize, Duration, bool)> {
         let mut s = self.state.lock();
         let mut found = None;
+        let now = Instant::now();
         while let Some(f) = s.in_flight.front() {
             if seq.wrapping_sub(f.seq) >= u32::MAX / 2 {
                 break;
             }
             let f = s.in_flight.pop_front().expect("front exists");
-            if f.seq == seq {
-                found = Some((f.bytes, f.sent.elapsed()));
+            s.in_flight_bytes = s.in_flight_bytes.saturating_sub(f.bytes);
+            s.delivered += f.bytes as u64;
+            if f.seq != seq {
+                continue;
             }
+            let elapsed = now.duration_since(f.sent);
+            let bits = (s.delivered - f.delivered_at_send) as f64 * 8.0;
+            let rate = bits / elapsed.as_secs_f64().max(0.000_1);
+            s.rates.push_back((now, rate));
+            while s
+                .rates
+                .front()
+                .is_some_and(|(t, _)| now.duration_since(*t) > RATE_WINDOW)
+            {
+                s.rates.pop_front();
+            }
+            if f.clean {
+                // Includes the frame's own transmission time; the delivery rate can't be trusted to remove it
+                // while the stream is app-limited.
+                let sample = elapsed;
+                let replace = s
+                    .base
+                    .is_none_or(|(b, at)| sample <= b || now.duration_since(at) > BASE_STALE);
+                if replace {
+                    s.base = Some((sample, now));
+                }
+                s.probing = false;
+            }
+            found = Some((f.bytes, elapsed, f.clean));
         }
         if found.is_some() {
             self.cv.notify_all();
@@ -176,10 +285,25 @@ impl Pipeline {
         found
     }
 
+    fn current_window(&self, s: &State) -> Window {
+        let base = s.base_delay().or_else(|| self.net.min_rtt());
+        window(s.fps, self.net.rtt(), base, s.delivery_rate())
+    }
+
+    /// Queue-free delay measured from clean frames.
+    #[cfg(test)]
+    pub fn base_delay(&self) -> Option<Duration> {
+        self.state.lock().base_delay()
+    }
+
     /// Frames sent on a path that failed may never be acknowledged: forget them and start with a key frame.
     pub fn reset_window(&self) {
         let mut s = self.state.lock();
         s.in_flight.clear();
+        s.in_flight_bytes = 0;
+        s.rates.clear();
+        s.base = None;
+        s.probing = false;
         s.want_key = true;
         self.cv.notify_all();
     }
@@ -246,7 +370,13 @@ impl Pipeline {
                     if s.stop {
                         return;
                     }
-                    if s.in_flight.len() < MAX_IN_FLIGHT {
+                    if !s.probing && s.base.is_some_and(|(_, at)| at.elapsed() > BASE_STALE) {
+                        s.probing = true;
+                    }
+                    let w = self.current_window(&s);
+                    s.stats.window_frames = w.frames;
+                    s.stats.window_bytes = w.bytes.unwrap_or(0);
+                    if s.may_send(w) {
                         break;
                     }
                     if s.in_flight
@@ -255,6 +385,7 @@ impl Pipeline {
                     {
                         tracing::debug!("frame acks timed out, resetting the window");
                         s.in_flight.clear();
+                        s.in_flight_bytes = 0;
                         s.want_key = true;
                         break;
                     }
@@ -278,6 +409,7 @@ impl Pipeline {
                 } else {
                     p.fps
                 };
+                self.state.lock().fps = fps;
                 cap = None;
                 enc = None;
                 let size = (platform.displays)()
@@ -427,11 +559,16 @@ impl Pipeline {
                     s.want_key = false;
                     s.stats.key_frames += 1;
                 }
+                let delivered_at_send = s.delivered;
+                let clean = s.in_flight.is_empty();
                 s.in_flight.push_back(InFlight {
                     seq,
                     sent: Instant::now(),
                     bytes: encoded.data.len(),
+                    delivered_at_send,
+                    clean,
                 });
+                s.in_flight_bytes += encoded.data.len();
                 s.sent_bytes += encoded.data.len() as u64;
                 s.stats.frames += 1;
                 s.stats.max_in_flight = s.stats.max_in_flight.max(s.in_flight.len());
@@ -475,14 +612,16 @@ impl Aimd {
         }
     }
 
-    pub fn on_ack(&mut self, bytes: usize, delay: Duration) {
+    /// `clean`: the frame was sent with nothing else in flight, so its delay is a queue-free base sample.
+    pub fn on_ack(&mut self, bytes: usize, delay: Duration, clean: bool) {
         self.acked_bytes += bytes as u64;
         if self.delays.len() < 1024 {
             self.delays.push(delay);
         }
-        let stale = self
-            .base
-            .is_none_or(|(_, at)| at.elapsed() > Duration::from_secs(10));
+        if !clean {
+            return;
+        }
+        let stale = self.base.is_none_or(|(_, at)| at.elapsed() > BASE_STALE);
         if stale || self.base.is_some_and(|(b, _)| delay < b) {
             self.base = Some((delay, Instant::now()));
         }
@@ -596,8 +735,136 @@ mod tests {
     }
 
     #[test]
+    fn window_follows_rtt_and_delivery_rate() {
+        let ms = Duration::from_millis;
+        assert_eq!(
+            window(60, None, None, None),
+            Window {
+                frames: 3,
+                bytes: None
+            }
+        );
+        assert_eq!(
+            window(60, Some(ms(1)), Some(ms(1)), None).frames,
+            3,
+            "LAN keeps the minimum"
+        );
+        assert_eq!(window(60, Some(ms(150)), Some(ms(150)), None).frames, 10);
+        assert_eq!(window(30, Some(ms(150)), None, None).frames, 6);
+        assert_eq!(window(60, Some(ms(400)), None, None).frames, 12, "capped");
+        // 4 Mbit/s and 100 ms base RTT: 1.5 x 50 KB
+        assert_eq!(
+            window(60, Some(ms(300)), Some(ms(100)), Some(4_000_000.0)).bytes,
+            Some(75_000)
+        );
+    }
+
+    #[test]
+    fn byte_limit_bounds_the_queue_but_two_frames_may_always_fly() {
+        let net = Arc::new(ChannelStats::default());
+        net.set_rtt(Duration::from_millis(100), Duration::from_millis(100));
+        let p = Pipeline::new(1, Quality::Balanced, net);
+        let mut s = p.state.lock();
+        s.rates.push_back((Instant::now(), 4_000_000.0));
+        let w = p.current_window(&s);
+        assert_eq!(
+            w,
+            Window {
+                frames: 7,
+                bytes: Some(75_000)
+            }
+        );
+        assert!(s.may_send(w), "nothing in flight");
+        for seq in 0..2 {
+            s.in_flight.push_back(InFlight {
+                seq,
+                sent: Instant::now(),
+                bytes: 200_000,
+                delivered_at_send: 0,
+                clean: false,
+            });
+        }
+        s.in_flight_bytes = 400_000;
+        assert!(!s.may_send(w), "big frames fill the byte budget");
+        s.in_flight.pop_back();
+        s.in_flight_bytes = 200_000;
+        assert!(s.may_send(w), "a second frame may always follow");
+        s.in_flight.clear();
+        for seq in 0..6 {
+            s.in_flight.push_back(InFlight {
+                seq,
+                sent: Instant::now(),
+                bytes: 1_000,
+                delivered_at_send: 0,
+                clean: false,
+            });
+        }
+        s.in_flight_bytes = 6_000;
+        assert!(s.may_send(w));
+        s.in_flight.push_back(InFlight {
+            seq: 6,
+            sent: Instant::now(),
+            bytes: 1_000,
+            delivered_at_send: 0,
+            clean: false,
+        });
+        assert!(!s.may_send(w), "frame limit");
+    }
+
+    #[test]
+    fn clean_frames_set_the_base_delay_and_a_stale_base_drains_the_window() {
+        let p = Pipeline::new(1, Quality::Balanced, Arc::default());
+        let sent = Instant::now() - Duration::from_millis(100);
+        {
+            let mut s = p.state.lock();
+            s.in_flight.push_back(InFlight {
+                seq: 1,
+                sent,
+                bytes: 1_000,
+                delivered_at_send: 0,
+                clean: true,
+            });
+            s.in_flight.push_back(InFlight {
+                seq: 2,
+                sent,
+                bytes: 1_000,
+                delivered_at_send: 0,
+                clean: false,
+            });
+        }
+        let (_, delay, clean) = p.ack(1).unwrap();
+        assert!(clean && delay >= Duration::from_millis(100));
+        let base = p.base_delay().unwrap();
+        assert_eq!(base, delay);
+        let (_, _, clean) = p.ack(2).unwrap();
+        assert!(!clean);
+        let mut s = p.state.lock();
+        s.base = Some((base, Instant::now() - BASE_STALE - Duration::from_secs(1)));
+        s.probing = true;
+        s.in_flight.push_back(InFlight {
+            seq: 3,
+            sent,
+            bytes: 1,
+            delivered_at_send: 0,
+            clean: false,
+        });
+        assert!(
+            !s.may_send(Window {
+                frames: 12,
+                bytes: None
+            }),
+            "probing waits for an empty window"
+        );
+        s.in_flight.clear();
+        assert!(s.may_send(Window {
+            frames: 12,
+            bytes: None
+        }));
+    }
+
+    #[test]
     fn ack_is_cumulative_and_wraps() {
-        let p = Pipeline::new(1, Quality::Balanced);
+        let p = Pipeline::new(1, Quality::Balanced, Arc::default());
         {
             let mut s = p.state.lock();
             for seq in [u32::MAX - 1, u32::MAX, 0, 1] {
@@ -605,7 +872,10 @@ mod tests {
                     seq,
                     sent: Instant::now(),
                     bytes: 10,
+                    delivered_at_send: 0,
+                    clean: false,
                 });
+                s.in_flight_bytes += 10;
             }
         }
         assert!(p.ack(u32::MAX).is_some());
@@ -620,7 +890,7 @@ mod tests {
         let half = Duration::from_millis(500);
         let mut a = Aimd::new();
         for _ in 0..30 {
-            a.on_ack(10_000, Duration::from_millis(5));
+            a.on_ack(10_000, Duration::from_millis(5), true);
         }
         // the encoder used 3 of 4 Mbps and frames came back quickly: add
         let up = a.decide(
@@ -636,7 +906,7 @@ mod tests {
         assert_eq!(same, up);
         // frames take far longer than the best recent delay: back off, but not below half
         for _ in 0..30 {
-            a.on_ack(10_000, Duration::from_millis(200));
+            a.on_ack(10_000, Duration::from_millis(200), false);
         }
         let down = a.decide(half, up, 16_000_000, 0, Duration::ZERO);
         assert!(down < up && down >= up / 2, "{down} {up}");

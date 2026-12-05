@@ -19,21 +19,25 @@ async fn in_flight_cap_holds_without_acks() {
     assert_eq!(frames.len(), 3, "{frames:?}");
     assert!(frames[0].1, "first frame is a key frame");
     assert_eq!(frames.iter().map(|f| f.0).collect::<Vec<_>>(), [1, 2, 3]);
-    // one ack opens the window by exactly one frame
-    raw.send(Msg::VideoAck { seq: 1 }).await;
+    // A viewer that stalled for 1.5 s also measured a tiny delivery rate: after a cumulative ack only the two
+    // frames that may always fly are sent until prompt acks raise the estimate.
+    raw.send(Msg::VideoAck { seq: 3 }).await;
     let more = raw.frames_for(Duration::from_millis(800)).await;
-    assert_eq!(more.len(), 1, "{more:?}");
-    assert_eq!(more[0].0, 4);
-    // acks are cumulative
-    raw.send(Msg::VideoAck { seq: 4 }).await;
-    let more = raw.frames_for(Duration::from_millis(800)).await;
-    assert_eq!(more.iter().map(|f| f.0).collect::<Vec<_>>(), [5, 6, 7]);
+    assert_eq!(
+        more.iter().map(|f| f.0).collect::<Vec<_>>(),
+        [4, 5],
+        "{more:?}"
+    );
     let sid = host.service.sessions()[0].session_id.clone();
     let stats = host.service.video_stats(&sid).await.unwrap();
     assert_eq!(stats.max_in_flight, 3);
-    assert_eq!(stats.frames, 7);
+    assert_eq!(stats.frames, 5);
+    assert_eq!(
+        stats.window_frames, 3,
+        "loopback RTT keeps the minimum window"
+    );
     // acking everything keeps frames flowing
-    raw.send(Msg::VideoAck { seq: 7 }).await;
+    raw.send(Msg::VideoAck { seq: 5 }).await;
     let start = Instant::now();
     let mut n = 0;
     let captured_before = *host.handles.frames_captured.lock();

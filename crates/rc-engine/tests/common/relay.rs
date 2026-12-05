@@ -41,10 +41,19 @@ struct State {
     last_seen: HashMap<String, u64>,
 }
 
+/// Shapes the forwarded session traffic: each direction gets `one_way` delay and, optionally, a bandwidth limit
+/// with an unbounded queue (like a bufferbloated uplink).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LinkShape {
+    pub one_way: Duration,
+    pub rate_bps: Option<u64>,
+}
+
 #[derive(Clone)]
 pub struct TestRelay {
     pub url: String,
     pub http_url: String,
+    shape: LinkShape,
     state: Arc<Mutex<State>>,
     kill_sessions: Arc<Mutex<CancellationToken>>,
     next_conn: Arc<AtomicU64>,
@@ -100,11 +109,16 @@ async fn error_close(ws: &mut Ws, code: &str, close_code: u16) {
 
 impl TestRelay {
     pub async fn start() -> Self {
+        Self::start_shaped(LinkShape::default()).await
+    }
+
+    pub async fn start_shaped(shape: LinkShape) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let relay = Self {
             url: format!("ws://{addr}"),
             http_url: format!("http://{addr}"),
+            shape,
             state: Arc::default(),
             kill_sessions: Arc::new(Mutex::new(CancellationToken::new())),
             next_conn: Arc::new(AtomicU64::new(1)),
@@ -405,51 +419,116 @@ impl TestRelay {
         }
     }
 
-    async fn forward(&self, mut a: Ws, mut b: Ws) {
+    async fn forward(&self, a: Ws, b: Ws) {
         let kill = self.kill_sessions.lock().clone();
-        enum End {
-            A,
-            B,
-            Killed,
+        let (a_sink, a_stream) = a.split();
+        let (b_sink, b_stream) = b.split();
+        let (to_a, a_rx) = mpsc::unbounded_channel::<Out>();
+        let (to_b, b_rx) = mpsc::unbounded_channel::<Out>();
+        let tasks = [
+            tokio::spawn(pump(
+                a_stream,
+                to_b.clone(),
+                to_a.clone(),
+                self.shape,
+                self.forwarded_bytes.clone(),
+            )),
+            tokio::spawn(pump(
+                b_stream,
+                to_a,
+                to_b,
+                self.shape,
+                self.forwarded_bytes.clone(),
+            )),
+            tokio::spawn(drain(a_rx, a_sink)),
+            tokio::spawn(drain(b_rx, b_sink)),
+        ];
+        let aborts: Vec<_> = tasks.iter().map(|t| t.abort_handle()).collect();
+        tokio::select! {
+            _ = futures_util::future::join_all(tasks) => {}
+            _ = kill.cancelled() => {}
+            _ = self.shutdown.cancelled() => {}
         }
-        let end = loop {
-            tokio::select! {
-                m = a.next() => match m {
-                    Some(Ok(Message::Binary(d))) => {
-                        if d.len() > rc_proto::wire::MAX_PACKET { break End::A; }
-                        self.forwarded_bytes.fetch_add(d.len() as u64, Ordering::Relaxed);
-                        if b.send(Message::Binary(d)).await.is_err() { break End::B; }
-                    }
-                    Some(Ok(Message::Text(t))) => {
-                        if matches!(serde_json::from_str::<ClientMsg>(t.as_str()), Ok(ClientMsg::Ping)) {
-                            send_json(&mut a, &ServerMsg::Pong).await;
-                        }
-                    }
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break End::A,
-                    Some(Ok(_)) => {}
-                },
-                m = b.next() => match m {
-                    Some(Ok(Message::Binary(d))) => {
-                        if d.len() > rc_proto::wire::MAX_PACKET { break End::B; }
-                        self.forwarded_bytes.fetch_add(d.len() as u64, Ordering::Relaxed);
-                        if a.send(Message::Binary(d)).await.is_err() { break End::A; }
-                    }
-                    Some(Ok(Message::Text(t))) => {
-                        if matches!(serde_json::from_str::<ClientMsg>(t.as_str()), Ok(ClientMsg::Ping)) {
-                            send_json(&mut b, &ServerMsg::Pong).await;
-                        }
-                    }
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break End::B,
-                    Some(Ok(_)) => {}
-                },
-                _ = kill.cancelled() => break End::Killed,
-                _ = self.shutdown.cancelled() => break End::Killed,
+        for t in aborts {
+            t.abort();
+        }
+    }
+}
+
+enum Out {
+    Msg(tokio::time::Instant, Message),
+    /// Close with 4010 `peer_left` after everything queued before it.
+    PeerLeft,
+}
+
+/// Reads one socket and queues what it sends for the other side, delayed and rate-limited per `shape`.
+async fn pump(
+    mut stream: futures_util::stream::SplitStream<Ws>,
+    other: mpsc::UnboundedSender<Out>,
+    own: mpsc::UnboundedSender<Out>,
+    shape: LinkShape,
+    counter: Arc<AtomicU64>,
+) {
+    let mut link_free = tokio::time::Instant::now();
+    loop {
+        match stream.next().await {
+            Some(Ok(Message::Binary(d))) => {
+                if d.len() > rc_proto::wire::MAX_PACKET {
+                    break;
+                }
+                counter.fetch_add(d.len() as u64, Ordering::Relaxed);
+                let now = tokio::time::Instant::now();
+                let tx = shape
+                    .rate_bps
+                    .map(|r| Duration::from_secs_f64(d.len() as f64 * 8.0 / r as f64))
+                    .unwrap_or_default();
+                link_free = link_free.max(now) + tx;
+                let _ = other.send(Out::Msg(link_free + shape.one_way, Message::Binary(d)));
             }
-        };
-        match end {
-            End::A => close_ws(&mut b, close::PEER_LEFT, "peer_left").await,
-            End::B => close_ws(&mut a, close::PEER_LEFT, "peer_left").await,
-            End::Killed => {}
+            Some(Ok(Message::Text(t))) => {
+                if matches!(
+                    serde_json::from_str::<ClientMsg>(t.as_str()),
+                    Ok(ClientMsg::Ping)
+                ) {
+                    let pong = serde_json::to_string(&ServerMsg::Pong).unwrap();
+                    let _ = own.send(Out::Msg(
+                        tokio::time::Instant::now(),
+                        Message::Text(pong.into()),
+                    ));
+                }
+            }
+            Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+            Some(Ok(_)) => {}
+        }
+    }
+    let _ = other.send(Out::PeerLeft);
+}
+
+/// Writes queued messages to one socket at their delivery time.
+async fn drain(
+    mut rx: mpsc::UnboundedReceiver<Out>,
+    mut sink: futures_util::stream::SplitSink<Ws, Message>,
+) {
+    while let Some(out) = rx.recv().await {
+        match out {
+            Out::Msg(at, m) => {
+                tokio::time::sleep_until(at).await;
+                if sink.send(m).await.is_err() {
+                    return;
+                }
+            }
+            Out::PeerLeft => {
+                let frame = CloseFrame {
+                    code: CloseCode::from(close::PEER_LEFT),
+                    reason: "peer_left".into(),
+                };
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(1),
+                    sink.send(Message::Close(Some(frame))),
+                )
+                .await;
+                return;
+            }
         }
     }
 }
