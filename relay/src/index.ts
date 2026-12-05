@@ -1,5 +1,8 @@
 import { Close, MAX_IDS, VERSION, errorSocket, isId, rateKey } from "./util";
 
+import type { LimitKind } from "./limiter";
+
+export { Limiter } from "./limiter";
 export { Relay } from "./relay";
 
 const CORS = {
@@ -33,6 +36,16 @@ async function presence(url: URL, env: Env): Promise<Response> {
   return json(Object.fromEntries(entries));
 }
 
+/**
+ * Per-IP limit over all ids. Workers Rate Limiting is cheap but approximate per location, so it only sheds floods
+ * early; the per-IP Durable Object makes the limit exact.
+ */
+async function allowed(env: Env, kind: LimitKind, key: string): Promise<boolean> {
+  const coarse = { connect: env.CONNECT_LIMIT, socket: env.SOCKET_LIMIT, presence: env.PRESENCE_LIMIT }[kind];
+  if (!(await coarse.limit({ key })).success) return false;
+  return env.LIMITER.get(env.LIMITER.idFromName(`ip:${key}`)).take(kind);
+}
+
 async function handle(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
@@ -47,7 +60,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
   const ip = request.headers.get("CF-Connecting-IP") ?? "";
   const key = rateKey(ip);
   if (!socket) {
-    if (!(await env.PRESENCE_LIMIT.limit({ key })).success) {
+    if (!(await allowed(env, "presence", key))) {
       return json({ error: "rate_limited" }, 429, { "Retry-After": "60" });
     }
     return presence(url, env);
@@ -56,8 +69,9 @@ async function handle(request: Request, env: Env): Promise<Response> {
   if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
     return new Response("expected a WebSocket upgrade", { status: 426, headers: { Upgrade: "websocket" } });
   }
-  const limiter = url.pathname === "/v1/connect" ? env.CONNECT_LIMIT : env.SOCKET_LIMIT;
-  if (!(await limiter.limit({ key })).success) return errorSocket("rate_limited", Close.RATE_LIMITED);
+  if (!(await allowed(env, url.pathname === "/v1/connect" ? "connect" : "socket", key))) {
+    return errorSocket("rate_limited", Close.RATE_LIMITED);
+  }
   const id = url.searchParams.get("id") ?? "";
   if (!isId(id)) return errorSocket("bad_request", Close.BAD_REQUEST);
   const headers = new Headers({

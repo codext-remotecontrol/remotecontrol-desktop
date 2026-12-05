@@ -424,25 +424,44 @@ describe("sessions", () => {
   });
 
   it("limits each IP over all ids", { timeout: 60_000 }, async () => {
-    // Local rate limit windows are whole minutes; start early in one so the counts don't reset midway.
-    const into = Date.now() % 60_000;
-    if (into > 40_000) await sleep(60_000 - into + 50);
     const ip = "203.0.113.77";
-    for (let i = 0; i < 60; i++) {
-      await (await open(`/v1/connect?id=${randomId()}&name=V&os=linux`, ip)).expectError("offline", 4004);
-    }
-    await (await open(`/v1/connect?id=${randomId()}&name=V&os=linux`, ip)).expectError("rate_limited", 4008);
+    // Token buckets refill while the test runs, so count how many get through before the first refusal.
+    const until = async (attempt: () => Promise<boolean>): Promise<number> => {
+      let ok = 0;
+      while (await attempt()) ok++;
+      return ok;
+    };
+    const connects = await until(async () => {
+      const c = await open(`/v1/connect?id=${randomId()}&name=V&os=linux`, ip);
+      const m = await c.json();
+      await c.closed;
+      return m.code === "offline";
+    });
+    expect(connects).toBeGreaterThanOrEqual(60);
+    expect(connects).toBeLessThanOrEqual(63);
     const hosts: Client[] = [];
-    for (let i = 0; i < 120; i++) hosts.push(await open(`/v1/host?id=${randomId()}`, ip));
+    const sockets = await until(async () => {
+      const h = await open(`/v1/host?id=${randomId()}`, ip);
+      hosts.push(h);
+      return (await h.json()).t === "challenge";
+    });
+    expect(sockets).toBeGreaterThanOrEqual(120);
+    expect(sockets).toBeLessThanOrEqual(126);
     await (await open(`/v1/accept?id=${randomId()}&sid=0000000000000000&sig=x`, ip)).expectError("rate_limited", 4008);
     for (const h of hosts) h.close();
     const p = (from: string) =>
       exports.default.fetch(`${BASE}/v1/presence?ids=123456789`, { headers: { "CF-Connecting-IP": from } });
-    for (let i = 0; i < 30; i++) expect((await p(ip)).status).toBe(200);
-    const r = await p(ip);
-    expect(r.status).toBe(429);
-    expect(await r.json()).toEqual({ error: "rate_limited" });
+    const presences = await until(async () => {
+      const r = await p(ip);
+      const body = (await r.json()) as Record<string, unknown>;
+      if (r.status === 429) expect(body).toEqual({ error: "rate_limited" });
+      return r.status === 200;
+    });
+    expect(presences).toBeGreaterThanOrEqual(30);
+    expect(presences).toBeLessThanOrEqual(32);
     expect((await p("203.0.113.78")).status).toBe(200);
+    // Other IPs, and the same IP over IPv6 in another /48, have their own budgets.
+    await (await open(`/v1/connect?id=${randomId()}&name=V&os=linux`, "2001:db8:5::1")).expectError("offline", 4004);
   });
 
   it("refuses requests from browsers", async () => {
