@@ -78,7 +78,7 @@ export default function HostOverlay() {
         >
           <AlertTriangle className="size-4 shrink-0 text-[#ffb340]" />
           <span className="min-w-0 truncate text-[13px] font-medium" title={shownError}>
-            {t('overlay.error', { message: shownError })}
+            {/screen recording/i.test(shownError) ? t('overlay.errorScreen') : t('overlay.error', { message: shownError })}
           </span>
           <PillButton label={t('common.close')} onClick={() => void hideWindow()}>
             <X className="size-4" />

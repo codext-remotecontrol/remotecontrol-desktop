@@ -347,6 +347,7 @@ const en = {
   'overlay.chat': 'Chat',
   'overlay.collapse': 'Hide chat',
   'overlay.error': 'Sharing stopped: {message}',
+  'overlay.errorScreen': 'Sharing stopped: allow Screen Recording in System Settings.',
 
   'dev.title': 'Developer',
   'dev.incoming': 'Simulate incoming request',
@@ -718,6 +719,7 @@ const de: Record<MessageKey, string> = {
   'overlay.chat': 'Chat',
   'overlay.collapse': 'Chat ausblenden',
   'overlay.error': 'Teilen beendet: {message}',
+  'overlay.errorScreen': 'Teilen beendet: Bildschirmaufnahme in den Systemeinstellungen erlauben.',
 
   'dev.title': 'Entwickler',
   'dev.incoming': 'Eingehende Anfrage simulieren',
