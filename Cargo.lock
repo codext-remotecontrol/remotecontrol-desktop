@@ -4160,6 +4160,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "rc-loadtest"
+version = "2.0.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "bytes",
+ "clap",
+ "futures-util",
+ "parking_lot",
+ "rand 0.8.8",
+ "rc-proto",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "url",
+ "webpki-roots 1.0.12",
+]
+
+[[package]]
 name = "rc-media"
 version = "2.0.0"
 dependencies = [

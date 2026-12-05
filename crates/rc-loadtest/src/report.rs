@@ -1,0 +1,373 @@
+//! Per-generator results and their aggregation over all generators of a run.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+
+use crate::hist::Hist;
+
+/// Timeline grid of the samples (wall clock), so samples of all generators line up.
+pub const SAMPLE_MS: u64 = 5000;
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct Sample {
+    /// Unix ms, a multiple of `SAMPLE_MS`.
+    pub t: u64,
+    pub hosts: i64,
+    pub session_hosts: i64,
+    pub sessions: i64,
+    pub bytes_sent: u64,
+    pub bytes_recv: u64,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Report {
+    pub shard: u32,
+    pub url: String,
+    pub config: serde_json::Value,
+    pub started_ms: u64,
+    pub ramp_start_ms: u64,
+    pub hold_start_ms: u64,
+    pub hold_end_ms: u64,
+    pub ended_ms: u64,
+    pub target_hosts: u64,
+    pub target_sessions: u64,
+    /// Idle hosts connected before the hold window and still on the same socket at its end.
+    pub hosts_survived_hold: u64,
+    /// Sessions paired before the hold window and still on the same sockets at its end.
+    pub sessions_survived_hold: u64,
+    pub counts: BTreeMap<String, u64>,
+    pub hists: BTreeMap<String, Hist>,
+    pub timeline: Vec<Sample>,
+}
+
+#[derive(Default)]
+pub struct Metrics {
+    hists: Mutex<BTreeMap<String, Hist>>,
+    counts: Mutex<BTreeMap<String, u64>>,
+    pub hosts: AtomicI64,
+    pub session_hosts: AtomicI64,
+    pub sessions: AtomicI64,
+    pub bytes_sent: AtomicU64,
+    pub bytes_recv: AtomicU64,
+    pub frames_sent: AtomicU64,
+    pub frames_recv: AtomicU64,
+    pub acks_recv: AtomicU64,
+}
+
+impl Metrics {
+    pub fn count(&self, key: impl AsRef<str>) {
+        let mut c = self.counts.lock();
+        match c.get_mut(key.as_ref()) {
+            Some(v) => *v += 1,
+            None => {
+                c.insert(key.as_ref().to_owned(), 1);
+            }
+        }
+    }
+
+    pub fn hist(&self, key: &str, ms: f64) {
+        let mut h = self.hists.lock();
+        match h.get_mut(key) {
+            Some(v) => v.record(ms),
+            None => h.entry(key.to_owned()).or_default().record(ms),
+        }
+    }
+
+    pub fn sample(&self, t: u64) -> Sample {
+        Sample {
+            t,
+            hosts: self.hosts.load(Ordering::Relaxed),
+            session_hosts: self.session_hosts.load(Ordering::Relaxed),
+            sessions: self.sessions.load(Ordering::Relaxed),
+            bytes_sent: self.bytes_sent.load(Ordering::Relaxed),
+            bytes_recv: self.bytes_recv.load(Ordering::Relaxed),
+        }
+    }
+
+    pub fn counts(&self) -> BTreeMap<String, u64> {
+        let mut c = self.counts.lock().clone();
+        for (k, v) in [
+            ("frames.sent", &self.frames_sent),
+            ("frames.recv", &self.frames_recv),
+            ("frames.acked", &self.acks_recv),
+            ("bytes.sent", &self.bytes_sent),
+            ("bytes.recv", &self.bytes_recv),
+        ] {
+            c.insert(k.into(), v.load(Ordering::Relaxed));
+        }
+        c
+    }
+
+    pub fn count_of(&self, key: &str) -> u64 {
+        self.counts.lock().get(key).copied().unwrap_or(0)
+    }
+
+    pub fn hists(&self) -> BTreeMap<String, Hist> {
+        self.hists.lock().clone()
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct HistSummary {
+    pub n: u64,
+    pub mean: f64,
+    pub p50: f64,
+    pub p95: f64,
+    pub p99: f64,
+    pub max: f64,
+}
+
+impl From<&Hist> for HistSummary {
+    fn from(h: &Hist) -> Self {
+        let r = |v: f64| (v * 10.0).round() / 10.0;
+        HistSummary {
+            n: h.n,
+            mean: r(h.mean()),
+            p50: r(h.quantile(0.5)),
+            p95: r(h.quantile(0.95)),
+            p99: r(h.quantile(0.99)),
+            max: r(h.max),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Summary {
+    pub generators: usize,
+    pub url: String,
+    pub hold_start_ms: u64,
+    pub hold_end_ms: u64,
+    pub target_hosts: u64,
+    pub target_sessions: u64,
+    pub peak_hosts: i64,
+    pub peak_control_sockets: i64,
+    pub peak_sessions: i64,
+    pub peak_sockets: i64,
+    /// Longest stretch (s) with idle hosts >= `goal_hosts` and sessions >= `goal_sessions` at the same time.
+    pub goal_hosts: u64,
+    pub goal_sessions: u64,
+    pub goal_held_s: u64,
+    pub hosts_survived_hold: u64,
+    pub sessions_survived_hold: u64,
+    pub host_connect_success: f64,
+    pub session_pair_success: f64,
+    pub presence_success: f64,
+    /// Bytes the generators received from the relay during the hold window (almost all host -> viewer frames).
+    pub hold_relayed_mbit_per_s: f64,
+    pub counts: BTreeMap<String, u64>,
+    pub latency_ms: BTreeMap<String, HistSummary>,
+    pub timeline: Vec<Sample>,
+}
+
+fn collect(path: &Path, out: &mut Vec<PathBuf>) -> anyhow::Result<()> {
+    if path.is_dir() {
+        for e in std::fs::read_dir(path)? {
+            collect(&e?.path(), out)?;
+        }
+    } else if path.extension().is_some_and(|e| e == "json") {
+        out.push(path.to_owned());
+    }
+    Ok(())
+}
+
+pub fn aggregate(
+    paths: &[PathBuf],
+    goal_hosts: u64,
+    goal_sessions: u64,
+) -> anyhow::Result<Summary> {
+    let mut files = Vec::new();
+    for p in paths {
+        collect(p, &mut files)?;
+    }
+    let mut reports = Vec::new();
+    for f in &files {
+        let r: Report = serde_json::from_slice(&std::fs::read(f)?)
+            .map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?;
+        reports.push(r);
+    }
+    anyhow::ensure!(!reports.is_empty(), "no results found");
+
+    let mut counts = BTreeMap::<String, u64>::new();
+    let mut hists = BTreeMap::<String, Hist>::new();
+    let mut grid = BTreeMap::<u64, Sample>::new();
+    for r in &reports {
+        for (k, v) in &r.counts {
+            *counts.entry(k.clone()).or_default() += v;
+        }
+        for (k, h) in &r.hists {
+            hists.entry(k.clone()).or_default().merge(h);
+        }
+        for s in &r.timeline {
+            let g = grid.entry(s.t).or_insert(Sample {
+                t: s.t,
+                ..Sample::default()
+            });
+            g.hosts += s.hosts;
+            g.session_hosts += s.session_hosts;
+            g.sessions += s.sessions;
+            g.bytes_sent += s.bytes_sent;
+            g.bytes_recv += s.bytes_recv;
+        }
+    }
+    let timeline: Vec<Sample> = grid.into_values().collect();
+
+    let mut goal_held = 0u64;
+    let mut run_start: Option<u64> = None;
+    let mut prev_t = 0u64;
+    for s in &timeline {
+        let ok = s.hosts as u64 >= goal_hosts && s.sessions as u64 >= goal_sessions;
+        if ok && run_start.is_some() && s.t != prev_t + SAMPLE_MS {
+            run_start = None;
+        }
+        if ok {
+            let st = *run_start.get_or_insert(s.t);
+            goal_held = goal_held.max((s.t - st) / 1000);
+        } else {
+            run_start = None;
+        }
+        prev_t = s.t;
+    }
+
+    let hold_start = reports.iter().map(|r| r.hold_start_ms).max().unwrap_or(0);
+    let hold_end = reports.iter().map(|r| r.hold_end_ms).min().unwrap_or(0);
+    let in_hold: Vec<&Sample> = timeline
+        .iter()
+        .filter(|s| s.t >= hold_start && s.t <= hold_end)
+        .collect();
+    let mbit = match (in_hold.first(), in_hold.last()) {
+        (Some(a), Some(b)) if b.t > a.t => {
+            (b.bytes_recv - a.bytes_recv) as f64 * 8.0 / ((b.t - a.t) as f64 / 1000.0) / 1e6
+        }
+        _ => 0.0,
+    };
+    let rate = |ok: &str, attempt: &str| {
+        let a = counts.get(attempt).copied().unwrap_or(0);
+        if a == 0 {
+            0.0
+        } else {
+            counts.get(ok).copied().unwrap_or(0) as f64 / a as f64
+        }
+    };
+    let presence_total: u64 = counts
+        .iter()
+        .filter(|(k, _)| k.starts_with("presence."))
+        .filter(|(k, _)| k.as_str() == "presence.ok" || k.starts_with("presence.fail."))
+        .map(|(_, v)| v)
+        .sum();
+    Ok(Summary {
+        generators: reports.len(),
+        url: reports[0].url.clone(),
+        hold_start_ms: hold_start,
+        hold_end_ms: hold_end,
+        target_hosts: reports.iter().map(|r| r.target_hosts).sum(),
+        target_sessions: reports.iter().map(|r| r.target_sessions).sum(),
+        peak_hosts: timeline.iter().map(|s| s.hosts).max().unwrap_or(0),
+        peak_control_sockets: timeline
+            .iter()
+            .map(|s| s.hosts + s.session_hosts)
+            .max()
+            .unwrap_or(0),
+        peak_sessions: timeline.iter().map(|s| s.sessions).max().unwrap_or(0),
+        peak_sockets: timeline
+            .iter()
+            .map(|s| s.hosts + s.session_hosts + 2 * s.sessions)
+            .max()
+            .unwrap_or(0),
+        goal_hosts,
+        goal_sessions,
+        goal_held_s: goal_held,
+        hosts_survived_hold: reports.iter().map(|r| r.hosts_survived_hold).sum(),
+        sessions_survived_hold: reports.iter().map(|r| r.sessions_survived_hold).sum(),
+        host_connect_success: rate("host.ok", "host.attempt"),
+        session_pair_success: rate("session.ok", "session.attempt"),
+        presence_success: if presence_total == 0 {
+            0.0
+        } else {
+            counts.get("presence.ok").copied().unwrap_or(0) as f64 / presence_total as f64
+        },
+        hold_relayed_mbit_per_s: (mbit * 10.0).round() / 10.0,
+        counts,
+        latency_ms: hists
+            .iter()
+            .map(|(k, h)| (k.clone(), HistSummary::from(h)))
+            .collect(),
+        timeline,
+    })
+}
+
+pub fn markdown(s: &Summary) -> String {
+    let mut o = String::new();
+    let pct = |v: f64| format!("{:.3} %", v * 100.0);
+    let _ = writeln!(o, "## Relay load test: {}\n", s.url);
+    let _ = writeln!(o, "| | |\n|---|---|");
+    let _ = writeln!(o, "| Generators | {} |", s.generators);
+    let _ = writeln!(
+        o,
+        "| Idle hosts (target / peak concurrent) | {} / {} |",
+        s.target_hosts, s.peak_hosts
+    );
+    let _ = writeln!(
+        o,
+        "| Control sockets incl. session hosts (peak) | {} |",
+        s.peak_control_sockets
+    );
+    let _ = writeln!(
+        o,
+        "| Active sessions (target / peak) | {} / {} |",
+        s.target_sessions, s.peak_sessions
+    );
+    let _ = writeln!(o, "| WebSockets open (peak) | {} |", s.peak_sockets);
+    let _ = writeln!(
+        o,
+        "| Held >= {} hosts and >= {} sessions | {} s |",
+        s.goal_hosts, s.goal_sessions, s.goal_held_s
+    );
+    let hold_s = s.hold_end_ms.saturating_sub(s.hold_start_ms) / 1000;
+    let _ = writeln!(
+        o,
+        "| Hosts up for the whole hold window ({hold_s} s) | {} |",
+        s.hosts_survived_hold
+    );
+    let _ = writeln!(
+        o,
+        "| Sessions up for the whole hold window | {} |",
+        s.sessions_survived_hold
+    );
+    let _ = writeln!(
+        o,
+        "| Host connect+auth success | {} |",
+        pct(s.host_connect_success)
+    );
+    let _ = writeln!(
+        o,
+        "| Session pairing success | {} |",
+        pct(s.session_pair_success)
+    );
+    let _ = writeln!(o, "| Presence success | {} |", pct(s.presence_success));
+    let _ = writeln!(
+        o,
+        "| Traffic out of the relay during hold | {} Mbit/s |",
+        s.hold_relayed_mbit_per_s
+    );
+    let _ = writeln!(
+        o,
+        "\n| Latency (ms) | n | p50 | p95 | p99 | max |\n|---|---|---|---|---|---|"
+    );
+    for (k, h) in &s.latency_ms {
+        let _ = writeln!(
+            o,
+            "| {k} | {} | {} | {} | {} | {} |",
+            h.n, h.p50, h.p95, h.p99, h.max
+        );
+    }
+    let _ = writeln!(o, "\n| Counter | value |\n|---|---|");
+    for (k, v) in &s.counts {
+        let _ = writeln!(o, "| {k} | {v} |");
+    }
+    o
+}

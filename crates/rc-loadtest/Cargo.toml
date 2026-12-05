@@ -1,0 +1,33 @@
+[package]
+name = "rc-loadtest"
+description = "Load generator for the relay: idle hosts, paired sessions with traffic, presence queries"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "rc-loadtest"
+path = "src/main.rs"
+
+[dependencies]
+rc-proto.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+bytes.workspace = true
+sha2.workspace = true
+rand.workspace = true
+url = { workspace = true, features = ["serde"] }
+anyhow.workspace = true
+parking_lot.workspace = true
+clap = { version = "4", features = ["derive"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+webpki-roots = "1"
