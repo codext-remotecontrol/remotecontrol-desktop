@@ -610,9 +610,10 @@ pub async fn run(args: RunArgs) -> anyhow::Result<()> {
     let hold_start = ramp_start + args.ramp * 1000;
     let hold_end = hold_start + args.hold * 1000;
     let local_start = ramp_start.max(now_ms());
-    // A late generator ramps faster so it is complete when the hold window starts.
+    // Opens everything in the first 90 % of the ramp, so sockets are up when the hold window starts; a late
+    // generator ramps faster.
     let ramp_end = hold_start.max(local_start + args.ramp * 250);
-    let span = ramp_end - local_start;
+    let span = (ramp_end - local_start) * 9 / 10;
 
     let (stop_tx, stop) = watch::channel(false);
     let ctx = Arc::new(Ctx {

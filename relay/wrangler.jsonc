@@ -30,13 +30,13 @@
     "logs": { "enabled": true, "invocation_logs": false }
   },
   "env": {
-    // Load-test copy (`wrangler deploy --env loadtest`, .github/workflows/loadtest.yml): the same code on
-    // workers.dev with the per-IP limits multiplied by IP_LIMIT_FACTOR, so a few load generators can open many
-    // sockets. Production sets no factor and keeps the limits above.
+    // Load-test copy (`wrangler deploy --env loadtest`, .github/workflows/loadtest.yml): the same code under
+    // another name and host, with the per-IP limits multiplied by IP_LIMIT_FACTOR so a few load generators can open
+    // many sockets. Production sets no factor and keeps the limits above.
     "loadtest": {
       "name": "rc-relay-loadtest",
-      "workers_dev": true,
-      "routes": [],
+      "workers_dev": false,
+      "routes": [{ "pattern": "rc-relay-loadtest.codext.de", "custom_domain": true }],
       "vars": { "IP_LIMIT_FACTOR": "1000" },
       "durable_objects": {
         "bindings": [

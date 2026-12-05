@@ -1,0 +1,229 @@
+name: Relay load test
+
+# Deploys the relay as rc-relay-loadtest (relay/wrangler.jsonc env "loadtest"), runs rc-loadtest generators
+# against it, aggregates their results and deletes the staging worker again. Method: docs/SCALING.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      generators:
+        description: Generator jobs
+        default: "20"
+      hosts:
+        description: Idle hosts per generator
+        default: "5250"
+      sessions:
+        description: Active sessions per generator
+        default: "55"
+      ramp:
+        description: Ramp (s)
+        default: "600"
+      hold:
+        description: Hold after the ramp (s)
+        default: "420"
+      fps:
+        description: Frames per second per session (host -> viewer)
+        default: "30"
+      frame_bytes:
+        description: Frame size (bytes)
+        default: "8192"
+      presence_every:
+        description: Seconds between presence queries per generator (0 = none)
+        default: "10"
+      goal_hosts:
+        description: Idle hosts that count as reached
+        default: "100000"
+      goal_sessions:
+        description: Sessions that count as reached
+        default: "1000"
+      keep_worker:
+        description: Keep the staging worker afterwards
+        type: boolean
+        default: false
+  push:
+    branches: [scale]
+    paths: [.github/workflows/loadtest.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: relay-loadtest
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  WORKER: rc-relay-loadtest
+  STAGING_URL: wss://rc-relay-loadtest.codext.de
+  PRODUCTION_HEALTH: https://rc-relay.codext.de/v1/health
+
+jobs:
+  build:
+    name: Build generator
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: loadtest
+      - run: cargo build --release --locked -p rc-loadtest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rc-loadtest
+          path: target/release/rc-loadtest
+          retention-days: 1
+
+  deploy:
+    name: Deploy staging worker
+    needs: build
+    runs-on: ubuntu-24.04
+    outputs:
+      start_at: ${{ steps.plan.outputs.start_at }}
+      shards: ${{ steps.plan.outputs.shards }}
+    defaults:
+      run:
+        working-directory: relay
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: relay/package-lock.json
+      - run: npm ci
+      - name: Deploy (env loadtest only)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          npx wrangler deploy --env loadtest | tee "$RUNNER_TEMP/deploy.log"
+          grep -q "Uploaded $WORKER " "$RUNNER_TEMP/deploy.log"
+      - name: Wait for the staging relay
+        run: |
+          health="https://${STAGING_URL#wss://}/v1/health"
+          for _ in $(seq 60); do
+            if curl -fsS "$health"; then exit 0; fi
+            sleep 5
+          done
+          exit 1
+      - id: plan
+        env:
+          GENERATORS: ${{ inputs.generators }}
+        run: |
+          echo "start_at=$(( ($(date +%s) + 150) / 5 * 5 ))" >> "$GITHUB_OUTPUT"
+          echo "shards=$(jq -cn --argjson n "$GENERATORS" '[range($n)]')" >> "$GITHUB_OUTPUT"
+
+  load:
+    name: Generator ${{ matrix.shard }}
+    needs: deploy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.deploy.outputs.shards) }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rc-loadtest
+      - name: Tune the runner
+        run: |
+          chmod +x rc-loadtest
+          sudo sysctl -q -w net.ipv4.ip_local_port_range="1024 65535" net.ipv4.tcp_tw_reuse=1
+          nproc; free -m; ulimit -Hn
+      - name: Run
+        env:
+          SHARD: ${{ matrix.shard }}
+          START_AT: ${{ needs.deploy.outputs.start_at }}
+          HOSTS: ${{ inputs.hosts }}
+          SESSIONS: ${{ inputs.sessions }}
+          RAMP: ${{ inputs.ramp }}
+          HOLD: ${{ inputs.hold }}
+          FPS: ${{ inputs.fps }}
+          FRAME_BYTES: ${{ inputs.frame_bytes }}
+          PRESENCE_EVERY: ${{ inputs.presence_every }}
+        run: |
+          ulimit -n "$(ulimit -Hn)"
+          health=()
+          if [ "$SHARD" = 0 ]; then health=(--health-url "$PRODUCTION_HEALTH"); fi
+          ./rc-loadtest run --url "$STAGING_URL" --shard "$SHARD" --hosts "$HOSTS" --sessions "$SESSIONS" \
+            --start-at "$START_AT" --ramp "$RAMP" --hold "$HOLD" --fps "$FPS" --frame-bytes "$FRAME_BYTES" \
+            --presence-every "$PRESENCE_EVERY" --id-base "$(( GITHUB_RUN_ID % 900000000 ))" "${health[@]}" \
+            --out "result-$SHARD.json" &
+          pid=$!
+          peak=0
+          while kill -0 "$pid" 2>/dev/null; do
+            rss=$(ps -o rss= -p "$pid" 2>/dev/null || echo 0)
+            [ "${rss:-0}" -gt "$peak" ] && peak=$rss
+            sleep 5
+          done
+          wait "$pid"
+          echo "peak RSS $(( peak / 1024 )) MiB, load $(cut -d' ' -f1-3 /proc/loadavg)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-${{ matrix.shard }}
+          path: result-${{ matrix.shard }}.json
+          if-no-files-found: warn
+          retention-days: 3
+
+  report:
+    name: Aggregate
+    needs: [deploy, load]
+    if: always() && github.event_name == 'workflow_dispatch' && needs.deploy.result == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rc-loadtest
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: result-*
+          path: results
+          merge-multiple: true
+      - env:
+          GOAL_HOSTS: ${{ inputs.goal_hosts }}
+          GOAL_SESSIONS: ${{ inputs.goal_sessions }}
+        run: |
+          chmod +x rc-loadtest
+          ./rc-loadtest aggregate results --goal-hosts "$GOAL_HOSTS" --goal-sessions "$GOAL_SESSIONS" \
+            --json results/summary.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loadtest-results
+          path: results
+          retention-days: 90
+
+  cleanup:
+    name: Delete staging worker
+    needs: [deploy, load, report]
+    if: always() && github.event_name == 'workflow_dispatch' && !inputs.keep_worker
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: relay/package-lock.json
+      - run: npm ci
+        working-directory: relay
+      # Outside the relay directory, so only the worker named here can be meant.
+      - name: Delete
+        working-directory: ${{ runner.temp }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          test "$WORKER" = rc-relay-loadtest
+          "$GITHUB_WORKSPACE/relay/node_modules/.bin/wrangler" delete "$WORKER" --force
+      - name: Production still healthy
+        run: curl -fsS "$PRODUCTION_HEALTH"
