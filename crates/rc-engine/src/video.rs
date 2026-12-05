@@ -3,10 +3,12 @@
 //! ```text
 //! webcodecs: [u32 seq][u8 flags: bit0 = key][3 x u8 0][u64 ts_us][H.264 Annex B ...]
 //! native:    [u32 seq][u8 flags: bit1 = i420 (bit0 = key)][3 x u8 0][u64 ts_us][u32 width][u32 height][Y][U][V]
+//! audio:     [u32 seq][u8 flags: bit2 = opus][3 x u8 0][u64 ts_us][one Opus packet, 20 ms, 48 kHz]
 //! ```
 
 pub const FLAG_KEY: u8 = 1;
 pub const FLAG_I420: u8 = 2;
+pub const FLAG_OPUS: u8 = 4;
 pub const WEBCODECS_HEADER: usize = 16;
 pub const NATIVE_HEADER: usize = 24;
 
@@ -39,12 +41,25 @@ pub fn native_packet(
     b
 }
 
+/// One Opus packet for the video channel (audio has its own sequence numbers).
+pub fn audio_packet(seq: u32, ts_us: u64, opus: &[u8]) -> Vec<u8> {
+    let mut b = Vec::with_capacity(WEBCODECS_HEADER + opus.len());
+    b.extend_from_slice(&seq.to_le_bytes());
+    b.push(FLAG_OPUS);
+    b.extend_from_slice(&[0, 0, 0]);
+    b.extend_from_slice(&ts_us.to_le_bytes());
+    b.extend_from_slice(opus);
+    b
+}
+
 /// Parsed header of a video channel buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VideoHeader {
     pub seq: u32,
     pub key: bool,
     pub i420: bool,
+    /// An Opus audio packet, not video.
+    pub audio: bool,
     pub ts_us: u64,
     /// Only for I420 buffers.
     pub size: Option<(u32, u32)>,
@@ -73,6 +88,7 @@ pub fn parse_header(b: &[u8]) -> Option<VideoHeader> {
         seq,
         key: flags & FLAG_KEY != 0,
         i420,
+        audio: flags & FLAG_OPUS != 0,
         ts_us,
         size,
         payload_offset,
@@ -106,5 +122,13 @@ mod tests {
         let h = parse_header(&n).unwrap();
         assert_eq!(h.size, Some((4, 2)));
         assert!(parse_header(&n[..20]).is_none());
+
+        let a = audio_packet(3, 20_000, &[9, 9]);
+        let h = parse_header(&a).unwrap();
+        assert!(h.audio && !h.i420 && !h.key);
+        assert_eq!(
+            (h.seq, h.ts_us, &a[h.payload_offset..]),
+            (3, 20_000, &[9u8, 9][..])
+        );
     }
 }

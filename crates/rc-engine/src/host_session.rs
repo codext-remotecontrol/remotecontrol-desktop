@@ -200,6 +200,20 @@ fn spawn_cursor(platform: &Platform, outbox: Outbox, shared: Arc<Shared>) {
     }
 }
 
+fn sync_audio(
+    audio: &mut Option<crate::audio::AudioStream>,
+    want: bool,
+    platform: &Platform,
+    outbox: &Outbox,
+    epoch: Instant,
+) {
+    if want && audio.is_none() {
+        *audio = Some(crate::audio::start(platform, outbox.clone(), epoch));
+    } else if !want {
+        *audio = None;
+    }
+}
+
 fn finite01(v: f32) -> Option<f32> {
     v.is_finite().then(|| v.clamp(0.0, 1.0))
 }
@@ -266,9 +280,13 @@ pub(crate) async fn run(
     });
     let pipeline = Pipeline::new(active_id, Quality::Balanced, channel.stats.clone());
     let (fatal_tx, mut fatal_rx) = mpsc::unbounded_channel::<String>();
-    pipeline.spawn(platform.clone(), outbox.clone(), Instant::now(), move |e| {
+    let epoch = Instant::now();
+    pipeline.spawn(platform.clone(), outbox.clone(), epoch, move |e| {
         let _ = fatal_tx.send(e);
     });
+    // Audio runs while the viewer wants it and may have it.
+    let mut audio_wanted = false;
+    let mut audio: Option<crate::audio::AudioStream> = None;
     spawn_cursor(&platform, outbox.clone(), shared.clone());
     let input = InputWorker::spawn(&platform, shared.clone());
     let clip = ClipSync::new(platform.clipboard.clone(), info.permissions.clipboard);
@@ -344,6 +362,10 @@ pub(crate) async fn run(
                         files.on_path_failure();
                     }
                 }
+                Some(ChannelEvent::Msg(Msg::SetAudio { enabled })) => {
+                    audio_wanted = enabled;
+                    sync_audio(&mut audio, audio_wanted && info.permissions.audio, &platform, &outbox, epoch);
+                }
                 Some(ChannelEvent::Msg(m)) => {
                     if let Some(r) = handle_msg(m, &info, &platform, &shared, &pipeline, &mut aimd, &input, &clip,
                         &mut files, &outbox, &inner, downloads.as_deref()).await {
@@ -368,6 +390,7 @@ pub(crate) async fn run(
                             files.cancel_all();
                         }
                         clip.set_enabled(p.clipboard);
+                        sync_audio(&mut audio, audio_wanted && p.audio, &platform, &outbox, epoch);
                         inner.update_session(&info);
                     }
                 }
@@ -400,6 +423,7 @@ pub(crate) async fn run(
     };
 
     pipeline.stop();
+    drop(audio);
     shared.stop.store(true, Ordering::Relaxed);
     clip.stop();
     input.send(InputCmd::ReleaseAll);

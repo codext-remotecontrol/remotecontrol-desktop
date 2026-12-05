@@ -379,6 +379,12 @@ pub enum Codec {
     H264,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AudioCodec {
+    Opus,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostDetails {
@@ -419,6 +425,12 @@ pub enum SessionEvent {
     },
     Host(HostDetails),
     VideoConfig(VideoConfig),
+    /// The host sends sound; packets arrive on the video channel (flag bit2).
+    AudioConfig {
+        sample_rate: u32,
+        channels: u8,
+        codec: AudioCodec,
+    },
     CursorPos {
         x: f32,
         y: f32,
@@ -608,6 +620,19 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&e).unwrap(),
             json!({"type":"status","status":"closed","reason":"x","code":"host-key-changed"})
+        );
+    }
+
+    #[test]
+    fn audio_config_shape() {
+        let e = SessionEvent::AudioConfig {
+            sample_rate: 48_000,
+            channels: 2,
+            codec: AudioCodec::Opus,
+        };
+        assert_eq!(
+            serde_json::to_value(&e).unwrap(),
+            json!({"type":"audio-config","sampleRate":48000,"channels":2,"codec":"opus"})
         );
     }
 

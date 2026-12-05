@@ -101,6 +101,9 @@ struct ViewState {
     code: Option<CloseCode>,
     reason: Option<String>,
     stats: Option<SessionEvent>,
+    /// The viewer asked for sound (kept across reconnects).
+    audio_on: bool,
+    audio_config: Option<SessionEvent>,
 }
 
 struct Shared {
@@ -208,6 +211,8 @@ impl ViewerSession {
                     code: None,
                     reason: None,
                     stats: None,
+                    audio_on: false,
+                    audio_config: None,
                 },
                 events: None,
                 video: None,
@@ -829,6 +834,7 @@ struct Live {
     dialing: bool,
     candidates: Vec<std::net::SocketAddr>,
     redial: Redial,
+    audio_seq: u32,
 }
 
 /// When to try the direct link again after it failed or died: 2 s, 5 s, 15 s, then every 60 s. The sequence starts
@@ -921,6 +927,7 @@ impl Live {
             dialing: false,
             candidates: Vec::new(),
             redial: Redial::default(),
+            audio_seq: 0,
         }
     }
 
@@ -935,6 +942,9 @@ impl Live {
                 max_fps: self.opts.max_fps.min(255) as u8,
             })
             .await;
+        if self.me.shared.lock().state.audio_on {
+            self.outbox.send(Msg::SetAudio { enabled: true }).await;
+        }
         if self.opts.decode_mode == DecodeMode::Native {
             self.set_mode(DecodeMode::Native).await;
         }
@@ -1127,6 +1137,24 @@ impl Live {
                 }));
             }
             Msg::EncoderInfo { name } => self.encoder = name,
+            Msg::AudioConfig {
+                sample_rate,
+                channels,
+            } => {
+                let ev = SessionEvent::AudioConfig {
+                    sample_rate,
+                    channels,
+                    codec: AudioCodec::Opus,
+                };
+                self.me.shared.lock().state.audio_config = Some(ev.clone());
+                self.me.emit(ev);
+            }
+            Msg::AudioFrame { ts_us, opus } => {
+                if let Some(sink) = self.me.video_sink() {
+                    sink(video::audio_packet(self.audio_seq, ts_us, &opus));
+                    self.audio_seq = self.audio_seq.wrapping_add(1);
+                }
+            }
             Msg::CursorPos { x, y, visible } => {
                 self.me.emit(SessionEvent::CursorPos { x, y, visible })
             }
@@ -1232,6 +1260,10 @@ impl Live {
                 if !self.host.displays.is_empty() {
                     self.emit_host();
                 }
+                let audio = self.me.shared.lock().state.audio_config.clone();
+                if let Some(ev) = audio {
+                    self.me.emit(ev);
+                }
             }
             ViewerCmd::KillDirect => self.channel.kill_direct(),
             ViewerCmd::RetryWithPassword(_) | ViewerCmd::AcceptHostKey => {}
@@ -1299,6 +1331,7 @@ impl Live {
             }
             SessionCommand::DecodeMode { mode } => self.set_mode(mode).await,
             SessionCommand::Audio { enabled } => {
+                self.me.shared.lock().state.audio_on = enabled;
                 self.outbox.send(Msg::SetAudio { enabled }).await;
             }
             SessionCommand::ClipboardSync { enabled } => {

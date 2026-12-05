@@ -9,8 +9,8 @@ use rc_media::synthetic::{
     InputEvent as RecordedInput, RecordingInjector, SyntheticCapturer, SyntheticCursor,
 };
 use rc_media::{
-    CaptureOptions, Captured, Capturer, CursorTracker, DecodedFrame, DisplayInfo, EncodedFrame,
-    EncoderConfig, FrameRef, InputInjector, MediaError, VideoDecoder, VideoEncoder,
+    AudioCapturer, CaptureOptions, Captured, Capturer, CursorTracker, DecodedFrame, DisplayInfo,
+    EncodedFrame, EncoderConfig, FrameRef, InputInjector, MediaError, VideoDecoder, VideoEncoder,
 };
 
 type MResult<T> = rc_media::Result<T>;
@@ -46,6 +46,8 @@ pub struct Platform {
     pub open_decoder: Factory<Box<dyn VideoDecoder>>,
     pub open_injector: Factory<Box<dyn InputInjector>>,
     pub open_cursor_tracker: Factory<Box<dyn CursorTracker>>,
+    /// System sound, 48 kHz stereo f32.
+    pub open_audio_capturer: Factory<Box<dyn AudioCapturer>>,
     pub clipboard: Arc<dyn ClipboardAccess>,
     pub device_name: Arc<dyn Fn() -> String + Send + Sync>,
 }
@@ -66,6 +68,7 @@ impl Platform {
             open_decoder: Arc::new(rc_media::open_decoder),
             open_injector: Arc::new(rc_media::open_injector),
             open_cursor_tracker: Arc::new(rc_media::open_cursor_tracker),
+            open_audio_capturer: Arc::new(rc_media::open_audio_capturer),
             clipboard: Arc::new(SystemClipboard::default()),
             device_name: Arc::new(rc_media::device_name),
         }
@@ -134,6 +137,9 @@ impl Platform {
             }),
             open_cursor_tracker: Arc::new(|| {
                 Ok(Box::new(SyntheticCursor::default()) as Box<dyn CursorTracker>)
+            }),
+            open_audio_capturer: Arc::new(|| {
+                Ok(Box::new(SyntheticAudio::new()) as Box<dyn AudioCapturer>)
             }),
             clipboard: handles.clipboard.clone(),
             device_name: Arc::new(move || name.clone()),
@@ -254,6 +260,45 @@ impl Capturer for SynthCapture {
             *self.counter.lock() += 1;
         }
         Ok(r)
+    }
+}
+
+/// A 440 Hz (left) / 660 Hz (right) tone delivered in real time, like a sound card.
+struct SyntheticAudio {
+    start: Instant,
+    produced: u64,
+}
+
+impl SyntheticAudio {
+    fn new() -> Self {
+        Self {
+            start: Instant::now(),
+            produced: 0,
+        }
+    }
+}
+
+impl AudioCapturer for SyntheticAudio {
+    fn read(&mut self, out: &mut Vec<f32>, timeout: Duration) -> MResult<usize> {
+        let rate = rc_media::AUDIO_SAMPLE_RATE as u64;
+        let deadline = Instant::now() + timeout;
+        loop {
+            let due = (self.start.elapsed().as_secs_f64() * rate as f64) as u64;
+            let n = due.saturating_sub(self.produced);
+            if n > 0 {
+                for i in self.produced..self.produced + n {
+                    let t = i as f32 / rate as f32;
+                    out.push((t * 440.0 * std::f32::consts::TAU).sin() * 0.25);
+                    out.push((t * 660.0 * std::f32::consts::TAU).sin() * 0.25);
+                }
+                self.produced += n;
+                return Ok(n as usize);
+            }
+            if Instant::now() >= deadline {
+                return Ok(0);
+            }
+            std::thread::sleep(Duration::from_millis(5).min(deadline - Instant::now()));
+        }
     }
 }
 

@@ -2,6 +2,7 @@
 //! computer), and the transports between them (relay, LAN, Tailscale). See `README.md` for the API overview.
 
 pub mod api;
+mod audio;
 mod channel;
 mod clipsync;
 mod direct;
