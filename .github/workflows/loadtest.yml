@@ -84,6 +84,7 @@ jobs:
     outputs:
       start_at: ${{ steps.plan.outputs.start_at }}
       shards: ${{ steps.plan.outputs.shards }}
+      addrs: ${{ steps.plan.outputs.addrs }}
     defaults:
       run:
         working-directory: relay
@@ -104,18 +105,26 @@ jobs:
         run: |
           npx wrangler deploy --env loadtest | tee "$RUNNER_TEMP/deploy.log"
           grep -q "Uploaded $WORKER " "$RUNNER_TEMP/deploy.log"
+      # A resolver may still hand out the zone's old wildcard record for the new host for a few minutes: wait
+      # until the host answers, then give the generators the addresses that do.
       - name: Wait for the staging relay
         run: |
-          health="https://${STAGING_URL#wss://}/v1/health"
-          for _ in $(seq 60); do
-            if curl -fsS "$health"; then exit 0; fi
+          host="${STAGING_URL#wss://}"
+          for _ in $(seq 90); do
+            if curl -fsS "https://$host/v1/health"; then break; fi
             sleep 5
           done
-          exit 1
+          addrs=()
+          for ip in $(getent ahostsv4 "$host" | awk '{print $1}' | sort -u); do
+            if curl -fsS --resolve "$host:443:$ip" "https://$host/v1/health" >/dev/null; then addrs+=("$ip"); fi
+          done
+          test "${#addrs[@]}" -gt 0
+          echo "ADDRS=$(IFS=,; echo "${addrs[*]}")" >> "$GITHUB_ENV"
       - id: plan
         env:
           GENERATORS: ${{ inputs.generators }}
         run: |
+          echo "addrs=$ADDRS" >> "$GITHUB_OUTPUT"
           echo "start_at=$(( ($(date +%s) + 150) / 5 * 5 ))" >> "$GITHUB_OUTPUT"
           echo "shards=$(jq -cn --argjson n "$GENERATORS" '[range($n)]')" >> "$GITHUB_OUTPUT"
 
@@ -141,6 +150,7 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
           START_AT: ${{ needs.deploy.outputs.start_at }}
+          ADDRS: ${{ needs.deploy.outputs.addrs }}
           HOSTS: ${{ inputs.hosts }}
           SESSIONS: ${{ inputs.sessions }}
           RAMP: ${{ inputs.ramp }}
@@ -152,7 +162,7 @@ jobs:
           ulimit -n "$(ulimit -Hn)"
           health=()
           if [ "$SHARD" = 0 ]; then health=(--health-url "$PRODUCTION_HEALTH"); fi
-          ./rc-loadtest run --url "$STAGING_URL" --shard "$SHARD" --hosts "$HOSTS" --sessions "$SESSIONS" \
+          ./rc-loadtest run --url "$STAGING_URL" --addrs "$ADDRS" --shard "$SHARD" --hosts "$HOSTS" --sessions "$SESSIONS" \
             --start-at "$START_AT" --ramp "$RAMP" --hold "$HOLD" --fps "$FPS" --frame-bytes "$FRAME_BYTES" \
             --presence-every "$PRESENCE_EVERY" --id-base "$(( GITHUB_RUN_ID % 900000000 ))" "${health[@]}" \
             --out "result-$SHARD.json" &

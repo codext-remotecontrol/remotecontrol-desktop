@@ -592,14 +592,44 @@ async fn health(ctx: Arc<Ctx>, target: Target, every: Duration) {
     }
 }
 
+/// The relay's addresses that answer `/v1/health`. Resolvers may still hand out an old record for a fresh host
+/// name for a few minutes, so this re-resolves until one answers.
+async fn healthy_target(
+    url: &Url,
+    addrs: &[IpAddr],
+    tls: &Arc<rustls::ClientConfig>,
+) -> anyhow::Result<Target> {
+    let deadline = Instant::now() + Duration::from_secs(300);
+    loop {
+        let mut target = Target::resolve(url, addrs).await?;
+        let mut good = Vec::new();
+        for (n, addr) in target.addrs.clone().into_iter().enumerate() {
+            match net::http_get(&target, tls, n, "/v1/health").await {
+                Ok((200, _)) => good.push(addr),
+                other => eprintln!("{addr}: no health ({:?})", other.map(|(s, _)| s)),
+            }
+        }
+        if !good.is_empty() {
+            target.addrs = good;
+            return Ok(target);
+        }
+        anyhow::ensure!(
+            Instant::now() < deadline,
+            "{url} is not healthy at {:?}",
+            target.addrs
+        );
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
 pub async fn run(args: RunArgs) -> anyhow::Result<()> {
     let started = now_ms();
-    let target = Target::resolve(&args.url, &args.addrs).await?;
+    let tls = net::tls_config();
+    let target = healthy_target(&args.url, &args.addrs, &tls).await?;
     let health_target = match &args.health_url {
         Some(u) => Some(Target::resolve(u, &[]).await?),
         None => None,
     };
-    let tls = net::tls_config();
     let relay_host = target.relay_host();
     eprintln!(
         "shard {}: {} hosts, {} sessions against {} ({:?})",
