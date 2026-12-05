@@ -7,12 +7,14 @@ const here = dirname(fileURLToPath(import.meta.url))
 const out = resolve(process.env.OUT ?? resolve(here, '../../../docs/screenshots'))
 const base = process.env.BASE ?? 'http://localhost:5180/'
 const only = process.argv.slice(2)
+// Captured from real sessions with the synthetic test host (examples/test_host.rs); only replaced when named.
+const real = new Set(['session-connected', 'session-stats', 'session-files', 'session-remote-files', 'session-chat'])
 mkdirSync(out, { recursive: true })
 
 const browser = await chromium.launch({ channel: process.env.PW_CHANNEL ?? 'chrome' })
 
 async function shot(name, { url, width = 900, height = 600, wait = 900, run, transparent = false, scheme = 'light' }) {
-  if (only.length && !only.includes(name)) return
+  if (only.length ? !only.includes(name) : real.has(name)) return
   const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 2, colorScheme: scheme })
   const page = await ctx.newPage()
   const errors = []
