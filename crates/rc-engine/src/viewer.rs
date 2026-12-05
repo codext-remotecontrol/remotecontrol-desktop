@@ -815,6 +815,38 @@ struct Live {
     bytes_at: u64,
     last_stats: Instant,
     dialing: bool,
+    candidates: Vec<std::net::SocketAddr>,
+    redial: Redial,
+}
+
+/// When to try the direct link again after it failed or died: 2 s, 5 s, 15 s, then every 60 s. The sequence starts
+/// over once a direct link lived for a minute.
+#[derive(Default)]
+struct Redial {
+    attempt: u32,
+    next: Option<Instant>,
+    up_since: Option<Instant>,
+}
+
+impl Redial {
+    const STEPS: [u64; 4] = [2, 5, 15, 60];
+
+    fn schedule(&mut self) {
+        if self
+            .up_since
+            .take()
+            .is_some_and(|t| t.elapsed() >= Duration::from_secs(60))
+        {
+            self.attempt = 0;
+        }
+        let secs = Self::STEPS[(self.attempt as usize).min(Self::STEPS.len() - 1)];
+        self.attempt += 1;
+        self.next = Some(Instant::now() + Duration::from_secs(secs));
+    }
+
+    fn due(&self) -> bool {
+        self.next.is_some_and(|t| Instant::now() >= t)
+    }
 }
 
 impl Live {
@@ -875,6 +907,8 @@ impl Live {
             bytes_at: 0,
             last_stats: Instant::now(),
             dialing: false,
+            candidates: Vec::new(),
+            redial: Redial::default(),
         }
     }
 
@@ -895,7 +929,7 @@ impl Live {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         tick.tick().await;
-        let (dial_tx, mut dial_rx) = mpsc::unbounded_channel::<()>();
+        let (dial_tx, mut dial_rx) = mpsc::unbounded_channel::<bool>();
         let result = loop {
             tokio::select! {
                 ev = events.recv() => match ev {
@@ -911,6 +945,9 @@ impl Live {
                         if fallback {
                             self.files.on_path_failure();
                             self.outbox.send(Msg::RequestKeyframe).await;
+                            if self.redial.next.is_none() && !self.dialing && !self.candidates.is_empty() {
+                                self.redial.schedule();
+                            }
                         }
                     }
                     Some(ChannelEvent::Msg(m)) => {
@@ -931,8 +968,22 @@ impl Live {
                         }
                     }
                 },
-                Some(()) = dial_rx.recv() => self.dialing = false,
-                _ = tick.tick() => self.stats(),
+                Some(ok) = dial_rx.recv() => {
+                    self.dialing = false;
+                    if ok {
+                        self.redial.up_since = Some(Instant::now());
+                        self.redial.next = None;
+                    } else {
+                        self.redial.schedule();
+                    }
+                }
+                _ = tick.tick() => {
+                    self.stats();
+                    if self.redial.due() && !self.dialing && self.path == PathKind::Relay {
+                        self.redial.next = None;
+                        self.start_dial(&dial_tx);
+                    }
+                }
             }
         };
         self.clip.stop();
@@ -1018,7 +1069,19 @@ impl Live {
         self.me.emit(SessionEvent::Host(h));
     }
 
-    async fn on_msg(&mut self, m: Msg, dial_tx: &mpsc::UnboundedSender<()>) -> Option<Closed> {
+    fn start_dial(&mut self, dial_tx: &mpsc::UnboundedSender<bool>) {
+        if self.candidates.is_empty() {
+            return;
+        }
+        self.dialing = true;
+        tokio::spawn(dial_direct(
+            self.channel.clone(),
+            self.candidates.clone(),
+            dial_tx.clone(),
+        ));
+    }
+
+    async fn on_msg(&mut self, m: Msg, dial_tx: &mpsc::UnboundedSender<bool>) -> Option<Closed> {
         match m {
             Msg::VideoFrame {
                 seq,
@@ -1129,11 +1192,11 @@ impl Live {
                 });
             }
             Msg::Candidates { addrs } => {
-                if self.opts.direct && !self.dialing {
-                    let cands = crate::direct::parse_candidates(&addrs, self.opts.allow_loopback);
-                    if !cands.is_empty() {
-                        self.dialing = true;
-                        tokio::spawn(dial_direct(self.channel.clone(), cands, dial_tx.clone()));
+                if self.opts.direct {
+                    self.candidates =
+                        crate::direct::parse_candidates(&addrs, self.opts.allow_loopback);
+                    if !self.dialing {
+                        self.start_dial(dial_tx);
                     }
                 }
             }
@@ -1295,8 +1358,9 @@ impl Live {
 async fn dial_direct(
     channel: ChannelHandle,
     mut cands: Vec<std::net::SocketAddr>,
-    done: mpsc::UnboundedSender<()>,
+    done: mpsc::UnboundedSender<bool>,
 ) {
+    let mut ok = false;
     while !cands.is_empty() && !channel.is_closed() {
         let Some((stream, addr)) = crate::direct::dial(&cands, channel.direct_tag).await else {
             break;
@@ -1305,11 +1369,12 @@ async fn dial_direct(
         tracing::debug!(%addr, ?kind, "direct link connected, probing");
         if channel.add_direct(stream, kind).await.unwrap_or(false) {
             tracing::info!(%addr, ?kind, "direct link established");
+            ok = true;
             break;
         }
         cands.retain(|a| *a != addr);
     }
-    let _ = done.send(());
+    let _ = done.send(ok);
 }
 
 fn rgba_png_data_url(width: u16, height: u16, rgba: &[u8]) -> Option<String> {

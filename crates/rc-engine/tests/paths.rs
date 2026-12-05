@@ -208,11 +208,38 @@ async fn falls_back_to_relay_when_direct_dies() {
     for _ in 0..10 {
         next_frame(&mut v).await;
     }
-    wait_path(&mut v, PathKind::Relay).await;
-    assert_eq!(host.service.sessions()[0].path, PathKind::Relay);
 
-    // killing the host side's direct link (none left) is harmless
+    // the viewer dials the direct link again (2 s after the fallback, or later if the transfer kept it busy)
+    let h = host.service.clone();
+    wait_until(Duration::from_secs(20), move || {
+        h.sessions()[0].path == PathKind::Lan
+    })
+    .await;
+    wait_path(&mut v, PathKind::Lan).await;
+
+    // killing it from the host side falls back and re-dials again (5 s, the second step)
+    let started = Instant::now();
     assert!(host.service.kill_direct(&sid));
+    next_matching(
+        &mut host.events,
+        T,
+        "host back on relay again",
+        |e| match e {
+            HostEvent::SessionChanged(s) if s.path == PathKind::Relay => Some(()),
+            _ => None,
+        },
+    )
+    .await;
+    let h = host.service.clone();
+    wait_until(Duration::from_secs(20), move || {
+        h.sessions()[0].path == PathKind::Lan
+    })
+    .await;
+    assert!(
+        started.elapsed() >= Duration::from_secs(2),
+        "backoff respected: {:?}",
+        started.elapsed()
+    );
     v.session.command(SessionCommand::Chat {
         text: "still here".into(),
     });
