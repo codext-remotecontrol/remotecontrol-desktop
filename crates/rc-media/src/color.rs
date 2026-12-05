@@ -28,11 +28,7 @@ pub fn i420_len(width: u32, height: u32) -> usize {
 
 impl I420 {
     pub fn new(width: u32, height: u32) -> Self {
-        Self {
-            width,
-            height,
-            data: vec![0; i420_len(width, height)],
-        }
+        Self { width, height, data: vec![0; i420_len(width, height)] }
     }
 
     /// Resizes the buffer for a new picture size (keeps the allocation when it fits).
@@ -60,11 +56,7 @@ fn split(data: &[u8], width: u32, height: u32) -> (&[u8], &[u8], &[u8]) {
     let y_len = width as usize * height as usize;
     let (cw, ch) = chroma_size(width, height);
     let c_len = cw as usize * ch as usize;
-    (
-        &data[..y_len],
-        &data[y_len..y_len + c_len],
-        &data[y_len + c_len..y_len + 2 * c_len],
-    )
+    (&data[..y_len], &data[y_len..y_len + c_len], &data[y_len + c_len..y_len + 2 * c_len])
 }
 
 fn err(e: yuv::YuvError) -> MediaError {
@@ -73,30 +65,18 @@ fn err(e: yuv::YuvError) -> MediaError {
 
 fn check(len: usize, need: usize, what: &str) -> Result<()> {
     if len < need {
-        return Err(MediaError::Other(anyhow::anyhow!(
-            "{what}: buffer too small ({len} < {need})"
-        )));
+        return Err(MediaError::Other(anyhow::anyhow!("{what}: buffer too small ({len} < {need})")));
     }
     Ok(())
 }
 
 /// Converts a BGRA picture with `stride` bytes per row into `dst` (resized to `width` x `height`).
-pub fn bgra_to_i420(
-    bgra: &[u8],
-    stride: usize,
-    width: u32,
-    height: u32,
-    dst: &mut I420,
-) -> Result<()> {
+pub fn bgra_to_i420(bgra: &[u8], stride: usize, width: u32, height: u32, dst: &mut I420) -> Result<()> {
     if width == 0 || height == 0 {
         return Err(MediaError::Other(anyhow::anyhow!("empty picture")));
     }
     check(stride, width as usize * 4, "bgra stride")?;
-    check(
-        bgra.len(),
-        stride * (height as usize - 1) + width as usize * 4,
-        "bgra",
-    )?;
+    check(bgra.len(), stride * (height as usize - 1) + width as usize * 4, "bgra")?;
     dst.resize(width, height);
     let (cw, _) = chroma_size(width, height);
     let (y, u, v) = dst.planes_mut();
@@ -110,15 +90,7 @@ pub fn bgra_to_i420(
         width,
         height,
     };
-    yuv::bgra_to_yuv420(
-        &mut image,
-        bgra,
-        stride as u32,
-        RANGE,
-        MATRIX,
-        YuvConversionMode::Balanced,
-    )
-    .map_err(err)
+    yuv::bgra_to_yuv420(&mut image, bgra, stride as u32, RANGE, MATRIX, YuvConversionMode::Balanced).map_err(err)
 }
 
 /// Planes of an I420 picture with their own strides (decoder output).
@@ -148,14 +120,7 @@ fn packed(i420: &[u8], width: u32, height: u32) -> Result<I420Planes<'_>> {
     check(i420.len(), i420_len(width, height), "i420")?;
     let (y, u, v) = split(i420, width, height);
     let (cw, _) = chroma_size(width, height);
-    Ok(I420Planes {
-        y,
-        u,
-        v,
-        y_stride: width as usize,
-        u_stride: cw as usize,
-        v_stride: cw as usize,
-    })
+    Ok(I420Planes { y, u, v, y_stride: width as usize, u_stride: cw as usize, v_stride: cw as usize })
 }
 
 /// Converts a tightly packed I420 picture to RGBA (alpha 255), `width * 4` bytes per row.
@@ -177,11 +142,9 @@ pub fn pack_i420(p: &I420Planes<'_>, width: u32, height: u32, dst: &mut Vec<u8>)
     let (cw, ch) = chroma_size(width, height);
     dst.clear();
     dst.reserve(i420_len(width, height));
-    for (plane, stride, w, h) in [
-        (p.y, p.y_stride, width, height),
-        (p.u, p.u_stride, cw, ch),
-        (p.v, p.v_stride, cw, ch),
-    ] {
+    for (plane, stride, w, h) in
+        [(p.y, p.y_stride, width, height), (p.u, p.u_stride, cw, ch), (p.v, p.v_stride, cw, ch)]
+    {
         for row in 0..h as usize {
             dst.extend_from_slice(&plane[row * stride..row * stride + w as usize]);
         }
@@ -191,11 +154,7 @@ pub fn pack_i420(p: &I420Planes<'_>, width: u32, height: u32, dst: &mut Vec<u8>)
 /// Peak signal-to-noise ratio of two 8 bit buffers in dB (infinity when equal).
 pub fn psnr(a: &[u8], b: &[u8]) -> f64 {
     assert_eq!(a.len(), b.len());
-    let se: u64 = a
-        .iter()
-        .zip(b)
-        .map(|(&x, &y)| (x as i32 - y as i32).pow(2) as u64)
-        .sum();
+    let se: u64 = a.iter().zip(b).map(|(&x, &y)| (x as i32 - y as i32).pow(2) as u64).sum();
     if se == 0 {
         return f64::INFINITY;
     }
@@ -233,11 +192,7 @@ mod tests {
     }
 
     fn rgb_of_rgba(rgba: &[u8]) -> Vec<u8> {
-        rgba.as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(|p| [p[0], p[1], p[2]])
-            .collect()
+        rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect()
     }
 
     #[test]
@@ -255,30 +210,15 @@ mod tests {
             let mut out = I420::default();
             bgra_to_i420(&bgra, 16, 4, 2, &mut out).unwrap();
             let (y, u, v) = out.planes();
-            assert!(
-                y.iter().all(|&s| s.abs_diff(ey) <= 1),
-                "{px:?}: y {y:?} != {ey}"
-            );
-            assert!(
-                u.iter().all(|&s| s.abs_diff(eu) <= 1),
-                "{px:?}: u {u:?} != {eu}"
-            );
-            assert!(
-                v.iter().all(|&s| s.abs_diff(ev) <= 1),
-                "{px:?}: v {v:?} != {ev}"
-            );
+            assert!(y.iter().all(|&s| s.abs_diff(ey) <= 1), "{px:?}: y {y:?} != {ey}");
+            assert!(u.iter().all(|&s| s.abs_diff(eu) <= 1), "{px:?}: u {u:?} != {eu}");
+            assert!(v.iter().all(|&s| s.abs_diff(ev) <= 1), "{px:?}: v {v:?} != {ev}");
         }
     }
 
     #[test]
     fn roundtrip_with_stride_and_odd_size() {
-        for (w, h, pad) in [
-            (64, 36, 0),
-            (33, 17, 12),
-            (1, 1, 0),
-            (5, 3, 4),
-            (1920, 1080, 64),
-        ] {
+        for (w, h, pad) in [(64, 36, 0), (33, 17, 12), (1, 1, 0), (5, 3, 4), (1920, 1080, 64)] {
             let stride = w as usize * 4 + pad;
             let bgra = pattern(w, h, stride);
             let mut yuv = I420::default();
@@ -291,10 +231,7 @@ mod tests {
             assert!(p > 30.0, "{w}x{h}: psnr {p}");
             let mut bgra2 = vec![0; (w * h * 4) as usize];
             i420_to_bgra(&yuv.data, w, h, &mut bgra2).unwrap();
-            assert_eq!(
-                rgb_of_bgra(&bgra2, w, h, w as usize * 4),
-                rgb_of_rgba(&rgba)
-            );
+            assert_eq!(rgb_of_bgra(&bgra2, w, h, w as usize * 4), rgb_of_rgba(&rgba));
         }
     }
 
@@ -312,21 +249,9 @@ mod tests {
         let y: Vec<u8> = (0..24).collect();
         let u: Vec<u8> = (100..116).collect();
         let v: Vec<u8> = (200..216).collect();
-        let p = I420Planes {
-            y: &y,
-            u: &u,
-            v: &v,
-            y_stride: 8,
-            u_stride: 8,
-            v_stride: 8,
-        };
+        let p = I420Planes { y: &y, u: &u, v: &v, y_stride: 8, u_stride: 8, v_stride: 8 };
         let mut out = Vec::new();
         pack_i420(&p, w, h, &mut out);
-        assert_eq!(
-            out,
-            vec![
-                0, 1, 2, 8, 9, 10, 16, 17, 18, 100, 101, 108, 109, 200, 201, 208, 209
-            ]
-        );
+        assert_eq!(out, vec![0, 1, 2, 8, 9, 10, 16, 17, 18, 100, 101, 108, 109, 200, 201, 208, 209]);
     }
 }

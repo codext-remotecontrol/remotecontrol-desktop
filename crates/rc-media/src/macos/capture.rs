@@ -19,18 +19,14 @@ use objc2_core_foundation::{CFArray, CFRetained};
 use objc2_core_graphics::{CGDisplayIsActive, kCGColorSpaceSRGB};
 use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_core_video::{
-    CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow,
-    CVPixelBufferGetHeight, CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth,
-    CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
-    kCVPixelFormatType_32BGRA,
+    CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight,
+    CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
+    CVPixelBufferUnlockBaseAddress, kCVPixelFormatType_32BGRA,
 };
-use objc2_foundation::{
-    NSArray, NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol, NSString,
-};
+use objc2_foundation::{NSArray, NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol, NSString};
 use objc2_screen_capture_kit::{
-    SCContentFilter, SCFrameStatus, SCShareableContent, SCStream, SCStreamConfiguration,
-    SCStreamDelegate, SCStreamFrameInfoDirtyRects, SCStreamFrameInfoStatus, SCStreamOutput,
-    SCStreamOutputType,
+    SCContentFilter, SCFrameStatus, SCShareableContent, SCStream, SCStreamConfiguration, SCStreamDelegate,
+    SCStreamFrameInfoDirtyRects, SCStreamFrameInfoStatus, SCStreamOutput, SCStreamOutputType,
 };
 use parking_lot::{Condvar, Mutex};
 
@@ -92,12 +88,8 @@ fn frame_status(sample: &CMSampleBuffer) -> Option<(SCFrameStatus, Option<usize>
         // SAFETY: CFArray / CFDictionary are toll-free bridged to NSArray / NSDictionary.
         let array: &NSArray<AnyObject> = unsafe { &*(&*attachments as *const CFArray).cast() };
         let info = array.firstObject()?.downcast::<NSDictionary>().ok()?;
-        let info: &NSDictionary<NSString, AnyObject> =
-            unsafe { &*(&*info as *const NSDictionary).cast() };
-        let status = info
-            .objectForKey(unsafe { SCStreamFrameInfoStatus })?
-            .downcast::<NSNumber>()
-            .ok()?;
+        let info: &NSDictionary<NSString, AnyObject> = unsafe { &*(&*info as *const NSDictionary).cast() };
+        let status = info.objectForKey(unsafe { SCStreamFrameInfoStatus })?.downcast::<NSNumber>().ok()?;
         let dirty = info
             .objectForKey(unsafe { SCStreamFrameInfoDirtyRects })
             .and_then(|d| d.downcast::<NSArray>().ok())
@@ -120,12 +112,7 @@ define_class!(
 
     unsafe impl SCStreamOutput for StreamOutput {
         #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
-        fn did_output(
-            &self,
-            _stream: &SCStream,
-            sample: &CMSampleBuffer,
-            kind: SCStreamOutputType,
-        ) {
+        fn did_output(&self, _stream: &SCStream, sample: &CMSampleBuffer, kind: SCStreamOutputType) {
             if kind == SCStreamOutputType::Screen {
                 self.ivars().shared.on_sample(sample);
             }
@@ -135,9 +122,7 @@ define_class!(
     unsafe impl SCStreamDelegate for StreamOutput {
         #[unsafe(method(stream:didStopWithError:))]
         fn did_stop(&self, _stream: &SCStream, error: &NSError) {
-            self.ivars()
-                .shared
-                .on_stop(error.localizedDescription().to_string());
+            self.ivars().shared.on_stop(error.localizedDescription().to_string());
         }
     }
 );
@@ -154,48 +139,33 @@ const SCK_USER_DECLINED: isize = -3801;
 fn sck_error(error: *mut NSError, what: &str) -> MediaError {
     match unsafe { error.as_ref() } {
         Some(e) if e.code() == SCK_USER_DECLINED => MediaError::Permission("screen recording"),
-        Some(e) => MediaError::Other(anyhow::anyhow!(
-            "{what}: {} ({})",
-            e.localizedDescription(),
-            e.code()
-        )),
+        Some(e) => MediaError::Other(anyhow::anyhow!("{what}: {} ({})", e.localizedDescription(), e.code())),
         None => MediaError::Other(anyhow::anyhow!("{what} failed")),
     }
 }
 
 fn shareable_content() -> Result<Retained<SCShareableContent>> {
     let (tx, rx) = mpsc::sync_channel(1);
-    let handler = RcBlock::new(
-        move |content: *mut SCShareableContent, error: *mut NSError| {
-            let res = match unsafe { Retained::retain(content) } {
-                Some(c) => Ok(SendBox(c)),
-                None => Err(sck_error(error, "SCShareableContent")),
-            };
-            let _ = tx.send(res);
-        },
-    );
+    let handler = RcBlock::new(move |content: *mut SCShareableContent, error: *mut NSError| {
+        let res = match unsafe { Retained::retain(content) } {
+            Some(c) => Ok(SendBox(c)),
+            None => Err(sck_error(error, "SCShareableContent")),
+        };
+        let _ = tx.send(res);
+    });
     unsafe { SCShareableContent::getShareableContentWithCompletionHandler(&handler) };
     match rx.recv_timeout(Duration::from_secs(10)) {
         Ok(r) => r.map(|c| c.0),
-        Err(_) => Err(MediaError::Other(anyhow::anyhow!(
-            "SCShareableContent timed out"
-        ))),
+        Err(_) => Err(MediaError::Other(anyhow::anyhow!("SCShareableContent timed out"))),
     }
 }
 
 /// Runs an SCStream start/stop call and waits for its completion handler.
-fn wait_completion(
-    what: &str,
-    call: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>),
-) -> Result<()> {
+fn wait_completion(what: &str, call: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>)) -> Result<()> {
     let (tx, rx) = mpsc::sync_channel(1);
     let what_owned = what.to_string();
     let handler = RcBlock::new(move |error: *mut NSError| {
-        let res = if error.is_null() {
-            Ok(())
-        } else {
-            Err(sck_error(error, &what_owned))
-        };
+        let res = if error.is_null() { Ok(()) } else { Err(sck_error(error, &what_owned)) };
         let _ = tx.send(res);
     });
     call(&handler);
@@ -206,10 +176,7 @@ fn wait_completion(
 /// Output size for a display of `w` x `h` pixels: at most `max_width` wide, aspect kept, both even.
 pub(crate) fn output_size(w: u32, h: u32, max_width: u32) -> (u32, u32) {
     let (w, h) = if max_width > 0 && w > max_width {
-        (
-            max_width,
-            ((h as u64 * max_width as u64 + w as u64 / 2) / w as u64) as u32,
-        )
+        (max_width, ((h as u64 * max_width as u64 + w as u64 / 2) / w as u64) as u32)
     } else {
         (w, h)
     };
@@ -221,9 +188,7 @@ static LENT: LazyLock<Mutex<HashMap<usize, PixelBuffer>>> = LazyLock::new(Defaul
 
 /// The IOSurface-backed pixel buffer behind `bgra`, if it is a frame lent out by an `SckCapturer`.
 pub(crate) fn surface_for(bgra: &[u8]) -> Option<CFRetained<CVPixelBuffer>> {
-    LENT.lock()
-        .get(&(bgra.as_ptr() as usize))
-        .map(|p| p.0.clone())
+    LENT.lock().get(&(bgra.as_ptr() as usize)).map(|p| p.0.clone())
 }
 
 /// A pixel buffer locked for reading while its frame is borrowed.
@@ -264,11 +229,7 @@ impl SckCapturer {
         let fps = opts.fps.clamp(1, 240);
 
         let filter = unsafe {
-            SCContentFilter::initWithDisplay_excludingWindows(
-                SCContentFilter::alloc(),
-                &display,
-                &NSArray::new(),
-            )
+            SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), &display, &NSArray::new())
         };
         let config = unsafe { SCStreamConfiguration::new() };
         unsafe {
@@ -301,27 +262,11 @@ impl SckCapturer {
                 Some(&queue),
             )
         }
-        .map_err(|e| {
-            MediaError::Other(anyhow::anyhow!(
-                "addStreamOutput: {}",
-                e.localizedDescription()
-            ))
-        })?;
-        wait_completion("start capture", |h| unsafe {
-            stream.startCaptureWithCompletionHandler(Some(h))
-        })?;
+        .map_err(|e| MediaError::Other(anyhow::anyhow!("addStreamOutput: {}", e.localizedDescription())))?;
+        wait_completion("start capture", |h| unsafe { stream.startCaptureWithCompletionHandler(Some(h)) })?;
 
-        Ok(Self {
-            display: opts.display,
-            size,
-            stream,
-            _output: output,
-            _queue: queue,
-            shared,
-            current: None,
-        })
+        Ok(Self { display: opts.display, size, stream, _output: output, _queue: queue, shared, current: None })
     }
-
 }
 
 impl Drop for SckCapturer {
@@ -329,9 +274,9 @@ impl Drop for SckCapturer {
         self.current = None;
         if self.shared.slot.lock().error.is_none() {
             let stream = &self.stream;
-            if let Err(e) = wait_completion("stop capture", |h| unsafe {
-                stream.stopCaptureWithCompletionHandler(Some(h))
-            }) {
+            if let Err(e) =
+                wait_completion("stop capture", |h| unsafe { stream.stopCaptureWithCompletionHandler(Some(h)) })
+            {
                 tracing::debug!("{e}");
             }
         }
@@ -381,40 +326,23 @@ impl Capturer for SckCapturer {
 
         let pb = &buf.0;
         if CVPixelBufferGetPixelFormatType(pb) != kCVPixelFormatType_32BGRA {
-            return Err(MediaError::Other(anyhow::anyhow!(
-                "unexpected pixel format"
-            )));
+            return Err(MediaError::Other(anyhow::anyhow!("unexpected pixel format")));
         }
         if unsafe { CVPixelBufferLockBaseAddress(pb, CVPixelBufferLockFlags::ReadOnly) } != 0 {
-            return Err(MediaError::Other(anyhow::anyhow!(
-                "CVPixelBufferLockBaseAddress failed"
-            )));
+            return Err(MediaError::Other(anyhow::anyhow!("CVPixelBufferLockBaseAddress failed")));
         }
         let base = CVPixelBufferGetBaseAddress(pb) as *const u8;
-        let (w, h, stride) = (
-            CVPixelBufferGetWidth(pb),
-            CVPixelBufferGetHeight(pb),
-            CVPixelBufferGetBytesPerRow(pb),
-        );
+        let (w, h, stride) = (CVPixelBufferGetWidth(pb), CVPixelBufferGetHeight(pb), CVPixelBufferGetBytesPerRow(pb));
         if base.is_null() || w == 0 || h == 0 {
             unsafe { CVPixelBufferUnlockBaseAddress(pb, CVPixelBufferLockFlags::ReadOnly) };
             return Ok(Captured::Unchanged);
         }
         LENT.lock().insert(base as usize, PixelBuffer(pb.clone()));
-        self.current = Some(Locked {
-            buf,
-            base: base as usize,
-        });
+        self.current = Some(Locked { buf, base: base as usize });
         // SAFETY: the buffer stays locked and retained in `self.current` until the next call to `next` (which needs
         // `&mut self`, so the returned borrow has ended by then).
         let bgra = unsafe { std::slice::from_raw_parts(base, stride * (h - 1) + w * 4) };
-        Ok(Captured::Frame(FrameRef {
-            width: w as u32,
-            height: h as u32,
-            stride,
-            bgra,
-            captured_at: at,
-        }))
+        Ok(Captured::Frame(FrameRef { width: w as u32, height: h as u32, stride, bgra, captured_at: at }))
     }
 }
 
@@ -438,12 +366,7 @@ mod tests {
             return;
         }
         let d = displays().unwrap().remove(0);
-        let opts = CaptureOptions {
-            display: d.id,
-            max_width: 1280,
-            fps: 30,
-            show_cursor: false,
-        };
+        let opts = CaptureOptions { display: d.id, max_width: 1280, fps: 30, show_cursor: false };
         let mut cap = match SckCapturer::new(&opts) {
             Ok(c) => c,
             Err(MediaError::Permission(p)) => {
@@ -461,10 +384,7 @@ mod tests {
                 assert_eq!((f.width, f.height), (w, h));
                 assert!(f.stride >= w as usize * 4);
                 assert!(f.bgra.len() >= f.stride * (h as usize - 1) + w as usize * 4);
-                assert!(
-                    surface_for(f.bgra).is_some(),
-                    "frame is registered for zero-copy encoding"
-                );
+                assert!(surface_for(f.bgra).is_some(), "frame is registered for zero-copy encoding");
                 frames += 1;
             }
         }
@@ -476,15 +396,7 @@ mod tests {
 
     #[test]
     fn unknown_display() {
-        let opts = CaptureOptions {
-            display: 0xDEAD,
-            max_width: 0,
-            fps: 30,
-            show_cursor: false,
-        };
-        assert!(matches!(
-            SckCapturer::new(&opts),
-            Err(MediaError::NoDisplay(0xDEAD))
-        ));
+        let opts = CaptureOptions { display: 0xDEAD, max_width: 0, fps: 30, show_cursor: false };
+        assert!(matches!(SckCapturer::new(&opts), Err(MediaError::NoDisplay(0xDEAD))));
     }
 }

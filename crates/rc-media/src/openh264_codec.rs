@@ -24,9 +24,7 @@ impl RawEncoder {
         let mut ptr: *mut ISVCEncoder = null_mut();
         let rc = unsafe { source::APILoader::WelsCreateSVCEncoder(&mut ptr) };
         if rc != 0 || ptr.is_null() {
-            return Err(MediaError::Other(anyhow::anyhow!(
-                "WelsCreateSVCEncoder failed ({rc})"
-            )));
+            return Err(MediaError::Other(anyhow::anyhow!("WelsCreateSVCEncoder failed ({rc})")));
         }
         Ok(Self(ptr))
     }
@@ -37,33 +35,23 @@ impl RawEncoder {
 
     fn check(rc: c_int, what: &str) -> Result<()> {
         if rc != 0 {
-            return Err(MediaError::Other(anyhow::anyhow!(
-                "openh264 {what} failed ({rc})"
-            )));
+            return Err(MediaError::Other(anyhow::anyhow!("openh264 {what} failed ({rc})")));
         }
         Ok(())
     }
 
     fn default_params(&self) -> Result<SEncParamExt> {
         let mut p = SEncParamExt::default();
-        Self::check(
-            unsafe { self.vtbl().GetDefaultParams.unwrap()(self.0, &mut p) },
-            "GetDefaultParams",
-        )?;
+        Self::check(unsafe { self.vtbl().GetDefaultParams.unwrap()(self.0, &mut p) }, "GetDefaultParams")?;
         Ok(p)
     }
 
     fn initialize(&self, p: &SEncParamExt) -> Result<()> {
-        Self::check(
-            unsafe { self.vtbl().InitializeExt.unwrap()(self.0, p) },
-            "InitializeExt",
-        )
+        Self::check(unsafe { self.vtbl().InitializeExt.unwrap()(self.0, p) }, "InitializeExt")
     }
 
     fn set_option<T>(&self, option: ENCODER_OPTION, value: &mut T) -> Result<()> {
-        let rc = unsafe {
-            self.vtbl().SetOption.unwrap()(self.0, option, (value as *mut T).cast::<c_void>())
-        };
+        let rc = unsafe { self.vtbl().SetOption.unwrap()(self.0, option, (value as *mut T).cast::<c_void>()) };
         Self::check(rc, "SetOption")
     }
 
@@ -72,10 +60,7 @@ impl RawEncoder {
     }
 
     fn encode(&self, pic: &SSourcePicture, info: &mut SFrameBSInfo) -> Result<()> {
-        Self::check(
-            unsafe { self.vtbl().EncodeFrame.unwrap()(self.0, pic, info) },
-            "EncodeFrame",
-        )
+        Self::check(unsafe { self.vtbl().EncodeFrame.unwrap()(self.0, pic, info) }, "EncodeFrame")
     }
 }
 
@@ -107,9 +92,7 @@ pub struct OpenH264Encoder {
 
 /// Threads (and slices) for a picture size: one per ~1 MP, at most 4 and at most the cores we have.
 fn threads_for(width: u32, height: u32) -> u16 {
-    let cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1);
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     let by_size = ((width as usize * height as usize) / 900_000).max(1);
     by_size.min(cores).min(4) as u16
 }
@@ -134,9 +117,7 @@ impl OpenH264Encoder {
 
     fn configure(&mut self, width: u32, height: u32, first: bool) -> Result<()> {
         if width < 16 || height < 16 {
-            return Err(MediaError::Other(anyhow::anyhow!(
-                "picture too small: {width}x{height}"
-            )));
+            return Err(MediaError::Other(anyhow::anyhow!("picture too small: {width}x{height}")));
         }
         if width.max(height) > 3840 || width.min(height) > 2160 {
             return Err(MediaError::Unsupported("openh264 is limited to 3840x2160"));
@@ -177,11 +158,7 @@ impl OpenH264Encoder {
         l.iMaxSpatialBitrate = UNSPECIFIED_BIT_RATE as c_int;
         l.uiProfileIdc = PRO_BASELINE;
         l.uiLevelIdc = 0;
-        l.sSliceArgument.uiSliceMode = if threads > 1 {
-            SM_FIXEDSLCNUM_SLICE
-        } else {
-            SM_SINGLE_SLICE
-        };
+        l.sSliceArgument.uiSliceMode = if threads > 1 { SM_FIXEDSLCNUM_SLICE } else { SM_SINGLE_SLICE };
         l.sSliceArgument.uiSliceNum = threads as _;
         l.bVideoSignalTypePresent = true;
         l.uiVideoFormat = 5;
@@ -192,15 +169,12 @@ impl OpenH264Encoder {
         l.uiColorMatrix = 6;
         if first {
             let mut quiet: c_int = WELS_LOG_QUIET as c_int;
-            self.raw
-                .set_option(ENCODER_OPTION_TRACE_LEVEL, &mut quiet)?;
+            self.raw.set_option(ENCODER_OPTION_TRACE_LEVEL, &mut quiet)?;
             self.raw.initialize(&p)?;
             let mut format: c_int = videoFormatI420 as c_int;
-            self.raw
-                .set_option(ENCODER_OPTION_DATAFORMAT, &mut format)?;
+            self.raw.set_option(ENCODER_OPTION_DATAFORMAT, &mut format)?;
         } else {
-            self.raw
-                .set_option(ENCODER_OPTION_SVC_ENCODE_PARAM_EXT, &mut p)?;
+            self.raw.set_option(ENCODER_OPTION_SVC_ENCODE_PARAM_EXT, &mut p)?;
             self.raw.force_idr();
         }
         self.params = p;
@@ -216,12 +190,7 @@ impl OpenH264Encoder {
         let pic = SSourcePicture {
             iColorFormat: videoFormatI420 as c_int,
             iStride: [yuv.width as c_int, cw as c_int, cw as c_int, 0],
-            pData: [
-                y.as_ptr().cast_mut(),
-                u.as_ptr().cast_mut(),
-                v.as_ptr().cast_mut(),
-                null_mut(),
-            ],
+            pData: [y.as_ptr().cast_mut(), u.as_ptr().cast_mut(), v.as_ptr().cast_mut(), null_mut()],
             iPicWidth: self.width as c_int,
             iPicHeight: self.height as c_int,
             uiTimeStamp: (self.frames * 1000 / self.fps as u64) as _,
@@ -240,15 +209,11 @@ impl OpenH264Encoder {
         }
         let mut data = Vec::with_capacity(info.iFrameSizeInBytes.max(0) as usize);
         for layer in &info.sLayerInfo[..info.iLayerNum as usize] {
-            let lens =
-                unsafe { &*slice_from_raw_parts(layer.pNalLengthInByte, layer.iNalCount as usize) };
+            let lens = unsafe { &*slice_from_raw_parts(layer.pNalLengthInByte, layer.iNalCount as usize) };
             let total: usize = lens.iter().map(|&l| l as usize).sum();
             data.extend_from_slice(unsafe { &*slice_from_raw_parts(layer.pBsBuf, total) });
         }
-        Ok(Some(EncodedFrame {
-            data,
-            key: info.eFrameType == videoFrameTypeIDR,
-        }))
+        Ok(Some(EncodedFrame { data, key: info.eFrameType == videoFrameTypeIDR }))
     }
 }
 
@@ -271,10 +236,7 @@ impl VideoEncoder for OpenH264Encoder {
             return;
         }
         self.bitrate = bps;
-        let mut info = SBitrateInfo {
-            iLayer: SPATIAL_LAYER_ALL,
-            iBitrate: bps as c_int,
-        };
+        let mut info = SBitrateInfo { iLayer: SPATIAL_LAYER_ALL, iBitrate: bps as c_int };
         if let Err(e) = self.raw.set_option(ENCODER_OPTION_BITRATE, &mut info) {
             tracing::warn!("openh264 set bitrate: {e}");
         }
@@ -293,39 +255,25 @@ pub struct OpenH264Decoder {
 
 impl OpenH264Decoder {
     pub fn new() -> Result<Self> {
-        let dec =
-            Decoder::with_api_config(openh264::OpenH264API::from_source(), DecoderConfig::new())
-                .map_err(|e| MediaError::Other(anyhow::anyhow!("openh264 decoder: {e}")))?;
+        let dec = Decoder::with_api_config(openh264::OpenH264API::from_source(), DecoderConfig::new())
+            .map_err(|e| MediaError::Other(anyhow::anyhow!("openh264 decoder: {e}")))?;
         Ok(Self { dec })
     }
 }
 
 impl VideoDecoder for OpenH264Decoder {
     fn decode(&mut self, annex_b: &[u8]) -> Result<Option<DecodedFrame>> {
-        let Some(yuv) = self
-            .dec
-            .decode(annex_b)
-            .map_err(|e| MediaError::Other(anyhow::anyhow!("openh264 decode: {e}")))?
+        let Some(yuv) =
+            self.dec.decode(annex_b).map_err(|e| MediaError::Other(anyhow::anyhow!("openh264 decode: {e}")))?
         else {
             return Ok(None);
         };
         let (w, h) = yuv.dimensions();
         let (ys, us, vs) = yuv.strides();
-        let planes = color::I420Planes {
-            y: yuv.y(),
-            u: yuv.u(),
-            v: yuv.v(),
-            y_stride: ys,
-            u_stride: us,
-            v_stride: vs,
-        };
+        let planes = color::I420Planes { y: yuv.y(), u: yuv.u(), v: yuv.v(), y_stride: ys, u_stride: us, v_stride: vs };
         let mut i420 = Vec::new();
         color::pack_i420(&planes, w as u32, h as u32, &mut i420);
-        Ok(Some(DecodedFrame {
-            width: w as u32,
-            height: h as u32,
-            i420,
-        }))
+        Ok(Some(DecodedFrame { width: w as u32, height: h as u32, i420 }))
     }
 }
 
@@ -364,10 +312,7 @@ pub(crate) mod tests {
         let mut s = 0x9E37_79B9u32 ^ t.wrapping_mul(0x85EB_CA6B);
         for y in h / 4..h * 3 / 4 {
             let row = &mut buf[(y * w * 4) as usize..((y + 1) * w * 4) as usize];
-            for p in row[(w / 4 * 4) as usize..(w * 3 / 4 * 4) as usize]
-                .as_chunks_mut::<8>()
-                .0
-            {
+            for p in row[(w / 4 * 4) as usize..(w * 3 / 4 * 4) as usize].as_chunks_mut::<8>().0 {
                 s ^= s << 13;
                 s ^= s >> 17;
                 s ^= s << 5;
@@ -380,23 +325,11 @@ pub(crate) mod tests {
     }
 
     pub fn frame_ref(buf: &[u8], w: u32, h: u32) -> FrameRef<'_> {
-        FrameRef {
-            width: w,
-            height: h,
-            stride: w as usize * 4,
-            bgra: buf,
-            captured_at: Instant::now(),
-        }
+        FrameRef { width: w, height: h, stride: w as usize * 4, bgra: buf, captured_at: Instant::now() }
     }
 
     /// Encodes `n` frames, decodes them and checks keyframes, SPS/PPS placement and PSNR. Returns frame sizes.
-    pub fn roundtrip(
-        enc: &mut dyn VideoEncoder,
-        w: u32,
-        h: u32,
-        n: u32,
-        force_at: &[u32],
-    ) -> Vec<(bool, usize)> {
+    pub fn roundtrip(enc: &mut dyn VideoEncoder, w: u32, h: u32, n: u32, force_at: &[u32]) -> Vec<(bool, usize)> {
         let mut dec = OpenH264Decoder::new().unwrap();
         let mut sizes = Vec::new();
         let mut yuv = I420::default();
@@ -407,18 +340,11 @@ pub(crate) mod tests {
                 continue;
             };
             let types = nal_types(&out.data);
-            assert!(
-                out.data.starts_with(&[0, 0, 0, 1]) || out.data.starts_with(&[0, 0, 1]),
-                "annex b"
-            );
+            assert!(out.data.starts_with(&[0, 0, 0, 1]) || out.data.starts_with(&[0, 0, 1]), "annex b");
             if t == 0 || force {
                 assert!(out.key, "frame {t} must be a key frame");
             }
-            assert_eq!(
-                out.key,
-                types.contains(&5),
-                "frame {t}: key flag vs NAL types {types:?}"
-            );
+            assert_eq!(out.key, types.contains(&5), "frame {t}: key flag vs NAL types {types:?}");
             if out.key {
                 let sps = types.iter().position(|&n| n == 7).expect("SPS before IDR");
                 let pps = types.iter().position(|&n| n == 8).expect("PPS before IDR");
@@ -467,28 +393,13 @@ pub(crate) mod tests {
         for (n, want) in bars.iter().enumerate() {
             let (x, y) = (n * bar_w + bar_w / 2, h as usize / 2);
             let got = &rgba[(y * w as usize + x) * 4..][..3];
-            let err = got
-                .iter()
-                .zip(want)
-                .map(|(&a, &b)| a.abs_diff(b))
-                .max()
-                .unwrap();
-            assert!(
-                err <= 8,
-                "{}: bar {n} {want:?} decoded as {got:?}",
-                enc.name()
-            );
+            let err = got.iter().zip(want).map(|(&a, &b)| a.abs_diff(b)).max().unwrap();
+            assert!(err <= 8, "{}: bar {n} {want:?} decoded as {got:?}", enc.name());
         }
     }
 
     fn cfg(w: u32, h: u32, bitrate: u32) -> EncoderConfig {
-        EncoderConfig {
-            width: w,
-            height: h,
-            fps: 30,
-            bitrate_bps: bitrate,
-            hardware: false,
-        }
+        EncoderConfig { width: w, height: h, fps: 30, bitrate_bps: bitrate, hardware: false }
     }
 
     #[test]
@@ -497,12 +408,7 @@ pub(crate) mod tests {
         let mut enc = OpenH264Encoder::new(&cfg(w, h, 4_000_000)).unwrap();
         let sizes = roundtrip(&mut enc, w, h, 30, &[12, 13]);
         assert_eq!(sizes.len(), 30, "no frame may be skipped");
-        let keys: Vec<usize> = sizes
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.0)
-            .map(|(i, _)| i)
-            .collect();
+        let keys: Vec<usize> = sizes.iter().enumerate().filter(|(_, s)| s.0).map(|(i, _)| i).collect();
         assert_eq!(keys, vec![0, 12, 13]);
     }
 
@@ -523,9 +429,7 @@ pub(crate) mod tests {
             (from..from + 30)
                 .map(|t| {
                     let src = noisy_frame(w, h, t);
-                    enc.encode(&frame_ref(&src, w, h), false)
-                        .unwrap()
-                        .map_or(0, |f| f.data.len())
+                    enc.encode(&frame_ref(&src, w, h), false).unwrap().map_or(0, |f| f.data.len())
                 })
                 .sum()
         };
@@ -535,17 +439,11 @@ pub(crate) mod tests {
         total(&mut enc, 60);
         let low = total(&mut enc, 90);
         eprintln!("openh264 bytes per second: 6 Mbps {high}, 300 kbps {low}");
-        assert!(
-            low * 10 < high * 6,
-            "bitrate change had no effect: {high} -> {low}"
-        );
+        assert!(low * 10 < high * 6, "bitrate change had no effect: {high} -> {low}");
         enc.set_bitrate(6_000_000);
         total(&mut enc, 120);
         let back = total(&mut enc, 150);
-        assert!(
-            back * 10 > low * 13,
-            "bitrate raise had no effect: {low} -> {back}"
-        );
+        assert!(back * 10 > low * 13, "bitrate raise had no effect: {low} -> {back}");
     }
 
     #[test]
@@ -553,13 +451,7 @@ pub(crate) mod tests {
         let mut enc = OpenH264Encoder::new(&cfg(320, 240, 2_000_000)).unwrap();
         roundtrip(&mut enc, 320, 240, 3, &[]);
         let src = screen_frame(401, 301, 0);
-        let f = FrameRef {
-            width: 401,
-            height: 301,
-            stride: 401 * 4,
-            bgra: &src,
-            captured_at: Instant::now(),
-        };
+        let f = FrameRef { width: 401, height: 301, stride: 401 * 4, bgra: &src, captured_at: Instant::now() };
         let out = enc.encode(&f, false).unwrap().unwrap();
         assert!(out.key, "size change starts with a key frame");
         let mut dec = OpenH264Decoder::new().unwrap();
@@ -571,11 +463,7 @@ pub(crate) mod tests {
     #[test]
     fn decoder_ignores_garbage_and_waits_for_key() {
         let mut dec = OpenH264Decoder::new().unwrap();
-        assert!(
-            dec.decode(&[0, 0, 0, 1, 0x41, 1, 2, 3])
-                .map(|f| f.is_none())
-                .unwrap_or(true)
-        );
+        assert!(dec.decode(&[0, 0, 0, 1, 0x41, 1, 2, 3]).map(|f| f.is_none()).unwrap_or(true));
         let (w, h) = (320, 240);
         let mut enc = OpenH264Encoder::new(&cfg(w, h, 2_000_000)).unwrap();
         let src = screen_frame(w, h, 0);
@@ -593,18 +481,10 @@ pub(crate) mod tests {
     fn vui_signals_bt601_limited() {
         let mut enc = OpenH264Encoder::new(&cfg(320, 240, 1_000_000)).unwrap();
         let src = screen_frame(320, 240, 0);
-        let key = enc
-            .encode(&frame_ref(&src, 320, 240), true)
-            .unwrap()
-            .unwrap();
+        let key = enc.encode(&frame_ref(&src, 320, 240), true).unwrap().unwrap();
         let sps = crate::h264::parse_sps(crate::h264::find_nal(&key.data, 7).unwrap()).unwrap();
         assert_eq!((sps.width, sps.height, sps.profile_idc), (320, 240, 66));
-        let color = crate::h264::ColorInfo {
-            full_range: false,
-            primaries: 1,
-            transfer: 1,
-            matrix: 6,
-        };
+        let color = crate::h264::ColorInfo { full_range: false, primaries: 1, transfer: 1, matrix: 6 };
         assert_eq!(sps.color, Some(color));
     }
 }

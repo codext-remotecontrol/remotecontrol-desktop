@@ -16,9 +16,8 @@ use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSScreen;
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFString, CGPoint, CGRect};
 use objc2_core_graphics::{
-    CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsBuiltin,
-    CGDisplayIsInMirrorSet, CGDisplayMirrorsDisplay, CGDisplayMode, CGError,
-    CGGetActiveDisplayList, CGGetDisplaysWithPoint, CGMainDisplayID,
+    CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsBuiltin, CGDisplayIsInMirrorSet,
+    CGDisplayMirrorsDisplay, CGDisplayMode, CGError, CGGetActiveDisplayList, CGGetDisplaysWithPoint, CGMainDisplayID,
     CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess,
 };
 use objc2_foundation::{NSNumber, NSString};
@@ -26,7 +25,7 @@ use objc2_foundation::{NSNumber, NSString};
 use crate::*;
 
 pub use capture::SckCapturer;
-pub use cursor::MacCursor;
+pub use cursor::{MacCursor, current_cursor_image, cursor_seed};
 pub use input::MacInjector;
 pub use vt::VtEncoder;
 
@@ -47,10 +46,8 @@ impl Geometry {
             return None;
         }
         let mode = CGDisplayCopyDisplayMode(id);
-        let (mut pw, mut ph) = (
-            CGDisplayMode::pixel_width(mode.as_deref()),
-            CGDisplayMode::pixel_height(mode.as_deref()),
-        );
+        let (mut pw, mut ph) =
+            (CGDisplayMode::pixel_width(mode.as_deref()), CGDisplayMode::pixel_height(mode.as_deref()));
         if pw == 0 || ph == 0 {
             (pw, ph) = (bounds.size.width as usize, bounds.size.height as usize);
         }
@@ -58,13 +55,7 @@ impl Geometry {
             std::mem::swap(&mut pw, &mut ph);
         }
         let scale = pw as f64 / bounds.size.width;
-        Some(Self {
-            id,
-            bounds,
-            pixel_width: pw as u32,
-            pixel_height: ph as u32,
-            scale,
-        })
+        Some(Self { id, bounds, pixel_width: pw as u32, pixel_height: ph as u32, scale })
     }
 
     /// The display under a global point.
@@ -80,10 +71,7 @@ impl Geometry {
 
     /// Global position of the display origin in physical pixels (`DisplayInfo::x/y`).
     pub fn origin_px(&self) -> (i32, i32) {
-        (
-            (self.bounds.origin.x * self.scale).round() as i32,
-            (self.bounds.origin.y * self.scale).round() as i32,
-        )
+        ((self.bounds.origin.x * self.scale).round() as i32, (self.bounds.origin.y * self.scale).round() as i32)
     }
 
     /// Global point -> global physical pixels.
@@ -111,10 +99,7 @@ fn active_display_ids() -> Result<Vec<CGDirectDisplayID>> {
     let mut count = 0u32;
     let err = unsafe { CGGetActiveDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut count) };
     if err != CGError::Success {
-        return Err(MediaError::Other(anyhow::anyhow!(
-            "CGGetActiveDisplayList failed ({})",
-            err.0
-        )));
+        return Err(MediaError::Other(anyhow::anyhow!("CGGetActiveDisplayList failed ({})", err.0)));
     }
     Ok(ids[..count as usize].to_vec())
 }
@@ -151,11 +136,7 @@ pub fn displays() -> Result<Vec<DisplayInfo>> {
         let Some(g) = Geometry::of(id) else { continue };
         let (x, y) = g.origin_px();
         let name = names.get(&id).cloned().unwrap_or_else(|| {
-            if CGDisplayIsBuiltin(id) {
-                "Built-in Display".into()
-            } else {
-                format!("Display {}", out.len() + 1)
-            }
+            if CGDisplayIsBuiltin(id) { "Built-in Display".into() } else { format!("Display {}", out.len() + 1) }
         });
         out.push(DisplayInfo {
             id,
@@ -216,11 +197,7 @@ pub fn permission(kind: PermissionKind) -> PermissionState {
         PermissionKind::ScreenRecording => CGPreflightScreenCaptureAccess(),
         PermissionKind::Accessibility => accessibility_trusted(false),
     };
-    if granted {
-        PermissionState::Granted
-    } else {
-        PermissionState::Denied
-    }
+    if granted { PermissionState::Granted } else { PermissionState::Denied }
 }
 
 pub fn request_permission(kind: PermissionKind) {
@@ -247,18 +224,14 @@ pub fn settings_url(kind: PermissionKind) -> &'static str {
 }
 
 pub fn open_permission_settings(kind: PermissionKind) {
-    if let Err(e) = std::process::Command::new("/usr/bin/open")
-        .arg(settings_url(kind))
-        .status()
-    {
+    if let Err(e) = std::process::Command::new("/usr/bin/open").arg(settings_url(kind)).status() {
         tracing::warn!("open {}: {e}", settings_url(kind));
     }
 }
 
 pub fn device_name() -> String {
     use objc2_system_configuration::SCDynamicStore;
-    let name: Option<CFRetained<CFString>> =
-        unsafe { SCDynamicStore::computer_name(None, null_mut()) };
+    let name: Option<CFRetained<CFString>> = unsafe { SCDynamicStore::computer_name(None, null_mut()) };
     if let Some(name) = name.map(|n| n.to_string()).filter(|n| !n.trim().is_empty()) {
         return name;
     }
@@ -297,11 +270,7 @@ mod tests {
             eprintln!("{d:?}");
         }
         let main = &ds[0];
-        assert_eq!(
-            (main.x, main.y),
-            (0, 0),
-            "the main display is the origin of the global space"
-        );
+        assert_eq!((main.x, main.y), (0, 0), "the main display is the origin of the global space");
     }
 
     #[test]
@@ -310,18 +279,10 @@ mod tests {
         let g = Geometry::of(d.id).unwrap();
         let p = g.point_at(0.5, 0.25);
         let (px, py) = g.pixel_of(p);
-        assert!(
-            (px - (d.x + d.width as i32 / 2)).abs() <= 1,
-            "{px} vs {}",
-            d.width / 2
-        );
+        assert!((px - (d.x + d.width as i32 / 2)).abs() <= 1, "{px} vs {}", d.width / 2);
         assert!((py - (d.y + d.height as i32 / 4)).abs() <= 1);
         let far = g.point_at(1.0, 1.0);
-        assert_eq!(
-            Geometry::at(far).map(|g| g.id),
-            Some(d.id),
-            "clamped point stays on the display"
-        );
+        assert_eq!(Geometry::at(far).map(|g| g.id), Some(d.id), "clamped point stays on the display");
     }
 
     #[test]
@@ -329,15 +290,9 @@ mod tests {
         let name = device_name();
         assert!(!name.is_empty());
         eprintln!("device name: {name}");
-        for kind in [
-            PermissionKind::ScreenRecording,
-            PermissionKind::Accessibility,
-        ] {
+        for kind in [PermissionKind::ScreenRecording, PermissionKind::Accessibility] {
             let state = permission(kind);
-            assert!(matches!(
-                state,
-                PermissionState::Granted | PermissionState::Denied
-            ));
+            assert!(matches!(state, PermissionState::Granted | PermissionState::Denied));
             eprintln!("{kind:?}: {state:?}");
             assert!(settings_url(kind).starts_with("x-apple.systempreferences:"));
         }

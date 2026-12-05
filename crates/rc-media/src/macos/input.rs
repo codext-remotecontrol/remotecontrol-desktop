@@ -7,8 +7,8 @@ use objc2::rc::autoreleasepool;
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
 use objc2_core_foundation::{CFRetained, CGPoint};
 use objc2_core_graphics::{
-    CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
-    CGEventType, CGMouseButton, CGScrollEventUnit,
+    CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventType,
+    CGMouseButton, CGScrollEventUnit,
 };
 use objc2_foundation::NSPoint;
 
@@ -50,17 +50,11 @@ fn button_index(b: MouseButton) -> usize {
     }
 }
 
-const BUTTONS: [MouseButton; 5] = [
-    MouseButton::Left,
-    MouseButton::Right,
-    MouseButton::Middle,
-    MouseButton::Back,
-    MouseButton::Forward,
-];
+const BUTTONS: [MouseButton; 5] =
+    [MouseButton::Left, MouseButton::Right, MouseButton::Middle, MouseButton::Back, MouseButton::Forward];
 
 fn post(event: Option<CFRetained<CGEvent>>) -> Result<()> {
-    let event =
-        event.ok_or_else(|| MediaError::Other(anyhow::anyhow!("CGEvent creation failed")))?;
+    let event = event.ok_or_else(|| MediaError::Other(anyhow::anyhow!("CGEvent creation failed")))?;
     CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
     Ok(())
 }
@@ -76,11 +70,7 @@ impl MacInjector {
         let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
             .ok_or_else(|| MediaError::Other(anyhow::anyhow!("CGEventSourceCreate failed")))?;
         let interval = NSEvent::doubleClickInterval();
-        let double_click = if interval > 0.05 && interval < 5.0 {
-            interval
-        } else {
-            0.5
-        };
+        let double_click = if interval > 0.05 && interval < 5.0 { interval } else { 0.5 };
         Ok(Self {
             source,
             keys: BTreeSet::new(),
@@ -128,12 +118,7 @@ impl MacInjector {
         }
     }
 
-    fn mouse_event(
-        &self,
-        kind: CGEventType,
-        at: CGPoint,
-        button: MouseButton,
-    ) -> Option<CFRetained<CGEvent>> {
+    fn mouse_event(&self, kind: CGEventType, at: CGPoint, button: MouseButton) -> Option<CFRetained<CGEvent>> {
         let (.., cg_button) = Self::mouse_types(button);
         let event = CGEvent::new_mouse_event(Some(&self.source), kind, at, cg_button)?;
         CGEvent::set_flags(Some(&event), self.flags(0));
@@ -173,26 +158,25 @@ impl MacInjector {
     fn media_key(&self, key: u32, down: bool) -> Result<()> {
         autoreleasepool(|_| {
             let data1 = ((key << 16) | (if down { 0xA00 } else { 0xB00 })) as isize;
-            let event = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
-                NSEventType::SystemDefined,
-                NSPoint::new(0.0, 0.0),
-                NSEventModifierFlags(0xA00),
-                0.0,
-                0,
-                None,
-                8,
-                data1,
-                -1,
-            );
+            let event =
+                NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+                    NSEventType::SystemDefined,
+                    NSPoint::new(0.0, 0.0),
+                    NSEventModifierFlags(0xA00),
+                    0.0,
+                    0,
+                    None,
+                    8,
+                    data1,
+                    -1,
+                );
             let cg = event.and_then(|e| e.CGEvent());
             match cg {
                 Some(cg) => {
                     CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&cg));
                     Ok(())
                 }
-                None => Err(MediaError::Other(anyhow::anyhow!(
-                    "media key event creation failed"
-                ))),
+                None => Err(MediaError::Other(anyhow::anyhow!("media key event creation failed"))),
             }
         })
     }
@@ -211,12 +195,7 @@ impl MacInjector {
             }
             _ => 1,
         };
-        self.last_click = Some(Click {
-            button,
-            at: now,
-            pos: (at.x, at.y),
-            count,
-        });
+        self.last_click = Some(Click { button, at: now, pos: (at.x, at.y), count });
         count
     }
 }
@@ -246,9 +225,7 @@ impl InputInjector for MacInjector {
         let count = if down {
             self.click_count(button, at)
         } else {
-            self.last_click
-                .filter(|c| c.button == button)
-                .map_or(1, |c| c.count)
+            self.last_click.filter(|c| c.button == button).map_or(1, |c| c.count)
         };
         self.buttons[i] = down;
         let event = self.mouse_event(if down { down_type } else { up_type }, at, button);
@@ -267,14 +244,8 @@ impl InputInjector for MacInjector {
         if ix == 0.0 && iy == 0.0 {
             return Ok(());
         }
-        let event = CGEvent::new_scroll_wheel_event2(
-            Some(&self.source),
-            CGScrollEventUnit::Pixel,
-            2,
-            iy as i32,
-            ix as i32,
-            0,
-        );
+        let event =
+            CGEvent::new_scroll_wheel_event2(Some(&self.source), CGScrollEventUnit::Pixel, 2, iy as i32, ix as i32, 0);
         if let Some(e) = &event {
             CGEvent::set_flags(Some(e), self.flags(0));
         }
@@ -333,13 +304,7 @@ impl InputInjector for MacInjector {
             for down in [true, false] {
                 let event = self.key_event(0, down, CGEventFlags::from_bits_retain(0x100));
                 if let Some(e) = &event {
-                    unsafe {
-                        CGEvent::keyboard_set_unicode_string(
-                            Some(e),
-                            chunk.len() as _,
-                            chunk.as_ptr(),
-                        )
-                    };
+                    unsafe { CGEvent::keyboard_set_unicode_string(Some(e), chunk.len() as _, chunk.as_ptr()) };
                 }
                 post(event)?;
             }
@@ -383,36 +348,15 @@ mod tests {
         inj.caps_lock = true;
         assert_eq!(
             inj.flags(keymap::NUMERIC_PAD).bits(),
-            0x100
-                | keymap::SHIFT
-                | 0x2
-                | keymap::COMMAND
-                | 0x8
-                | keymap::ALPHA_SHIFT
-                | keymap::NUMERIC_PAD
+            0x100 | keymap::SHIFT | 0x2 | keymap::COMMAND | 0x8 | keymap::ALPHA_SHIFT | keymap::NUMERIC_PAD
         );
         let p = CGPoint::new(100.0, 100.0);
         assert_eq!(inj.click_count(MouseButton::Left, p), 1);
         assert_eq!(inj.click_count(MouseButton::Left, p), 2);
-        assert_eq!(
-            inj.click_count(MouseButton::Left, CGPoint::new(101.0, 99.0)),
-            3
-        );
-        assert_eq!(
-            inj.click_count(MouseButton::Right, p),
-            1,
-            "another button restarts the count"
-        );
-        assert_eq!(
-            inj.click_count(MouseButton::Right, CGPoint::new(200.0, 100.0)),
-            1,
-            "moved too far"
-        );
+        assert_eq!(inj.click_count(MouseButton::Left, CGPoint::new(101.0, 99.0)), 3);
+        assert_eq!(inj.click_count(MouseButton::Right, p), 1, "another button restarts the count");
+        assert_eq!(inj.click_count(MouseButton::Right, CGPoint::new(200.0, 100.0)), 1, "moved too far");
         inj.last_click.as_mut().unwrap().at -= Duration::from_secs(6);
-        assert_eq!(
-            inj.click_count(MouseButton::Right, CGPoint::new(200.0, 100.0)),
-            1,
-            "too slow"
-        );
+        assert_eq!(inj.click_count(MouseButton::Right, CGPoint::new(200.0, 100.0)), 1, "too slow");
     }
 }

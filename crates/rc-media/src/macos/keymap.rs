@@ -39,12 +39,7 @@ pub fn keycode(dom_code: &str) -> Option<Key> {
     let code = |code: u16| Some(Key::Code { code, flags: 0 });
     let fkey = |code: u16| Some(Key::Code { code, flags: FN });
     let pad = |code: u16| Some(Key::Code { code, flags: PAD });
-    let nav = |code: u16| {
-        Some(Key::Code {
-            code,
-            flags: FN | PAD,
-        })
-    };
+    let nav = |code: u16| Some(Key::Code { code, flags: FN | PAD });
     let modifier = |code: u16, mask: u64, side: u64| Some(Key::Modifier { code, mask, side });
     match dom_code {
         "KeyA" => code(0x00),
@@ -327,42 +322,11 @@ mod tests {
     #[test]
     fn well_known_codes() {
         assert_eq!(keycode("KeyA"), Some(Key::Code { code: 0, flags: 0 }));
-        assert_eq!(
-            keycode("Enter"),
-            Some(Key::Code {
-                code: 0x24,
-                flags: 0
-            })
-        );
-        assert_eq!(
-            keycode("ArrowUp"),
-            Some(Key::Code {
-                code: 0x7E,
-                flags: FN | PAD
-            })
-        );
-        assert_eq!(
-            keycode("F1"),
-            Some(Key::Code {
-                code: 0x7A,
-                flags: FN
-            })
-        );
-        assert_eq!(
-            keycode("Numpad5"),
-            Some(Key::Code {
-                code: 0x57,
-                flags: PAD
-            })
-        );
-        assert_eq!(
-            keycode("MetaLeft"),
-            Some(Key::Modifier {
-                code: 0x37,
-                mask: COMMAND,
-                side: L_CMD
-            })
-        );
+        assert_eq!(keycode("Enter"), Some(Key::Code { code: 0x24, flags: 0 }));
+        assert_eq!(keycode("ArrowUp"), Some(Key::Code { code: 0x7E, flags: FN | PAD }));
+        assert_eq!(keycode("F1"), Some(Key::Code { code: 0x7A, flags: FN }));
+        assert_eq!(keycode("Numpad5"), Some(Key::Code { code: 0x57, flags: PAD }));
+        assert_eq!(keycode("MetaLeft"), Some(Key::Modifier { code: 0x37, mask: COMMAND, side: L_CMD }));
         assert_eq!(keycode("OSRight"), keycode("MetaRight"));
         assert_eq!(keycode("CapsLock"), Some(Key::CapsLock));
         assert_eq!(keycode("MediaPlayPause"), Some(Key::Media(16)));
