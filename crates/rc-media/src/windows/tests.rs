@@ -1129,3 +1129,11 @@ fn windows_capture_breakdown() {
     }
     ANIMATE.store(false, Ordering::Relaxed);
 }
+
+#[test]
+fn windows_secure_attention_needs_the_service() {
+    match open_injector().unwrap().secure_attention() {
+        Err(MediaError::Unsupported(msg)) => println!("secure attention: {msg}"),
+        other => println!("secure attention as this user: {other:?}"),
+    }
+}

@@ -355,6 +355,8 @@ struct Pipeline {
     format: DXGI_FORMAT,
     out: (u32, u32),
     gpu: Option<VideoScaler>,
+    /// The video processor's first picture was compared with the CPU path (drivers differ in color handling).
+    gpu_checked: bool,
     cpu: Option<Scaler>,
     staging: ID3D11Texture2D,
 }
@@ -578,15 +580,79 @@ impl DxgiCapturer {
             staging(&dev.device, src_w, src_h)?
         };
         self.size = out;
+        let gpu_checked = gpu.is_none() || !bgra;
         dup.pipeline = Some(Pipeline {
             src: (src_w, src_h),
             format,
             out,
             gpu,
+            gpu_checked,
             cpu,
             staging,
         });
         Ok(())
+    }
+
+    /// Switches to CPU scaling. The duplication is created again so the next call gets a complete picture even
+    /// when nothing changes on screen.
+    fn disable_gpu(&mut self) {
+        self.use_gpu = false;
+        self.unmap();
+        self.dup = None;
+    }
+
+    /// Compares the video processor's output with the CPU path on the same desktop picture (`full`, a staging copy).
+    fn gpu_matches_cpu(&mut self, full: &ID3D11Texture2D) -> bool {
+        let dev = self.dev.as_ref().unwrap();
+        let d = self.dup.as_mut().unwrap();
+        let turns = d.turns;
+        let p = d.pipeline.as_mut().unwrap();
+        p.gpu_checked = true;
+        let ((sw, sh), (ow, oh)) = (p.src, p.out);
+        let read = |tex: &ID3D11Texture2D, w: u32, h: u32| -> Option<Vec<u8>> {
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            unsafe { dev.ctx.Map(tex, 0, D3D11_MAP_READ, 0, Some(&mut m)) }.ok()?;
+            let mut out = Vec::with_capacity(w as usize * h as usize * 4);
+            for y in 0..h as usize {
+                let row = unsafe {
+                    std::slice::from_raw_parts(
+                        (m.pData as *const u8).add(y * m.RowPitch as usize),
+                        w as usize * 4,
+                    )
+                };
+                out.extend_from_slice(row);
+            }
+            unsafe { dev.ctx.Unmap(tex, 0) };
+            Some(out)
+        };
+        let (Some(gpu), Some(src)) = (read(&p.staging, ow, oh), read(full, sw, sh)) else {
+            return false;
+        };
+        let mut rot = Vec::new();
+        let (img, iw, ih) = if turns != 0 {
+            let (rw, rh) = rotate(&src, sw as usize * 4, sw, sh, turns, &mut rot);
+            (&rot, rw, rh)
+        } else {
+            (&src, sw, sh)
+        };
+        let mut cpu = vec![0u8; ow as usize * oh as usize * 4];
+        Scaler::new(iw, ih, ow, oh).scale(img, iw as usize * 4, &mut cpu, ow as usize * 4);
+        let diff: u64 = gpu
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(cpu.as_chunks::<4>().0)
+            .map(|(a, b)| (0..3).map(|c| a[c].abs_diff(b[c]) as u64).sum::<u64>())
+            .sum();
+        let mean = diff as f64 / (ow as f64 * oh as f64 * 3.0);
+        if mean > 6.0 {
+            tracing::warn!(
+                "video processor output differs from the CPU path ({mean:.1}), scaling on the CPU"
+            );
+            return false;
+        }
+        tracing::debug!("video processor matches the CPU path ({mean:.2})");
+        true
     }
 
     fn draw_cursor(&mut self, w: u32, h: u32, stride: usize) {
@@ -774,6 +840,16 @@ impl DxgiCapturer {
         }
         let dev = self.dev.as_ref().unwrap();
         let p = self.dup.as_ref().unwrap().pipeline.as_ref().unwrap();
+        let reference = match (&p.gpu, p.gpu_checked) {
+            (Some(_), false) => {
+                staging(&dev.device, desc.Width, desc.Height)
+                    .ok()
+                    .inspect(|full| unsafe {
+                        dev.ctx.CopyResource(full, &tex);
+                    })
+            }
+            _ => None,
+        };
         let copied = match &p.gpu {
             Some(g) => g
                 .run(&dev.ctx, &tex)
@@ -786,7 +862,17 @@ impl DxgiCapturer {
         drop(tex);
         drop(resource);
         self.release();
-        copied?;
+        if let Err(e) = copied {
+            tracing::warn!("video processor failed, scaling on the CPU from now on: {e}");
+            self.disable_gpu();
+            return Ok(None);
+        }
+        if let Some(full) = reference
+            && !self.gpu_matches_cpu(&full)
+        {
+            self.disable_gpu();
+            return Ok(None);
+        }
 
         let dev = self.dev.as_ref().unwrap();
         let p = self.dup.as_ref().unwrap().pipeline.as_ref().unwrap();
@@ -861,6 +947,7 @@ impl DxgiCapturer {
                 format: DXGI_FORMAT_B8G8R8A8_UNORM,
                 out,
                 gpu: None,
+                gpu_checked: true,
                 cpu,
                 staging: staging(&dev.device, 2, 2)?,
             });
@@ -900,5 +987,32 @@ impl DxgiCapturer {
             self.draw_cursor(out_w, out_h, ostride);
         }
         (out_w, out_h, ostride, self.buf.as_ptr(), self.buf.len())
+    }
+}
+
+#[cfg(test)]
+mod unit {
+    use super::*;
+
+    /// 3x2 picture with distinct pixels; after rotating, check where the corners went.
+    #[test]
+    fn windows_rotation_matches_dxgi_orientation() {
+        let px = |i: u8| [i, i, i, 255];
+        let src: Vec<u8> = (0..6).flat_map(px).collect();
+        let at = |buf: &[u8], w: u32, x: u32, y: u32| buf[((y * w + x) * 4) as usize];
+        let mut out = Vec::new();
+        // ROTATE90: the desktop image is turned clockwise, its top-left corner ends up top-right.
+        assert_eq!(rotate(&src, 12, 3, 2, 1, &mut out), (2, 3));
+        assert_eq!(
+            (at(&out, 2, 1, 0), at(&out, 2, 0, 0), at(&out, 2, 1, 2)),
+            (0, 3, 2)
+        );
+        assert_eq!(rotate(&src, 12, 3, 2, 2, &mut out), (3, 2));
+        assert_eq!((at(&out, 3, 2, 1), at(&out, 3, 0, 0)), (0, 5));
+        // ROTATE270: counter-clockwise, top-left ends up bottom-left.
+        assert_eq!(rotate(&src, 12, 3, 2, 3, &mut out), (2, 3));
+        assert_eq!((at(&out, 2, 0, 2), at(&out, 2, 1, 0)), (0, 5));
+        assert_eq!(rotation_quarter_turns(DXGI_MODE_ROTATION_ROTATE90), 1);
+        assert_eq!(rotation_quarter_turns(DXGI_MODE_ROTATION_IDENTITY), 0);
     }
 }
