@@ -165,8 +165,18 @@ pub(super) struct MfEncoder {
     last_ts: i64,
     frames: u64,
     force_next_key: bool,
+    pending: std::collections::VecDeque<(Vec<u8>, bool)>,
+    /// Output of self-test frames still in the encoder: dropped until the first real key frame.
+    discard: u8,
     sps_pps: Vec<u8>,
     pub friendly: String,
+}
+
+enum Pulled {
+    Unit(Vec<u8>, bool),
+    NeedInput,
+    TypeChanged,
+    Nothing,
 }
 
 // SAFETY: the MFT lives in the multithreaded apartment and is only used through `&mut self`.
@@ -235,7 +245,13 @@ impl MfEncoder {
         }
         let mut last = None;
         for a in list {
-            match Self::with_activate(a, cfg).and_then(|mut e| e.self_test().map(|_| e)) {
+            let configured = Self::with_activate(a.clone(), cfg);
+            if configured.is_err() {
+                unsafe {
+                    let _ = a.ShutdownObject();
+                }
+            }
+            match configured.and_then(|mut e| e.self_test().map(|_| e)) {
                 Ok(e) => return Ok(e),
                 Err(e) => {
                     tracing::debug!("H.264 MFT rejected: {e}");
@@ -393,6 +409,8 @@ impl MfEncoder {
                 last_ts: -1,
                 frames: 0,
                 force_next_key: true,
+                pending: std::collections::VecDeque::new(),
+                discard: 0,
                 sps_pps,
                 friendly,
             })
@@ -424,6 +442,8 @@ impl MfEncoder {
             let types = h264::nal_types(&got);
             if types.contains(&5) && types.contains(&7) && types.contains(&8) {
                 self.force_next_key = true;
+                self.pending.clear();
+                self.discard = 8;
                 return Ok(());
             }
             if Instant::now() > deadline {
@@ -473,8 +493,8 @@ impl MfEncoder {
         }
     }
 
-    /// Pulls one output sample into `out`. `Ok(false)` when the encoder needs more input.
-    fn pull(&mut self, out: &mut Vec<u8>, key: &mut bool) -> Result<bool> {
+    /// Pulls one output sample (one access unit).
+    fn pull(&mut self) -> Result<Pulled> {
         unsafe {
             let info = self
                 .mft
@@ -507,11 +527,9 @@ impl MfEncoder {
             match r {
                 Ok(()) => {
                     let Some(sample) = sample else {
-                        return Ok(true);
+                        return Ok(Pulled::Nothing);
                     };
-                    if sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0 {
-                        *key = true;
-                    }
+                    let key = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
                     let buf = sample
                         .ConvertToContiguousBuffer()
                         .map_err(|e| win_err("ConvertToContiguousBuffer", e))?;
@@ -519,11 +537,11 @@ impl MfEncoder {
                     let mut len = 0u32;
                     buf.Lock(&mut p, None, Some(&mut len))
                         .map_err(|e| win_err("Lock", e))?;
-                    out.extend_from_slice(std::slice::from_raw_parts(p, len as usize));
+                    let data = std::slice::from_raw_parts(p, len as usize).to_vec();
                     let _ = buf.Unlock();
-                    Ok(true)
+                    Ok(Pulled::Unit(data, key))
                 }
-                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => Ok(false),
+                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => Ok(Pulled::NeedInput),
                 Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
                     let t = self
                         .mft
@@ -532,7 +550,7 @@ impl MfEncoder {
                     self.mft
                         .SetOutputType(self.out_id, &t, 0)
                         .map_err(|e| win_err("stream change", e))?;
-                    Ok(true)
+                    Ok(Pulled::TypeChanged)
                 }
                 Err(e) => Err(win_err("ProcessOutput", e)),
             }
@@ -614,8 +632,6 @@ impl MfEncoder {
             let _ = set_codec(c, &CODECAPI_AVEncVideoForceKeyFrame, VARIANT::from(1u32));
         }
         self.force_next_key = false;
-        let mut raw = Vec::new();
-        let mut key = false;
         if self.is_async() {
             let deadline = Instant::now() + wait.max(Duration::from_millis(100));
             self.pump(true, deadline)?;
@@ -631,16 +647,38 @@ impl MfEncoder {
             self.pump(false, deadline)?;
             while self.have_output > 0 {
                 self.have_output -= 1;
-                self.pull(&mut raw, &mut key)?;
+                loop {
+                    match self.pull()? {
+                        Pulled::TypeChanged => continue,
+                        Pulled::Unit(data, key) => self.pending.push_back((data, key)),
+                        Pulled::NeedInput | Pulled::Nothing => {}
+                    }
+                    break;
+                }
                 self.pump(false, Instant::now())?;
             }
         } else {
             unsafe { self.mft.ProcessInput(self.in_id, &sample, 0) }
                 .map_err(|e| win_err("ProcessInput", e))?;
-            while self.pull(&mut raw, &mut key)? {}
+            loop {
+                match self.pull()? {
+                    Pulled::Unit(data, key) => self.pending.push_back((data, key)),
+                    Pulled::TypeChanged | Pulled::Nothing => {}
+                    Pulled::NeedInput => break,
+                }
+            }
         }
         self.frames += 1;
-        Ok(self.finish(&raw, key))
+        // One access unit per call; an encoder that lags hands out the rest on the next calls.
+        while let Some((data, key)) = self.pending.pop_front() {
+            if self.discard > 0 && !h264::nal_types(&data).contains(&5) {
+                self.discard -= 1;
+                continue;
+            }
+            self.discard = 0;
+            return Ok(self.finish(&data, key));
+        }
+        Ok(None)
     }
 
     /// Drops access unit delimiters, keeps SPS/PPS and puts them in front of every IDR that lacks them.
@@ -691,5 +729,54 @@ impl VideoEncoder for MfEncoder {
 
     fn name(&self) -> &'static str {
         "mediafoundation"
+    }
+}
+
+#[cfg(all(test, feature = "openh264"))]
+mod unit {
+    use super::*;
+    use crate::openh264_codec::tests::{frame_ref, screen_frame};
+
+    /// A Media Foundation encoder in the fallback wrapper hands over to OpenH264 (with a key frame) when the picture
+    /// size changes and no hardware encoder takes the new size.
+    #[test]
+    fn windows_encoder_hands_over_on_size_change() {
+        let cfg = EncoderConfig {
+            width: 640,
+            height: 360,
+            fps: 30,
+            bitrate_bps: 2_000_000,
+            hardware: true,
+        };
+        let mf = match MfEncoder::new(&cfg, false) {
+            Ok(e) => e,
+            Err(e) => {
+                println!("SKIP: no Media Foundation software encoder: {e}");
+                return;
+            }
+        };
+        let mut enc = WithFallback {
+            hw: Some(mf),
+            sw: None,
+            cfg: cfg.clone(),
+        };
+        for t in 0..3 {
+            let px = screen_frame(640, 360, t);
+            let out = enc
+                .encode(&frame_ref(&px, 640, 360), false)
+                .unwrap()
+                .expect("output");
+            assert_eq!(out.key, t == 0, "frame {t}");
+        }
+        assert_eq!(enc.name(), "mediafoundation");
+        let px = screen_frame(800, 450, 3);
+        let out = enc
+            .encode(&frame_ref(&px, 800, 450), false)
+            .unwrap()
+            .expect("output after resize");
+        assert!(out.key && h264::nal_types(&out.data).starts_with(&[7, 8]));
+        println!("after resize: {}", enc.name());
+        let sps = h264::parse_sps(h264::find_nal(&out.data, 7).unwrap()).unwrap();
+        assert_eq!((sps.width, sps.height), (800, 450));
     }
 }

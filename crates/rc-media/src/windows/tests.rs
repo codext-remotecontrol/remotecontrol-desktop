@@ -745,6 +745,23 @@ fn windows_mf_software_encoder_roundtrip() {
     println!("30 frames in {:.2?}: {sizes:?}", start.elapsed());
     assert!(sizes.len() >= 28, "almost every frame comes out right away");
     assert!(sizes[0].0);
+
+    let mut enc = super::encoder::MfEncoder::new(&cfg, false).unwrap();
+    let px = crate::openh264_codec::tests::screen_frame(640, 360, 0);
+    let out = enc
+        .encode(
+            &crate::openh264_codec::tests::frame_ref(&px, 640, 360),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+    let sps = h264::parse_sps(h264::find_nal(&out.data, 7).unwrap()).unwrap();
+    println!("MFT SPS: {sps:?}");
+    assert_eq!(
+        sps.profile_idc, 66,
+        "constrained baseline, decodable by the OpenH264 fallback"
+    );
+    assert_eq!((sps.width, sps.height), (640, 360));
 }
 
 #[cfg(feature = "openh264")]
