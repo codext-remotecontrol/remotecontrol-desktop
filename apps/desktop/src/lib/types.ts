@@ -196,6 +196,8 @@ export type IncomingRequest = {
   viewerDeviceId: string | null
   sas: string
   permissions: Permissions
+  fingerprint?: string | null
+  known?: boolean
 }
 
 export type RelayTestResult = { ok: boolean; latencyMs?: number; error?: string }

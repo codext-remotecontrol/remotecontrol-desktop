@@ -103,11 +103,10 @@ pub fn open_incoming(app: &AppHandle, request_id: &str) {
         .always_on_top(true)
         .visible_on_all_workspaces(true)
         .center()
-        .focused(true)
+        .focused(false)
         .disable_drag_drop_handler();
     match overlay_title_bar(builder).build() {
         Ok(window) => {
-            let _ = window.set_focus();
             let _ = window.request_user_attention(Some(tauri::UserAttentionType::Critical));
             let handle = app.clone();
             let request_id = request_id.to_string();

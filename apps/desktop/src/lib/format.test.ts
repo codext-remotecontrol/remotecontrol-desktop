@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatBytes, formatDuration, formatRelative, passwordStrength } from './format'
+import { formatBytes, formatDuration, formatRelative, passwordStrength, safeText } from './format'
 import { resolveLocale, translate } from './i18n'
 
 describe('format', () => {
@@ -28,6 +28,15 @@ describe('format', () => {
     expect(passwordStrength('tulpesegel')).toBe('fair')
     expect(passwordStrength('tulpe-segel')).toBe('good')
     expect(passwordStrength('Tulpe-Segel-Wind-42')).toBe('strong')
+  })
+})
+
+describe('safeText', () => {
+  it('removes bidi overrides and control characters', () => {
+    expect(safeText('Anna\u202Egpj.exe', 64)).toBe('Annagpj.exe')
+    expect(safeText(' Daniel\n\tMac ', 64)).toBe('Daniel Mac')
+    expect(safeText('x'.repeat(70), 64)).toBe('x'.repeat(64) + '\u2026')
+    expect(safeText('\u2066', 64)).toBe('?')
   })
 })
 

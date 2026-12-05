@@ -228,7 +228,15 @@ impl Inner {
             },
             error: hs.relay.error.clone(),
         };
-        let host_sessions = hs.sessions.iter().filter_map(|s| convert(s).ok()).collect();
+        let host_sessions = hs
+            .sessions
+            .iter()
+            .filter_map(|s| convert::<_, HostSession>(s).ok())
+            .map(|mut s| {
+                s.viewer_name = safe_display_name(&s.viewer_name);
+                s
+            })
+            .collect();
         let viewer_sessions = st
             .viewers
             .iter()
@@ -689,7 +697,9 @@ impl Backend for EngineBackend {
             .host
             .incoming(&request_id)
             .ok_or_else(|| BackendError::not_found("This request is no longer available"))?;
-        convert(&req)
+        let mut req: IncomingRequest = convert(&req)?;
+        req.viewer_name = safe_display_name(&req.viewer_name);
+        Ok(req)
     }
 
     async fn incoming_respond(&self, request_id: String, accept: bool, permissions: Option<Permissions>) -> BackendResult<()> {

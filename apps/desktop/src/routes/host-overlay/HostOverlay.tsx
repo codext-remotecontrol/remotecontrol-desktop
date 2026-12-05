@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AlertTriangle, ChevronUp, MessageCircle, Pause, Play, Send, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { api, lateUnlisten, listen } from '@/lib/api'
-import { formatDuration } from '@/lib/format'
+import { formatDuration, safeText } from '@/lib/format'
 import { forceDark } from '@/lib/prefs'
 import { hideWindow, resizeCentered, setWindowTitle } from '@/lib/platform'
 import { useApp, useT } from '@/lib/store'
@@ -91,7 +91,9 @@ export default function HostOverlay() {
   const anyControl = sessions.some((s) => s.permissions.control)
   const label = many
     ? t('overlay.many', { n: sessions.length })
-    : t(primary.permissions.control ? 'overlay.controlling' : 'overlay.viewing', { name: primary.viewerName })
+    : t(primary.permissions.control ? 'overlay.controlling' : 'overlay.viewing', {
+        name: safeText(primary.viewerName, 40),
+      })
   const elapsed = formatDuration(now - Math.min(...sessions.map((s) => s.startedAt)))
 
   const togglePause = () => {

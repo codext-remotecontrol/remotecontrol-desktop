@@ -330,6 +330,9 @@ const en = {
   'incoming.allow': 'Allow',
   'incoming.accept': 'Accept',
   'incoming.decline': 'Decline',
+  'incoming.unverified': 'Unverified',
+  'incoming.unverifiedHint': 'This computer has not connected before. Only accept if you expect this request.',
+  'incoming.known': 'Known device',
   'incoming.withdrawn': 'The request was withdrawn.',
   'incoming.notFound': 'This request is no longer available.',
 
@@ -695,6 +698,10 @@ const de: Record<MessageKey, string> = {
   'incoming.allow': 'Erlauben',
   'incoming.accept': 'Annehmen',
   'incoming.decline': 'Ablehnen',
+  'incoming.unverified': 'Nicht bestätigt',
+  'incoming.unverifiedHint':
+    'Dieser Computer hat sich noch nie verbunden. Nehmen Sie nur an, wenn Sie diese Anfrage erwarten.',
+  'incoming.known': 'Bekanntes Gerät',
   'incoming.withdrawn': 'Die Anfrage wurde zurückgezogen.',
   'incoming.notFound': 'Diese Anfrage ist nicht mehr verfügbar.',
 

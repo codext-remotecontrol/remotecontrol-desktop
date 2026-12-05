@@ -290,6 +290,8 @@ impl Inner {
                 viewer_device_id: Some(rc_proto::id::generate_id()),
                 sas: format!("{:06}", rand::thread_rng().gen_range(0..1_000_000)),
                 permissions: st.data.settings.default_permissions,
+                fingerprint: None,
+                known: false,
             }
         };
         let inner = self.clone();

@@ -649,6 +649,36 @@ pub struct IncomingRequest {
     pub viewer_device_id: Option<String>,
     pub sas: String,
     pub permissions: Permissions,
+    /// Fingerprint of the viewer's identity key, when the engine provides one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+    /// True when this viewer's key is already known (connected before); otherwise the id is unverified.
+    #[serde(default)]
+    pub known: bool,
+}
+
+/// A name from the other side, safe to show: no control or bidi override characters, at most 64 characters.
+pub fn safe_display_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .filter_map(|c| {
+            if c.is_whitespace() {
+                Some(' ')
+            } else if c.is_control()
+                || matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+            {
+                None
+            } else {
+                Some(c)
+            }
+        })
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out: String = collapsed.chars().take(64).collect();
+    if collapsed.chars().count() > 64 {
+        out.push('\u{2026}');
+    }
+    if out.is_empty() { "Unknown".to_string() } else { out }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -686,6 +716,15 @@ pub fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn display_names_are_cleaned() {
+        assert_eq!(safe_display_name("Anna\u{202E}gpj.exe"), "Annagpj.exe");
+        assert_eq!(safe_display_name("  Daniel's\n\tMac  "), "Daniel's Mac");
+        assert_eq!(safe_display_name("\u{2066}\u{2069}"), "Unknown");
+        let long = "x".repeat(80);
+        assert_eq!(safe_display_name(&long).chars().count(), 65);
+    }
+
     use super::*;
     use serde_json::{Value, json};
 
@@ -752,6 +791,8 @@ mod tests {
             sas: None,
             host: Some(host.clone()),
             video: Some(video.clone()),
+            code: None,
+            reason: None,
         };
         let v = serde_json::to_value(&snap).unwrap();
         assert_eq!(v["host"]["type"], json!("host"));
