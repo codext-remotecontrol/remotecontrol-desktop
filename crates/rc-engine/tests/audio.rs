@@ -73,8 +73,7 @@ async fn audio_only_when_enabled_and_permitted() {
 
     // the host revokes the audio permission: sound stops
     let sid = host.service.sessions()[0].session_id.clone();
-    let mut perms = Permissions::default();
-    perms.audio = false;
+    let perms = Permissions { audio: false, ..Permissions::default() };
     host.service.set_permissions(&sid, perms);
     tokio::time::sleep(Duration::from_millis(300)).await;
     while v.video.try_recv().is_ok() {}
