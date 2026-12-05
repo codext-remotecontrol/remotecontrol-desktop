@@ -344,3 +344,42 @@ async fn input_needs_control_and_permissions_change_live() {
     wait_until(T, move || h.input_events().last() == Some(&Rec::ReleaseAll)).await;
     host.service.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cursor_position_and_shape() {
+    let relay = TestRelay::start().await;
+    let host = start_host(&relay, |_, _| {}).await;
+    let mut v = connect(&relay, &host.id, |o| o.password = Some("secret!".into()));
+    wait_status(&mut v, SessionStatus::Connected).await;
+    let mut shape = None;
+    let mut xs = Vec::new();
+    while shape.is_none() || xs.len() < 10 {
+        match tokio::time::timeout(T, v.events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            SessionEvent::CursorShape {
+                id,
+                width,
+                height,
+                png,
+                ..
+            } => shape = Some((id, width, height, png)),
+            SessionEvent::CursorPos { x, y, visible } => {
+                assert!((0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) && visible);
+                xs.push(x);
+            }
+            _ => {}
+        }
+    }
+    let (id, w, h, png) = shape.unwrap();
+    assert_eq!((id, w, h), (1, 2, 2));
+    assert!(png.starts_with("data:image/png;base64,"));
+    xs.dedup();
+    assert!(
+        xs.len() > 5,
+        "only changes are sent and the synthetic cursor moves"
+    );
+    host.service.shutdown().await;
+}

@@ -824,14 +824,20 @@ impl Live {
         );
         {
             let weak = Arc::downgrade(&me);
-            clip.spawn(outbox.clone(), move || {
+            let weak2 = weak.clone();
+            let emit = move |weak: &std::sync::Weak<ViewerInner>, direction| {
                 if let Some(me) = weak.upgrade() {
                     me.emit(SessionEvent::Clipboard {
-                        direction: ClipboardDirection::Sent,
+                        direction,
                         kind: ClipboardKind::Text,
                     });
                 }
-            });
+            };
+            clip.spawn(
+                outbox.clone(),
+                move || emit(&weak, ClipboardDirection::Sent),
+                move || emit(&weak2, ClipboardDirection::Received),
+            );
         }
         Self {
             files: Files::new(outbox.clone(), file_events),
@@ -932,12 +938,13 @@ impl Live {
         self.bytes_at = bytes;
         let fps = self.frames as f32 / secs;
         self.frames = 0;
+        // 0 = not measured yet; real samples are at least 0.01 ms.
         let rtt_ms = self
             .channel
             .stats
             .rtt()
-            .map(|d| d.as_millis() as u32)
-            .unwrap_or(0);
+            .map(|d| ((d.as_secs_f32() * 100_000.0).round() / 100.0).max(0.01))
+            .unwrap_or(0.0);
         self.me.emit(SessionEvent::Stats {
             fps: (fps * 10.0).round() / 10.0,
             kbps,
@@ -1064,22 +1071,7 @@ impl Live {
                 }
                 self.me.emit(SessionEvent::Permissions { permissions: p });
             }
-            Msg::Clipboard(ClipboardData::Text(text)) => {
-                if self.clip.enabled() {
-                    let clip = self.clip.clone();
-                    let weak = Arc::downgrade(&self.me);
-                    tokio::task::spawn_blocking(move || {
-                        if clip.apply_remote(&text)
-                            && let Some(me) = weak.upgrade()
-                        {
-                            me.emit(SessionEvent::Clipboard {
-                                direction: ClipboardDirection::Received,
-                                kind: ClipboardKind::Text,
-                            });
-                        }
-                    });
-                }
-            }
+            Msg::Clipboard(ClipboardData::Text(text)) => self.clip.push_remote(text),
             Msg::Clipboard(ClipboardData::Image(_)) => {}
             Msg::Chat { text } => self.me.emit(SessionEvent::Chat {
                 from: ChatFrom::Peer,

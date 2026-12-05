@@ -453,9 +453,21 @@ impl Aimd {
 
     /// Returns the new bitrate. Call about twice a second.
     pub fn tick(&mut self, current: u32, max: u32, sent_bytes: u64, blocked: Duration) -> u32 {
-        let elapsed = self.last.elapsed().max(Duration::from_millis(1));
+        let elapsed = self.last.elapsed();
         self.last = Instant::now();
-        let secs = elapsed.as_secs_f64();
+        self.decide(elapsed, current, max, sent_bytes, blocked)
+    }
+
+    /// One AIMD step over an interval of `elapsed`.
+    fn decide(
+        &mut self,
+        elapsed: Duration,
+        current: u32,
+        max: u32,
+        sent_bytes: u64,
+        blocked: Duration,
+    ) -> u32 {
+        let secs = elapsed.max(Duration::from_millis(1)).as_secs_f64();
         let throughput = (self.acked_bytes as f64 * 8.0 / secs) as u32;
         let sent_rate = (sent_bytes as f64 * 8.0 / secs) as u32;
         let avg = if self.delays.is_empty() {
@@ -540,23 +552,35 @@ mod tests {
 
     #[test]
     fn aimd_increases_when_clear_and_backs_off_when_delayed() {
+        let half = Duration::from_millis(500);
         let mut a = Aimd::new();
         for _ in 0..30 {
             a.on_ack(10_000, Duration::from_millis(5));
         }
-        std::thread::sleep(Duration::from_millis(20));
-        let up = a.tick(4_000_000, 16_000_000, 4_000_000 / 8 / 50, Duration::ZERO);
+        // the encoder used 3 of 4 Mbps and frames came back quickly: add
+        let up = a.decide(
+            half,
+            4_000_000,
+            16_000_000,
+            3_000_000 / 8 / 2,
+            Duration::ZERO,
+        );
         assert!(up > 4_000_000, "{up}");
+        // little content: no reason to raise the rate
+        let same = a.decide(half, up, 16_000_000, 100_000 / 8 / 2, Duration::ZERO);
+        assert_eq!(same, up);
+        // frames take far longer than the best recent delay: back off, but not below half
         for _ in 0..30 {
             a.on_ack(10_000, Duration::from_millis(200));
         }
-        std::thread::sleep(Duration::from_millis(20));
-        let down = a.tick(up, 16_000_000, 0, Duration::ZERO);
-        assert!(down < up, "{down} {up}");
-        assert!(down >= up / 2);
-        let capped = a.tick(15_900_000, 16_000_000, 10_000_000, Duration::ZERO);
-        assert!(capped <= 16_000_000);
-        let floor = a.tick(MIN_BITRATE, 16_000_000, 0, Duration::from_secs(5));
+        let down = a.decide(half, up, 16_000_000, 0, Duration::ZERO);
+        assert!(down < up && down >= up / 2, "{down} {up}");
+        // the window was full most of the interval: back off
+        let starved = a.decide(half, down, 16_000_000, 0, Duration::from_millis(400));
+        assert!(starved < down);
+        let capped = a.decide(half, 15_900_000, 16_000_000, 10_000_000, Duration::ZERO);
+        assert_eq!(capped, 16_000_000);
+        let floor = a.decide(half, MIN_BITRATE, 16_000_000, 0, Duration::from_secs(5));
         assert_eq!(floor, MIN_BITRATE);
     }
 }

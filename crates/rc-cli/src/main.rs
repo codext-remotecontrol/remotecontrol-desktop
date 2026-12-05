@@ -282,11 +282,11 @@ async fn connect(a: ConnectArgs) -> ExitCode {
         );
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(a.timeout);
-    let mut stats: Option<(f32, u32, u32, PathKind, String)> = None;
+    let mut stats: Option<(f32, u32, f32, PathKind, String)> = None;
     let mut done_at: Option<Instant> = None;
     let code = loop {
         if let Some(t) = done_at {
-            let have_rtt = stats.as_ref().is_some_and(|s| s.2 > 0);
+            let have_rtt = stats.as_ref().is_some_and(|s| s.2 > 0.0);
             if have_rtt || t.elapsed() > Duration::from_secs(3) {
                 break 0;
             }
@@ -332,10 +332,10 @@ async fn connect(a: ConnectArgs) -> ExitCode {
         let kbps = bytes.load(Ordering::Relaxed) as f64 * 8.0 / 1000.0 / secs;
         let (rtt, path, encoder) = match &stats {
             Some(s) => (s.2, s.3, s.4.clone()),
-            None => (0, PathKind::Relay, String::new()),
+            None => (0.0, PathKind::Relay, String::new()),
         };
         println!(
-            "frames={n} fps={:.1} kbps={kbps:.0} rtt_ms={rtt} path={} encoder={encoder}",
+            "frames={n} fps={:.1} kbps={kbps:.0} rtt_ms={rtt:.2} path={} encoder={encoder}",
             n as f64 / secs,
             serde_path(path)
         );

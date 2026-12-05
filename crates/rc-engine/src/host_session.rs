@@ -36,6 +36,8 @@ pub(crate) enum SessionCmd {
 struct Shared {
     stop: AtomicBool,
     display: Mutex<Option<DisplayInfo>>,
+    /// Bounds concurrent folder listings per session.
+    listings: Arc<tokio::sync::Semaphore>,
 }
 
 impl Shared {
@@ -142,8 +144,8 @@ fn spawn_cursor(platform: &Platform, outbox: Outbox, shared: Arc<Shared>) {
                         continue;
                     }
                 };
-                let x = (st.x - d.x) as f32 / d.width.max(1) as f32;
-                let y = (st.y - d.y) as f32 / d.height.max(1) as f32;
+                let x = (st.x as i64 - d.x as i64) as f32 / d.width.max(1) as f32;
+                let y = (st.y as i64 - d.y as i64) as f32 / d.height.max(1) as f32;
                 let inside = (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y);
                 let pos = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0), st.visible && inside);
                 if last_pos != Some(pos)
@@ -260,6 +262,7 @@ pub(crate) async fn run(
     let shared = Arc::new(Shared {
         stop: AtomicBool::new(false),
         display: Mutex::new(active),
+        listings: Arc::new(tokio::sync::Semaphore::new(2)),
     });
     let pipeline = Pipeline::new(active_id, Quality::Balanced);
     {
@@ -271,7 +274,7 @@ pub(crate) async fn run(
     spawn_cursor(&platform, outbox.clone(), shared.clone());
     let input = InputWorker::spawn(&platform, shared.clone());
     let clip = ClipSync::new(platform.clipboard.clone(), info.permissions.clipboard);
-    clip.spawn(outbox.clone(), || {});
+    clip.spawn(outbox.clone(), || {}, || {});
     let mut files = {
         let inner = inner.clone();
         let sid = sid.clone();
@@ -485,8 +488,7 @@ async fn handle_msg(
         | Msg::SecureAttention => {}
         Msg::Clipboard(ClipboardData::Text(text)) => {
             if perms.clipboard {
-                let clip = clip.clone();
-                tokio::task::spawn_blocking(move || clip.apply_remote(&text));
+                clip.push_remote(text);
             }
         }
         Msg::Clipboard(ClipboardData::Image(_)) => {}
@@ -557,9 +559,10 @@ async fn handle_msg(
                         error: Some("permission denied".into()),
                     })
                     .await;
-            } else {
+            } else if let Ok(permit) = shared.listings.clone().try_acquire_owned() {
                 let outbox = outbox.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     let p = path.clone();
                     let r = tokio::task::spawn_blocking(move || list_dir(&p))
                         .await
@@ -580,6 +583,15 @@ async fn handle_msg(
                     };
                     outbox.send(msg).await;
                 });
+            } else {
+                outbox
+                    .send(Msg::DirListing {
+                        req,
+                        path,
+                        entries: Vec::new(),
+                        error: Some("busy, try again".into()),
+                    })
+                    .await;
             }
         }
         m => {

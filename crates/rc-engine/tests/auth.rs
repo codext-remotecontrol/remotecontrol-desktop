@@ -198,3 +198,28 @@ async fn accept_modes() {
     assert!(host.service.one_time_password().is_none());
     host.service.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn approval_times_out() {
+    let relay = TestRelay::start().await;
+    let mut host = start_host(&relay, |c, _| {
+        c.approval_timeout = std::time::Duration::from_millis(500)
+    })
+    .await;
+    let mut v = connect(&relay, &host.id, |_| {});
+    wait_status(&mut v, SessionStatus::AwaitingApproval).await;
+    let rid = next_matching(&mut host.events, T, "request", |e| match e {
+        HostEvent::IncomingRequest { request_id } => Some(request_id.clone()),
+        _ => None,
+    })
+    .await;
+    let (code, _) = wait_closed(&mut v).await;
+    assert_eq!(code, CloseCode::Timeout);
+    next_matching(&mut host.events, T, "cancelled", |e| match e {
+        HostEvent::IncomingCancelled { request_id } if *request_id == rid => Some(()),
+        _ => None,
+    })
+    .await;
+    assert!(!host.service.respond(&rid, true, None));
+    host.service.shutdown().await;
+}

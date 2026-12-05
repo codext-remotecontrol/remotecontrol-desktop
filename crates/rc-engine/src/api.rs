@@ -438,7 +438,8 @@ pub enum SessionEvent {
     Stats {
         fps: f32,
         kbps: u32,
-        rtt_ms: u32,
+        /// Round trip time in ms (0.01 ms resolution); 0 until measured.
+        rtt_ms: f32,
         path: PathKind,
         encoder: String,
     },
@@ -548,13 +549,13 @@ mod tests {
         let e = SessionEvent::Stats {
             fps: 60.0,
             kbps: 1000,
-            rtt_ms: 5,
+            rtt_ms: 5.5,
             path: PathKind::Lan,
             encoder: "x".into(),
         };
         assert_eq!(
             serde_json::to_value(&e).unwrap(),
-            json!({"type":"stats","fps":60.0,"kbps":1000,"rttMs":5,"path":"lan","encoder":"x"})
+            json!({"type":"stats","fps":60.0,"kbps":1000,"rttMs":5.5,"path":"lan","encoder":"x"})
         );
         let e = SessionEvent::CursorShape {
             id: 1,

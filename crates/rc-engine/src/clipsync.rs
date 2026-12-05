@@ -1,11 +1,11 @@
-//! Clipboard sync for one session side: polls the local clipboard every 500 ms and sends text changes; applies
-//! text from the peer without echoing it back.
+//! Clipboard sync for one session side. One thread per session polls the local clipboard every 500 ms and sends
+//! text changes, and writes text from the peer as soon as it arrives (latest wins), without echoing it back.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use rc_proto::msg::{ClipboardData, Msg};
 
 use crate::channel::Outbox;
@@ -17,9 +17,11 @@ pub(crate) const MAX_TEXT: usize = 4 * 1024 * 1024;
 
 pub(crate) struct ClipSync {
     clipboard: Arc<dyn ClipboardAccess>,
-    /// What the local clipboard held when we last looked or wrote; guarded together with clipboard access so a
-    /// poll never races with applying remote text.
+    /// What the local clipboard held when we last looked or wrote it.
     last: Mutex<Option<String>>,
+    /// Text from the peer waiting to be written.
+    remote: Mutex<Option<String>>,
+    wake: Condvar,
     enabled: AtomicBool,
     stop: AtomicBool,
 }
@@ -29,6 +31,8 @@ impl ClipSync {
         Arc::new(Self {
             clipboard,
             last: Mutex::new(None),
+            remote: Mutex::new(None),
+            wake: Condvar::new(),
             enabled: AtomicBool::new(enabled),
             stop: AtomicBool::new(false),
         })
@@ -44,22 +48,52 @@ impl ClipSync {
 
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.wake.notify_all();
     }
 
-    /// Starts the poll thread. Existing clipboard content is not sent; only later changes are.
-    pub fn spawn(self: &Arc<Self>, outbox: Outbox, on_sent: impl Fn() + Send + 'static) {
+    /// Queues text from the peer; it replaces older text that was not written yet.
+    pub fn push_remote(&self, text: String) {
+        if !self.enabled() || text.len() > MAX_TEXT {
+            return;
+        }
+        *self.remote.lock() = Some(text);
+        self.wake.notify_all();
+    }
+
+    /// Starts the sync thread. Existing clipboard content is not sent; only later changes are.
+    pub fn spawn(
+        self: &Arc<Self>,
+        outbox: Outbox,
+        on_sent: impl Fn() + Send + 'static,
+        on_received: impl Fn() + Send + 'static,
+    ) {
         let me = self.clone();
         let spawned = std::thread::Builder::new()
             .name("rc-clipboard".into())
             .spawn(move || {
                 *me.last.lock() = me.clipboard.get_text();
-                while !me.stop.load(Ordering::Relaxed) && !outbox.is_closed() {
-                    std::thread::sleep(POLL);
+                loop {
+                    let remote = {
+                        let mut r = me.remote.lock();
+                        if r.is_none() && !me.stop.load(Ordering::Relaxed) {
+                            me.wake.wait_for(&mut r, POLL);
+                        }
+                        r.take()
+                    };
+                    if me.stop.load(Ordering::Relaxed) || outbox.is_closed() {
+                        return;
+                    }
+                    if let Some(text) = remote {
+                        if me.write(&text) {
+                            on_received();
+                        }
+                        continue;
+                    }
                     let changed = {
                         let mut last = me.last.lock();
                         let cur = me.clipboard.get_text();
                         if cur != *last {
-                            *last = cur.clone();
+                            last.clone_from(&cur);
                             cur
                         } else {
                             None
@@ -80,9 +114,8 @@ impl ClipSync {
         }
     }
 
-    /// Writes text from the peer into the local clipboard (blocking).
-    pub fn apply_remote(&self, text: &str) -> bool {
-        if !self.enabled() || text.len() > MAX_TEXT {
+    fn write(&self, text: &str) -> bool {
+        if !self.enabled() {
             return false;
         }
         let mut last = self.last.lock();
