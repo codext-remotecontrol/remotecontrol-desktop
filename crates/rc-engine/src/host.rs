@@ -67,7 +67,7 @@ impl Default for DirectConfig {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct HostConfig {
     pub relay_url: String,
     pub device_name: String,
@@ -97,6 +97,26 @@ impl Default for HostConfig {
             approval_timeout: Duration::from_secs(60),
             app_version: env!("CARGO_PKG_VERSION").into(),
         }
+    }
+}
+
+impl std::fmt::Debug for HostConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostConfig")
+            .field("relay_url", &self.relay_url)
+            .field("device_name", &self.device_name)
+            .field("accept_mode", &self.accept_mode)
+            .field("one_time_password", &self.one_time_password)
+            .field(
+                "permanent_password",
+                &self.permanent_password.as_ref().map(|_| "<redacted>"),
+            )
+            .field("default_permissions", &self.default_permissions)
+            .field("direct", &self.direct)
+            .field("downloads_dir", &self.downloads_dir)
+            .field("approval_timeout", &self.approval_timeout)
+            .field("app_version", &self.app_version)
+            .finish()
     }
 }
 
@@ -968,6 +988,16 @@ pub(crate) fn chat_event(session_id: &str, from: ChatFrom, text: String) -> Host
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_debug_hides_the_password() {
+        let cfg = HostConfig {
+            permanent_password: Some("hunter2".into()),
+            ..HostConfig::default()
+        };
+        let s = format!("{cfg:?}");
+        assert!(!s.contains("hunter2") && s.contains("<redacted>"), "{s}");
+    }
 
     #[test]
     fn lockout_after_five_failures() {
