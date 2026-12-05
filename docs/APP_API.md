@@ -37,6 +37,7 @@ type AppState = {
   permissions: { screenRecording: PermissionState; accessibility: PermissionState }
   hostSessions: HostSession[]      // people connected to THIS computer
   viewerSessions: { sessionId: string; deviceId: string; name: string }[]
+  hostError?: { sessionId: string | null; message: string }  // last host-side error (screen can't be shared), shown for ~10 s
 }
 
 type HostSession = {
