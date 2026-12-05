@@ -36,8 +36,8 @@ jobs:
         run: cargo clippy -p rc-media --all-targets --no-deps -- -D warnings
       - name: Platform tests (release)
         run: cargo test -p rc-media --release --lib -- --nocapture --test-threads=1 windows
-      - name: Scaler tests
-        run: cargo test -p rc-media --release --lib -- --nocapture "scale::"
+      - name: Scaler tests and speed
+        run: cargo test -p rc-media --release --lib -- --nocapture --include-ignored "scale::"
       - name: Capture cost breakdown
         run: cargo test -p rc-media --release --lib -- --nocapture --ignored windows_capture_breakdown
       - name: Resolution change while capturing
@@ -65,6 +65,8 @@ jobs:
         run: cargo clippy -p rc-media --all-targets --no-deps -- -D warnings
       - name: Platform tests under Xvfb (release)
         run: xvfb-run -a -s "-screen 0 1920x1080x24 -noreset" cargo test -p rc-media --release --lib -- --nocapture --test-threads=1 linux
+      - name: Scaler speed
+        run: cargo test -p rc-media --release --lib -- --nocapture --ignored scale_bench
       - name: Wayland session is reported, not mistaken for X11
         env:
           XDG_SESSION_TYPE: wayland
