@@ -105,6 +105,8 @@ pub struct Scaler {
     h: Taps,
     v: Taps,
     threads: usize,
+    /// Exactly half the size in both directions (4K -> 1080p): a plain 2x2 average.
+    half: bool,
 }
 
 impl Scaler {
@@ -126,6 +128,7 @@ impl Scaler {
             h: Taps::new(src_w, dst_w),
             v: Taps::new(src_h, dst_h),
             threads,
+            half: src_w == dst_w * 2 && src_h == dst_h * 2,
         }
     }
 
@@ -194,6 +197,32 @@ impl Scaler {
     }
 
     #[inline(always)]
+    fn rows_half(
+        &self,
+        src: &[u8],
+        src_stride: usize,
+        dst: &mut [u8],
+        dst_stride: usize,
+        first: usize,
+        n: usize,
+    ) {
+        let dw = self.dst_w as usize;
+        for r in 0..n {
+            let y = (first + r) * 2;
+            let a = src[y * src_stride..][..dw * 8].as_chunks::<8>().0;
+            let b = src[(y + 1) * src_stride..][..dw * 8].as_chunks::<8>().0;
+            let out = dst[r * dst_stride..][..dw * 4].as_chunks_mut::<4>().0;
+            for ((o, pa), pb) in out.iter_mut().zip(a).zip(b) {
+                let avg = |c: usize| {
+                    ((pa[c] as u16 + pa[c + 4] as u16 + pb[c] as u16 + pb[c + 4] as u16 + 2) >> 2)
+                        as u8
+                };
+                *o = [avg(0), avg(1), avg(2), 255];
+            }
+        }
+    }
+
+    #[inline(always)]
     fn rows_impl(
         &self,
         src: &[u8],
@@ -203,6 +232,10 @@ impl Scaler {
         first: usize,
         n: usize,
     ) {
+        if self.half {
+            self.rows_half(src, src_stride, dst, dst_stride, first, n);
+            return;
+        }
         let sw4 = self.src_w as usize * 4;
         let mut acc = vec![0u32; sw4];
         let mut row16 = vec![0u16; sw4];
@@ -449,6 +482,21 @@ mod tests {
         mt.scale(&src, sw as usize * 4, &mut a, dw as usize * 4);
         st.scale(&src, sw as usize * 4, &mut b, dw as usize * 4);
         assert!(a == b);
+    }
+
+    #[test]
+    fn half_size_fast_path_matches_area_filter() {
+        let (sw, sh) = (640u32, 360u32);
+        let src: Vec<u8> = (0..sw * sh * 4).map(|i| (i * 7 % 251) as u8).collect();
+        let fast = Scaler::new(sw, sh, sw / 2, sh / 2);
+        assert!(fast.half);
+        let mut general = Scaler::new(sw, sh, sw / 2, sh / 2);
+        general.half = false;
+        let mut a = vec![0u8; (sw * sh) as usize];
+        let mut b = a.clone();
+        fast.scale(&src, sw as usize * 4, &mut a, sw as usize * 2);
+        general.scale(&src, sw as usize * 4, &mut b, sw as usize * 2);
+        assert!(a.iter().zip(&b).all(|(x, y)| x.abs_diff(*y) <= 1));
     }
 
     #[test]
