@@ -223,3 +223,87 @@ async fn approval_times_out() {
     assert!(!host.service.respond(&rid, true, None));
     host.service.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_time_password_works_once() {
+    let relay = TestRelay::start().await;
+    let mut host = start_host(&relay, |_, _| {}).await;
+    let otp = host.service.one_time_password().unwrap();
+    let mut first = connect(&relay, &host.id, |o| o.password = Some(otp.clone()));
+    wait_status(&mut first, SessionStatus::Connected).await;
+    let new = host.service.one_time_password().unwrap();
+    assert_ne!(new, otp, "rotated after use");
+    next_matching(&mut host.events, T, "state changed", |e| {
+        matches!(e, HostEvent::StateChanged).then_some(())
+    })
+    .await;
+    // the old password no longer works
+    let mut again = connect(&relay, &host.id, |o| o.password = Some(otp.clone()));
+    assert_eq!(wait_closed(&mut again).await.0, CloseCode::WrongPassword);
+    // the running session is not affected
+    while first.video.try_recv().is_ok() {}
+    next_frame(&mut first).await;
+    assert_eq!(first.session.snapshot().status, SessionStatus::Connected);
+    // the new one works (once)
+    let mut second = connect(&relay, &host.id, |o| o.password = Some(new.clone()));
+    wait_status(&mut second, SessionStatus::Connected).await;
+    assert_ne!(host.service.one_time_password().unwrap(), new);
+    assert_eq!(host.service.sessions().len(), 2);
+
+    // two viewers racing with the same one-time password: exactly one gets in
+    let otp = host.service.one_time_password().unwrap();
+    let mut a = connect(&relay, &host.id, |o| o.password = Some(otp.clone()));
+    let mut b = connect(&relay, &host.id, |o| o.password = Some(otp.clone()));
+    let mut outcomes = Vec::new();
+    for v in [&mut a, &mut b] {
+        outcomes.push(
+            next_matching(&mut v.events, T, "outcome", |e| match e {
+                SessionEvent::Status {
+                    status: SessionStatus::Connected,
+                    ..
+                } => Some(None),
+                SessionEvent::Status {
+                    status: SessionStatus::Closed,
+                    code,
+                    ..
+                } => Some(*code),
+                _ => None,
+            })
+            .await,
+        );
+    }
+    outcomes.sort_by_key(|o| o.is_some());
+    assert_eq!(outcomes, [None, Some(CloseCode::WrongPassword)]);
+    host.service.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn parallel_wrong_passwords_respect_the_limit() {
+    let relay = TestRelay::start().await;
+    let host = start_host(&relay, |_, _| {}).await;
+    let mut viewers: Vec<_> = (0..20)
+        .map(|i| {
+            connect(&relay, &host.id, |o| {
+                o.password = Some(format!("guess-{i}"))
+            })
+        })
+        .collect();
+    let mut codes = Vec::new();
+    for v in viewers.iter_mut() {
+        codes.push(wait_closed(v).await.0);
+    }
+    let wrong = codes
+        .iter()
+        .filter(|c| **c == CloseCode::WrongPassword)
+        .count();
+    let locked = codes.iter().filter(|c| **c == CloseCode::LockedOut).count();
+    assert_eq!(wrong + locked, 20, "{codes:?}");
+    assert!(
+        wrong <= 4,
+        "at most 5 guesses are evaluated, the 5th locks: {codes:?}"
+    );
+    // the limit is reached: even the right password is refused now
+    let mut v = connect(&relay, &host.id, |o| o.password = Some("secret!".into()));
+    assert_eq!(wait_closed(&mut v).await.0, CloseCode::LockedOut);
+    host.service.shutdown().await;
+}

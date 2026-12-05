@@ -195,10 +195,16 @@ async fn host(
     );
     println!("Relay: {relay}");
     let mut last_status = None;
+    let mut last_otp = service.one_time_password();
     loop {
         tokio::select! {
             e = events.recv() => match e {
                 Some(HostEvent::StateChanged) => {
+                    let otp = service.one_time_password();
+                    if otp != last_otp {
+                        println!("One-time password: {}", otp.clone().unwrap_or_default());
+                        last_otp = otp;
+                    }
                     let s = service.relay_status();
                     if last_status != Some(s.status) {
                         last_status = Some(s.status);

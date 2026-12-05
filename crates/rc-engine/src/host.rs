@@ -128,11 +128,16 @@ pub(crate) struct SessionEntry {
     pub cmd: mpsc::UnboundedSender<SessionCmd>,
 }
 
+/// Wrong-password limit. Attempts are reserved before any handshake work, so parallel attempts can't exceed it.
 #[derive(Default)]
 struct Lockout {
     failures: VecDeque<Instant>,
     until: Option<Instant>,
+    in_flight: usize,
 }
+
+/// Seconds a viewer is told to wait when the limit is reached by attempts still in progress.
+const BUSY_RETRY_SECS: u32 = 10;
 
 impl Lockout {
     fn remaining(&mut self) -> Option<Duration> {
@@ -146,9 +151,7 @@ impl Lockout {
         }
     }
 
-    fn fail(&mut self) -> HandshakeError {
-        let now = Instant::now();
-        self.failures.push_back(now);
+    fn prune(&mut self, now: Instant) {
         while self
             .failures
             .front()
@@ -156,6 +159,31 @@ impl Lockout {
         {
             self.failures.pop_front();
         }
+    }
+
+    /// Reserves one password attempt, or returns the seconds to wait.
+    fn reserve(&mut self) -> Result<(), u32> {
+        if let Some(left) = self.remaining() {
+            return Err(left.as_secs().max(1) as u32);
+        }
+        self.prune(Instant::now());
+        if self.failures.len() + self.in_flight >= LOCKOUT_FAILURES {
+            return Err(BUSY_RETRY_SECS);
+        }
+        self.in_flight += 1;
+        Ok(())
+    }
+
+    fn release(&mut self) {
+        self.in_flight = self.in_flight.saturating_sub(1);
+    }
+
+    /// Ends a reserved attempt with a wrong password.
+    fn fail(&mut self) -> HandshakeError {
+        self.release();
+        let now = Instant::now();
+        self.failures.push_back(now);
+        self.prune(now);
         if self.failures.len() >= LOCKOUT_FAILURES {
             self.failures.clear();
             self.until = Some(now + LOCKOUT_FOR);
@@ -168,6 +196,27 @@ impl Lockout {
             };
         }
         HandshakeError::WrongPassword
+    }
+}
+
+/// A reserved password attempt; released when dropped unless it was counted as a failure.
+struct Attempt {
+    inner: Arc<HostInner>,
+    open: bool,
+}
+
+impl Attempt {
+    fn fail(mut self) -> HandshakeError {
+        self.open = false;
+        self.inner.lockout.lock().fail()
+    }
+}
+
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        if self.open {
+            self.inner.lockout.lock().release();
+        }
     }
 }
 
@@ -695,6 +744,27 @@ async fn accept_inner(
         link.close().await;
         return Err("incoming sessions are turned off".into());
     }
+    // Reserve a password attempt before any expensive work, so parallel guesses can't exceed the limit.
+    let has_password = matches!(
+        rc_proto::wire::decode(&hello),
+        Ok(rc_proto::wire::Packet::Handshake(rc_proto::handshake::Handshake::ClientHello(ref ch))) if !ch.spake.is_empty()
+    );
+    let attempt = if has_password {
+        let reserved = inner.lockout.lock().reserve();
+        match reserved {
+            Ok(()) => Some(Attempt {
+                inner: inner.clone(),
+                open: true,
+            }),
+            Err(secs) => {
+                send_error(&mut link, HandshakeError::LockedOut { secs }).await;
+                link.close().await;
+                return Err("locked out".into());
+            }
+        }
+    } else {
+        None
+    };
     let otp = if cfg.one_time_password {
         inner.otp.lock().clone()
     } else {
@@ -718,20 +788,6 @@ async fn accept_inner(
             }
             Err(e) => return Err(format!("bad hello: {e}")),
         };
-    if pending.viewer_has_password {
-        let locked = inner.lockout.lock().remaining();
-        if let Some(left) = locked {
-            send_error(
-                &mut link,
-                HandshakeError::LockedOut {
-                    secs: left.as_secs().max(1) as u32,
-                },
-            )
-            .await;
-            link.close().await;
-            return Err("locked out".into());
-        }
-    }
     link.send(server_hello).await.map_err(|e| e.to_string())?;
     let auth = link.recv(HANDSHAKE_STEP).await.map_err(|e| e.to_string())?;
     let outcome = pending
@@ -747,14 +803,45 @@ async fn accept_inner(
         rc_proto::handshake::Os::Other => Os::parse(relay_os),
         o => o.into(),
     };
+    // A one-time password works once: it is replaced the moment it is used. A parallel handshake that used the
+    // same password loses (the password changed under it).
+    let outcome = match outcome {
+        HostAuthOutcome::Password {
+            slot: rc_proto::PasswordSlot::OneTime,
+            keys,
+        } => {
+            let fresh = {
+                let mut cur = inner.otp.lock();
+                let fresh = otp.is_some() && *cur == otp;
+                if fresh {
+                    *cur = Some(rc_proto::id::generate_one_time_password());
+                }
+                fresh
+            };
+            if fresh {
+                inner.emit(HostEvent::StateChanged);
+                HostAuthOutcome::Password {
+                    slot: rc_proto::PasswordSlot::OneTime,
+                    keys,
+                }
+            } else {
+                HostAuthOutcome::WrongPassword
+            }
+        }
+        o => o,
+    };
     match outcome {
         HostAuthOutcome::WrongPassword => {
-            let err = inner.lockout.lock().fail();
+            let err = match attempt {
+                Some(a) => a.fail(),
+                None => HandshakeError::WrongPassword,
+            };
             send_error(&mut link, err).await;
             link.close().await;
             Err("wrong password".into())
         }
         HostAuthOutcome::Password { slot, keys } => {
+            drop(attempt);
             let (channel, events) = channel::spawn(Role::Host, &keys, link, None);
             let mode = ProtoAuthMode::Password(slot);
             let info = HostSession {
@@ -879,13 +966,35 @@ mod tests {
         let mut l = Lockout::default();
         assert!(l.remaining().is_none());
         for _ in 0..4 {
+            l.reserve().unwrap();
             assert_eq!(l.fail(), HandshakeError::WrongPassword);
         }
+        l.reserve().unwrap();
         assert!(matches!(l.fail(), HandshakeError::LockedOut { secs: 300 }));
+        assert!(l.reserve().is_err());
         let left = l.remaining().unwrap();
         assert!(left > Duration::from_secs(290) && left <= LOCKOUT_FOR);
         l.until = Some(Instant::now() - Duration::from_secs(1));
         assert!(l.remaining().is_none());
+        l.reserve().unwrap();
         assert_eq!(l.fail(), HandshakeError::WrongPassword);
+    }
+
+    #[test]
+    fn attempts_in_progress_count_toward_the_limit() {
+        let mut l = Lockout::default();
+        for _ in 0..5 {
+            l.reserve().unwrap();
+        }
+        assert_eq!(l.reserve(), Err(BUSY_RETRY_SECS));
+        l.release();
+        l.reserve().unwrap();
+        for _ in 0..3 {
+            l.release();
+        }
+        assert_eq!(l.in_flight, 2);
+        l.fail();
+        l.fail();
+        assert_eq!((l.in_flight, l.failures.len()), (0, 2));
     }
 }
