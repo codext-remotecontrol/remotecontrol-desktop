@@ -74,7 +74,7 @@ impl Capturer for SyntheticCapturer {
         }
         self.next_at = Instant::now() + Duration::from_secs(1) / self.fps;
         self.frame += 1;
-        if self.static_every_other && self.frame % 2 == 0 {
+        if self.static_every_other && self.frame.is_multiple_of(2) {
             return Ok(Captured::Unchanged);
         }
         self.draw();
