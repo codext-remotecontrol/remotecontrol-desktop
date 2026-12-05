@@ -15,7 +15,7 @@ name: Release
 #
 # workflow_dispatch builds an existing tag, or the selected branch under a new tag. dry_run publishes a pre-release
 # that is never marked latest (installed apps and the website ignore it): delete it afterwards with
-# `gh release delete <tag> --cleanup-tag --yes`.
+# `gh release delete <tag> --yes` (plus --cleanup-tag when the dry run created the tag).
 #
 # The official repository fails instead of shipping anything unsigned; forks build unsigned.
 

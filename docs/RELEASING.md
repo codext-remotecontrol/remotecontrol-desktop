@@ -72,7 +72,8 @@ gh workflow run release.yml --ref v2 -f tag=v2.0.1-rc.1 -f dry_run=true
 ```
 
 It builds the existing tag, or the branch when the tag doesn't exist yet, signs and notarizes everything, and
-publishes a pre-release that is not marked latest (the website and the updater ignore it). Delete it afterwards:
+publishes a pre-release that is not marked latest (the website and the updater ignore it). Delete it afterwards;
+`--cleanup-tag` also deletes the tag, so leave it out when the tag existed before the dry run:
 
 ```sh
 gh release delete v2.0.1-rc.1 --cleanup-tag --yes
