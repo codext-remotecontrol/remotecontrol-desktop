@@ -441,6 +441,8 @@ impl HostService {
     /// Ends every session (they get `Bye`) and goes offline.
     pub async fn shutdown(&self) {
         self.inner.cancel.cancel();
+        // Dropping the responders cancels pending approval prompts.
+        self.inner.pending.lock().clear();
         let ids: Vec<String> = self.inner.sessions.lock().keys().cloned().collect();
         for id in &ids {
             self.disconnect(id);

@@ -335,3 +335,44 @@ async fn version_mismatch_is_reported() {
     wait_status(&mut v, SessionStatus::Connected).await;
     host.service.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dropping_the_viewer_ends_the_session() {
+    let relay = TestRelay::start().await;
+    let mut host = start_host(&relay, |_, _| {}).await;
+    let mut v = connect(&relay, &host.id, |o| o.password = Some("secret!".into()));
+    wait_status(&mut v, SessionStatus::Connected).await;
+    next_matching(&mut host.events, T, "started", |e| {
+        matches!(e, HostEvent::SessionStarted(_)).then_some(())
+    })
+    .await;
+    drop(v.session);
+    next_matching(&mut host.events, T, "ended", |e| match e {
+        HostEvent::SessionEnded { reason, .. } => Some(assert_eq!(reason, "closed-by-viewer")),
+        _ => None,
+    })
+    .await;
+
+    // shutting the host down cancels a pending approval prompt
+    let mut v = connect(&relay, &host.id, |_| {});
+    wait_status(&mut v, SessionStatus::AwaitingApproval).await;
+    let rid = next_matching(&mut host.events, T, "request", |e| match e {
+        HostEvent::IncomingRequest { request_id } => Some(request_id.clone()),
+        _ => None,
+    })
+    .await;
+    host.service.shutdown().await;
+    next_matching(&mut host.events, T, "cancelled", |e| match e {
+        HostEvent::IncomingCancelled { request_id } if *request_id == rid => Some(()),
+        _ => None,
+    })
+    .await;
+    let (code, _) = wait_closed(&mut v).await;
+    assert!(
+        matches!(
+            code,
+            CloseCode::PeerLeft | CloseCode::Network | CloseCode::ClosedByHost
+        ),
+        "{code:?}"
+    );
+}

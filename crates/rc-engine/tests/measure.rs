@@ -10,6 +10,7 @@ use rc_engine::*;
 
 struct Numbers {
     fps: f64,
+    captured_fps: f64,
     p50: Duration,
     p95: Duration,
     rtt_ms: f32,
@@ -48,6 +49,7 @@ async fn measure(direct: bool) -> Numbers {
     )
     .await;
     while v.video.try_recv().is_ok() {}
+    let captured_before = *host.handles.frames_captured.lock();
     let start = Instant::now();
     let mut ages = Vec::new();
     while start.elapsed() < Duration::from_secs(3) {
@@ -55,11 +57,14 @@ async fn measure(direct: bool) -> Numbers {
         let h = video::parse_header(&f).unwrap();
         ages.push(synthetic_frame_info(&f[h.payload_offset..]).unwrap().age);
     }
-    let fps = ages.len() as f64 / start.elapsed().as_secs_f64();
+    let secs = start.elapsed().as_secs_f64();
+    let fps = ages.len() as f64 / secs;
+    let captured_fps = (*host.handles.frames_captured.lock() - captured_before) as f64 / secs;
     ages.sort();
     host.service.shutdown().await;
     Numbers {
         fps,
+        captured_fps,
         p50: ages[ages.len() / 2],
         p95: ages[ages.len() * 95 / 100],
         rtt_ms,
@@ -72,13 +77,20 @@ async fn frame_rate_and_latency() {
     let direct = measure(true).await;
     for (name, n) in [("relay", &relay), ("direct", &direct)] {
         eprintln!(
-            "{name:6}: {:.1} fps, capture->viewer p50 {:.2} ms, p95 {:.2} ms, ping rtt {:.2} ms",
+            "{name:6}: {:.1} fps delivered ({:.1} captured), capture->viewer p50 {:.2} ms, p95 {:.2} ms, ping rtt {:.2} ms",
             n.fps,
+            n.captured_fps,
             n.p50.as_secs_f64() * 1000.0,
             n.p95.as_secs_f64() * 1000.0,
             n.rtt_ms
         );
-        assert!(n.fps > 40.0, "{name}: {:.1} fps", n.fps);
+        // The synthetic capturer's own speed varies by machine; the pipeline must keep up with it.
+        assert!(
+            n.fps > 10.0 && n.fps >= n.captured_fps * 0.85,
+            "{name}: {:.1} of {:.1} fps",
+            n.fps,
+            n.captured_fps
+        );
         assert!(
             n.p50 < Duration::from_millis(100),
             "{name}: p50 {:?}",

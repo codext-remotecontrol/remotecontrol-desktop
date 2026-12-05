@@ -176,6 +176,16 @@ impl ViewerInner {
 #[derive(Clone)]
 pub struct ViewerSession {
     inner: Arc<ViewerInner>,
+    _guard: Arc<DropGuard>,
+}
+
+/// Ends the session when the last [`ViewerSession`] clone is dropped.
+struct DropGuard(mpsc::UnboundedSender<ViewerCmd>);
+
+impl Drop for DropGuard {
+    fn drop(&mut self) {
+        let _ = self.0.send(ViewerCmd::Command(SessionCommand::Disconnect));
+    }
 }
 
 impl ViewerSession {
@@ -207,7 +217,11 @@ impl ViewerSession {
             done: done_rx,
         });
         tokio::spawn(run(Arc::downgrade(&inner), opts, platform, cmd_rx, done_tx));
-        Self { inner }
+        let guard = Arc::new(DropGuard(inner.cmd.clone()));
+        Self {
+            inner,
+            _guard: guard,
+        }
     }
 
     pub fn session_id(&self) -> &str {
