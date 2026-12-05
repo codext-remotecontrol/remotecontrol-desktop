@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>RemoteControl connects directly to computers on your local network for faster, lower-latency sessions.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>RemoteControl uses audio input to send this computer's sound to the person viewing it, if you allow sound in a session.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>RemoteControl sends keyboard and mouse events so that a person you approved can control this computer.</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>RemoteControl shares this computer's screen with a person you approved.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>RemoteControl shares this computer's sound with a person you approved, if you allow sound in a session.</string>
+</dict>
+</plist>

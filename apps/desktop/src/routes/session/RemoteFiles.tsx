@@ -124,7 +124,7 @@ export function RemoteFiles({
           <div className="flex h-12 shrink-0 items-center gap-1 border-b border-white/8 pr-2 pl-2">
             <button
               type="button"
-              aria-label="Back"
+              aria-label={t('remote.back')}
               onClick={back}
               disabled={!history.length}
               className="inline-flex size-7 items-center justify-center rounded-[8px] text-white/70 outline-none hover:bg-white/10 disabled:opacity-30 focus-visible:ring-2 focus-visible:ring-white/60"

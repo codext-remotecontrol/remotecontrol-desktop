@@ -366,7 +366,7 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
       </div>
       <textarea
         ref={keyboardRef}
-        aria-label="Remote keyboard"
+        aria-label={t('session.keyboardField')}
         autoCapitalize="off"
         autoCorrect="off"
         autoComplete="off"

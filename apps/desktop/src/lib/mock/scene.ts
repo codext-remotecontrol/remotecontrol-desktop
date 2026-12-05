@@ -568,7 +568,8 @@ export class DesktopScene {
     ctx.rect(r.x, r.y, r.w, r.h)
     ctx.clip()
     if (this.os === 'windows') {
-      ctx.fillStyle = 'rgba(32,32,36,1)'
+      this.redrawWallpaperRegion(r)
+      ctx.fillStyle = 'rgba(32,32,36,0.86)'
       ctx.fillRect(r.x, r.y, r.w, r.h)
       ctx.fillStyle = '#f2f2f2'
       ctx.textAlign = 'right'

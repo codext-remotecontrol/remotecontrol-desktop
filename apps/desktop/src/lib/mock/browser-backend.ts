@@ -741,7 +741,8 @@ export class MockBackend {
                 ? 'connected'
                 : (scenario as CloseCode)
         const os = (flags.get('hostos') as Os | null) ?? 'macos'
-        s = new MockSession(id, '318204576', 'Studio iMac', os, undefined, this, freeze)
+        const demo = this.devices.find((d) => d.os === os) ?? SEED_DEVICES[0]
+        s = new MockSession(id, demo.id, demo.name, os, undefined, this, freeze)
       } else {
         const deviceId = normalizeId(id.split('-')[0]) ?? '318204576'
         s = new MockSession(

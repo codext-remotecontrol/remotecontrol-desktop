@@ -101,7 +101,7 @@ export function Toolbar({ actions, fullscreen }: { actions: ToolbarActions; full
             key="bar"
             ref={barRef}
             role="toolbar"
-            aria-label="Session"
+            aria-label={t('tb.label')}
             initial={{ y: -56, opacity: 0 }}
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: -56, opacity: 0 }}
@@ -116,7 +116,7 @@ export function Toolbar({ actions, fullscreen }: { actions: ToolbarActions; full
           <motion.button
             key="handle"
             type="button"
-            aria-label="Show toolbar"
+            aria-label={t('tb.show')}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -413,7 +413,7 @@ function StatsChip({ menuProps, t }: { menuProps: MenuProps; t: TFn }) {
   const fps = stats.fps
   const rows: [string, ReactNode][] = [
     [t('stats.latency'), `${stats.rttMs} ms`],
-    [t('stats.fps'), local && local.fps > 0 ? `${fps} fps · ${local.fps} ${t('stats.drawn')}` : `${fps} fps`],
+    [t('stats.fps'), `${fps} fps`],
     [t('stats.bitrate'), formatBitrate(stats.kbps, locale)],
     [t('stats.resolution'), video ? `${video.width} × ${video.height}` : '-'],
     [t('stats.path'), t(`path.${stats.path}`)],
@@ -464,7 +464,7 @@ function StatsChip({ menuProps, t }: { menuProps: MenuProps; t: TFn }) {
           ))}
           {host?.fingerprint && (
             <div className="flex justify-between gap-4 border-t border-separator py-1.5">
-              <dt className="text-muted-foreground">Fingerprint</dt>
+              <dt className="text-muted-foreground">{t('stats.fingerprint')}</dt>
               <dd className="font-mono text-[11px]">{host.fingerprint}</dd>
             </div>
           )}

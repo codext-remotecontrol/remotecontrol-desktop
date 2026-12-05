@@ -28,7 +28,7 @@ export function keyAction(e: KeyLike, isMac: boolean): KeyAction {
 }
 
 export function releaseComboLabel(isMac: boolean): string {
-  return isMac ? '⌘⇧Esc' : 'Ctrl+Alt+Shift+Esc'
+  return isMac ? '⇧⌘Esc' : 'Ctrl+Alt+Shift+Esc'
 }
 
 export function mouseButtonName(button: number): MouseButtonName | null {
