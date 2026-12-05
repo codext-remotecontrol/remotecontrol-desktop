@@ -74,21 +74,59 @@ async fn files_both_directions_with_equal_hashes() {
 
     // upload into a chosen folder, and an empty file
     let empty = random_file(local.path(), "empty.txt", 0);
-    let target = tempfile::tempdir().unwrap();
+    let target = host.downloads.path().join("inbox");
+    std::fs::create_dir(&target).unwrap();
     v.session.command(SessionCommand::SendFiles {
         paths: vec![empty.to_string_lossy().into()],
-        dest_dir: Some(target.path().to_string_lossy().into()),
+        dest_dir: Some(target.to_string_lossy().into()),
     });
     assert_eq!(
         transfer_done(&mut v.events, "empty upload").await.status,
         TransferStatus::Done
     );
     assert_eq!(
-        std::fs::metadata(target.path().join("empty.txt"))
-            .unwrap()
-            .len(),
+        std::fs::metadata(target.join("empty.txt")).unwrap().len(),
         0
     );
+
+    // folders that are not shared: outside home/downloads, hidden ones
+    let outside = tempfile::tempdir().unwrap();
+    let hidden = host.downloads.path().join(".hidden");
+    std::fs::create_dir(&hidden).unwrap();
+    for dest in [outside.path().to_path_buf(), hidden.clone()] {
+        v.session.command(SessionCommand::SendFiles {
+            paths: vec![empty.to_string_lossy().into()],
+            dest_dir: Some(dest.to_string_lossy().into()),
+        });
+        let t = transfer_done(&mut v.events, "refused upload").await;
+        assert_eq!(t.status, TransferStatus::Failed, "{dest:?}");
+    }
+    assert!(std::fs::read_dir(outside.path()).unwrap().next().is_none());
+    std::fs::write(outside.path().join("secret.txt"), b"s").unwrap();
+    std::fs::write(hidden.join("key"), b"k").unwrap();
+    for path in [outside.path().join("secret.txt"), hidden.join("key")] {
+        v.session.command(SessionCommand::FetchFile {
+            path: path.to_string_lossy().into(),
+            save_dir: Some(local.path().to_string_lossy().into()),
+        });
+        let t = transfer_done(&mut v.events, "refused download").await;
+        assert_eq!(t.status, TransferStatus::Failed, "{path:?}");
+    }
+    #[cfg(unix)]
+    {
+        // a link inside the shared folder that points outside is resolved first
+        let link = host.downloads.path().join("link.txt");
+        std::os::unix::fs::symlink(outside.path().join("secret.txt"), &link).unwrap();
+        v.session.command(SessionCommand::FetchFile {
+            path: link.to_string_lossy().into(),
+            save_dir: Some(local.path().to_string_lossy().into()),
+        });
+        assert_eq!(
+            transfer_done(&mut v.events, "link").await.status,
+            TransferStatus::Failed
+        );
+        std::fs::remove_file(link).unwrap();
+    }
 
     // download: host -> viewer
     let remote = random_file(host.downloads.path(), "report.pdf", 5 * 1024 * 1024 + 7);
@@ -183,6 +221,7 @@ async fn dir_listing() {
     std::fs::create_dir(d.join("sub")).unwrap();
     std::fs::write(d.join("b.txt"), b"hello").unwrap();
     std::fs::write(d.join("A.txt"), b"x").unwrap();
+    std::fs::write(d.join(".hidden"), b"x").unwrap();
     v.session.command(SessionCommand::ListDir {
         req: 1,
         path: d.to_string_lossy().into(),
@@ -231,6 +270,84 @@ async fn dir_listing() {
     })
     .await;
     assert!(error.is_some());
+    // outside the shared folders
+    let root = if cfg!(windows) { "C:\\Windows" } else { "/etc" };
+    v.session.command(SessionCommand::ListDir {
+        req: 4,
+        path: root.into(),
+    });
+    let error = next_matching(&mut v.events, T, "system folder listing", |e| match e {
+        SessionEvent::DirListing {
+            req: 4,
+            error,
+            entries,
+            ..
+        } => {
+            assert!(entries.is_empty());
+            Some(error.clone())
+        }
+        _ => None,
+    })
+    .await;
+    assert!(
+        error.is_some_and(|e| e.contains("not shared")),
+        "listing {root} must be refused"
+    );
+    host.service.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn at_most_four_transfers_at_once() {
+    let relay = TestRelay::start().await;
+    let host = start_host(&relay, |_, _| {}).await;
+    let mut v = connected(&relay, &host).await;
+    let local = tempfile::tempdir().unwrap();
+    let paths: Vec<String> = (0..7)
+        .map(|i| {
+            random_file(local.path(), &format!("f{i}.bin"), 3 * 1024 * 1024)
+                .to_string_lossy()
+                .into()
+        })
+        .collect();
+    v.session.command(SessionCommand::SendFiles {
+        paths: paths.clone(),
+        dest_dir: None,
+    });
+    let mut active = std::collections::HashSet::new();
+    let mut max_active = 0;
+    let mut done = 0;
+    while done < paths.len() {
+        let t = next_matching(
+            &mut v.events,
+            std::time::Duration::from_secs(60),
+            "transfer",
+            |e| match e {
+                SessionEvent::File { transfer } => Some(transfer.clone()),
+                _ => None,
+            },
+        )
+        .await;
+        match t.status {
+            TransferStatus::Active => {
+                active.insert(t.id);
+            }
+            s if s.is_final() => {
+                assert_eq!(s, TransferStatus::Done, "{t:?}");
+                active.remove(&t.id);
+                done += 1;
+            }
+            _ => {}
+        }
+        max_active = max_active.max(active.len());
+    }
+    assert!(max_active <= 4, "{max_active} transfers ran at once");
+    for p in &paths {
+        let name = std::path::Path::new(p).file_name().unwrap();
+        assert_eq!(
+            sha256_file(std::path::Path::new(p)),
+            sha256_file(&host.downloads.path().join(name))
+        );
+    }
     host.service.shutdown().await;
 }
 

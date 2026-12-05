@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 use rc_proto::msg::{FileDest, Msg};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
+use tokio_util::sync::CancellationToken;
 
 use crate::api::{FileTransfer, TransferDirection, TransferStatus};
 use crate::channel::Outbox;
@@ -27,6 +28,8 @@ const STALL: Duration = Duration::from_secs(15);
 const MAX_STALLS: u32 = 4;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+/// Transfers running at the same time per direction; more outgoing ones wait, more incoming ones are refused.
+pub(crate) const MAX_TRANSFERS: usize = 4;
 
 pub(crate) type FileEvents = Arc<dyn Fn(FileTransfer) + Send + Sync>;
 
@@ -42,9 +45,30 @@ enum OutCtl {
 enum InMsg {
     Chunk { offset: u64, data: Vec<u8> },
     End,
-    Cancel(String),
-    LocalCancel,
     Reack,
+}
+
+/// An incoming transfer: data through a bounded queue, cancellation through its own signal (never lost to a
+/// full queue). The reason says whether the peer must be told.
+type CancelReason = Arc<Mutex<Option<(String, bool)>>>;
+
+struct Incoming {
+    tx: mpsc::Sender<InMsg>,
+    cancel: CancellationToken,
+    reason: CancelReason,
+}
+
+impl Incoming {
+    fn cancel(&self, reason: &str, tell_peer: bool) {
+        self.reason
+            .lock()
+            .get_or_insert_with(|| (reason.to_string(), tell_peer));
+        self.cancel.cancel();
+    }
+
+    fn is_closed(&self) -> bool {
+        self.tx.is_closed()
+    }
 }
 
 /// All transfers of one session.
@@ -52,15 +76,17 @@ pub(crate) struct Files {
     outbox: Outbox,
     events: FileEvents,
     outgoing: HashMap<u32, mpsc::UnboundedSender<OutCtl>>,
-    incoming: HashMap<u32, mpsc::Sender<InMsg>>,
+    incoming: HashMap<u32, Incoming>,
+    /// Outgoing transfers wait here for one of [`MAX_TRANSFERS`] slots.
+    out_slots: Arc<Semaphore>,
     /// Finished incoming transfers (id -> size), so a repeated `FileEnd` after a path failure still gets its ack.
     completed: Arc<Mutex<HashMap<u32, u64>>>,
 }
 
 impl Drop for Files {
     fn drop(&mut self) {
-        for tx in self.incoming.values() {
-            let _ = tx.try_send(InMsg::Cancel("session ended".into()));
+        for t in self.incoming.values() {
+            t.cancel("session ended", false);
         }
         for tx in self.outgoing.values() {
             let _ = tx.send(OutCtl::Cancel("session ended".into()));
@@ -75,6 +101,7 @@ impl Files {
             events,
             outgoing: HashMap::new(),
             incoming: HashMap::new(),
+            out_slots: Arc::new(Semaphore::new(MAX_TRANSFERS)),
             completed: Arc::default(),
         }
     }
@@ -103,14 +130,31 @@ impl Files {
             self.outbox.clone(),
             rx,
             self.events.clone(),
+            self.out_slots.clone(),
         ));
     }
 
-    /// Accepts an offered file into `dir`.
+    /// Accepts an offered file into `dir`, or refuses it when [`MAX_TRANSFERS`] are already coming in.
     pub fn receive(&mut self, id: u32, name: String, size: u64, dir: PathBuf) {
         self.prune();
+        if self.incoming.len() >= MAX_TRANSFERS {
+            let _ = self.outbox.try_send(Msg::FileReject {
+                id,
+                reason: "too many transfers at once".into(),
+            });
+            return;
+        }
         let (tx, rx) = mpsc::channel(256);
-        self.incoming.insert(id, tx);
+        let cancel = CancellationToken::new();
+        let reason: CancelReason = Arc::default();
+        self.incoming.insert(
+            id,
+            Incoming {
+                tx,
+                cancel: cancel.clone(),
+                reason: reason.clone(),
+            },
+        );
         tokio::spawn(run_incoming(
             id,
             name,
@@ -118,6 +162,7 @@ impl Files {
             dir,
             self.outbox.clone(),
             rx,
+            (cancel, reason),
             self.events.clone(),
             self.completed.clone(),
         ));
@@ -130,21 +175,21 @@ impl Files {
             Msg::FileReject { id, reason } => self.to_out(*id, OutCtl::Reject(reason.clone())),
             Msg::FileAck { id, received } => self.to_out(*id, OutCtl::Ack(*received)),
             Msg::FileChunk { id, offset, data } => {
-                if let Some(tx) = self.incoming.get(id) {
-                    if tx
+                if let Some(t) = self.incoming.get(id) {
+                    if data.len() > CHUNK {
+                        tracing::warn!(id, len = data.len(), "file chunk above 64 KiB, cancelling");
+                        t.cancel("chunk too large", true);
+                    } else if t
+                        .tx
                         .try_send(InMsg::Chunk {
                             offset: *offset,
                             data: data.clone(),
                         })
                         .is_err()
-                        && !tx.is_closed()
+                        && !t.is_closed()
                     {
                         tracing::warn!(id, "peer ignores the transfer window, cancelling");
-                        let _ = self.outbox.try_send(Msg::FileCancel {
-                            id: *id,
-                            reason: "flow control violated".into(),
-                        });
-                        let _ = tx.try_send(InMsg::LocalCancel);
+                        t.cancel("flow control violated", true);
                     }
                     true
                 } else {
@@ -152,8 +197,8 @@ impl Files {
                 }
             }
             Msg::FileEnd { id } => {
-                if let Some(tx) = self.incoming.get(id) {
-                    let _ = tx.try_send(InMsg::End);
+                if let Some(t) = self.incoming.get(id) {
+                    let _ = t.tx.try_send(InMsg::End);
                     true
                 } else {
                     self.ack_completed(*id)
@@ -162,8 +207,8 @@ impl Files {
             Msg::FileCancel { id, reason } => {
                 let a = self.to_out(*id, OutCtl::Cancel(reason.clone()));
                 let b = match self.incoming.get(id) {
-                    Some(tx) => {
-                        let _ = tx.try_send(InMsg::Cancel(reason.clone()));
+                    Some(t) => {
+                        t.cancel(reason, false);
                         true
                     }
                     None => false,
@@ -200,7 +245,10 @@ impl Files {
             return true;
         }
         match self.incoming.get(&id) {
-            Some(tx) => tx.try_send(InMsg::LocalCancel).is_ok(),
+            Some(t) => {
+                t.cancel("cancelled", true);
+                true
+            }
             None => false,
         }
     }
@@ -223,8 +271,8 @@ impl Files {
         for tx in self.outgoing.values() {
             let _ = tx.send(OutCtl::Rewind);
         }
-        for tx in self.incoming.values() {
-            let _ = tx.try_send(InMsg::Reack);
+        for t in self.incoming.values() {
+            let _ = t.tx.try_send(InMsg::Reack);
         }
     }
 }
@@ -278,6 +326,7 @@ async fn read_chunk(file: &mut tokio::fs::File, buf: &mut [u8]) -> std::io::Resu
     Ok(n)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_outgoing(
     id: u32,
     path: PathBuf,
@@ -286,6 +335,7 @@ async fn run_outgoing(
     outbox: Outbox,
     mut ctl: mpsc::UnboundedReceiver<OutCtl>,
     events: FileEvents,
+    slots: Arc<Semaphore>,
 ) {
     let name = path
         .file_name()
@@ -329,6 +379,29 @@ async fn run_outgoing(
         }
     };
     p.t.size = size;
+    // Wait for a free slot (cancellable meanwhile).
+    let _slot = tokio::select! {
+        permit = slots.acquire_owned() => match permit {
+            Ok(p) => p,
+            Err(_) => return p.fail(TransferStatus::Failed, "session ended"),
+        },
+        reason = async {
+            loop {
+                match ctl.recv().await {
+                    Some(OutCtl::LocalCancel) => return (TransferStatus::Cancelled, "cancelled".to_string(), answer_fetch),
+                    Some(OutCtl::Cancel(r)) => return (TransferStatus::Cancelled, r, false),
+                    Some(_) => {}
+                    None => return (TransferStatus::Failed, "session ended".to_string(), false),
+                }
+            }
+        } => {
+            let (status, r, tell) = reason;
+            if tell {
+                outbox.send(Msg::FileReject { id, reason: r.clone() }).await;
+            }
+            return p.fail(status, r);
+        }
+    };
     if !outbox
         .send(Msg::FileOffer {
             id,
@@ -520,6 +593,7 @@ async fn run_incoming(
     dir: PathBuf,
     outbox: Outbox,
     mut rx: mpsc::Receiver<InMsg>,
+    (cancel, reason): (CancellationToken, CancelReason),
     events: FileEvents,
     completed: Arc<Mutex<HashMap<u32, u64>>>,
 ) {
@@ -537,13 +611,30 @@ async fn run_incoming(
         },
         events,
     );
-    let temp = dir.join(format!(".{safe}.{id}.rcpart"));
+    // Never overwrite anything, not even an old partial file.
     let created = async {
         tokio::fs::create_dir_all(&dir).await?;
-        tokio::fs::File::create(&temp).await
+        let mut n = 0u32;
+        loop {
+            let temp = dir.join(if n == 0 {
+                format!(".{safe}.{id}.rcpart")
+            } else {
+                format!(".{safe}.{id}.{n}.rcpart")
+            });
+            match tokio::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp)
+                .await
+            {
+                Ok(f) => return Ok((f, temp)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100 => n += 1,
+                Err(e) => return Err(e),
+            }
+        }
     }
     .await;
-    let mut file = match created {
+    let (mut file, temp) = match created {
         Ok(f) => f,
         Err(e) => {
             outbox
@@ -565,10 +656,21 @@ async fn run_incoming(
     let mut last_nack: Option<Instant> = None;
 
     let outcome: Result<PathBuf, (TransferStatus, String, bool)> = loop {
-        let msg = match tokio::time::timeout(IDLE_TIMEOUT, rx.recv()).await {
-            Ok(Some(m)) => m,
-            Ok(None) => break Err((TransferStatus::Failed, "session ended".into(), false)),
-            Err(_) => break Err((TransferStatus::Failed, "timed out".into(), true)),
+        let next = tokio::select! {
+            m = tokio::time::timeout(IDLE_TIMEOUT, rx.recv()) => Some(m),
+            _ = cancel.cancelled() => None,
+        };
+        let msg = match next {
+            None => {
+                let (r, tell) = reason
+                    .lock()
+                    .clone()
+                    .unwrap_or_else(|| ("cancelled".into(), true));
+                break Err((TransferStatus::Cancelled, r, tell));
+            }
+            Some(Ok(Some(m))) => m,
+            Some(Ok(None)) => break Err((TransferStatus::Failed, "session ended".into(), false)),
+            Some(Err(_)) => break Err((TransferStatus::Failed, "timed out".into(), true)),
         };
         match msg {
             InMsg::Chunk { offset, data } => {
@@ -614,7 +716,7 @@ async fn run_incoming(
                     let temp2 = temp.clone();
                     let safe2 = safe.clone();
                     tokio::task::spawn_blocking(move || {
-                        let target = unique_path(&dir2, &safe2);
+                        let target = reserve_unique(&dir2, &safe2)?;
                         std::fs::rename(&temp2, &target)?;
                         Ok::<_, std::io::Error>(target)
                     })
@@ -629,8 +731,6 @@ async fn run_incoming(
                     }
                 }
             }
-            InMsg::Cancel(r) => break Err((TransferStatus::Cancelled, r, false)),
-            InMsg::LocalCancel => break Err((TransferStatus::Cancelled, "cancelled".into(), true)),
             InMsg::Reack => {
                 outbox.try_send(Msg::FileAck { id, received });
             }
@@ -711,6 +811,24 @@ pub(crate) fn unique_path(dir: &Path, name: &str) -> PathBuf {
         }
     }
     dir.join(format!("{stem} ({}){ext}", rand::random::<u32>()))
+}
+
+/// Creates an empty file under a free name (`name`, `name (1).ext`, ...) so nothing can take it before the
+/// finished file is renamed over it.
+pub(crate) fn reserve_unique(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
+    for _ in 0..100 {
+        let target = unique_path(dir, name);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+        {
+            Ok(_) => return Ok(target),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::other("no free file name"))
 }
 
 /// The user's Downloads folder (created if missing).

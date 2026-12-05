@@ -16,6 +16,7 @@ use crate::api::{ChatFrom, HostEvent, HostSession, Quality};
 use crate::channel::{ChannelEvent, ChannelEvents, ChannelHandle, CloseCause, Outbox};
 use crate::clipsync::ClipSync;
 use crate::files::{self, Files};
+use crate::fsaccess::FileAccess;
 use crate::host::{HostInner, SessionEntry, chat_event};
 use crate::pipeline::{Aimd, Pipeline, PipelineStats};
 use crate::platform::Platform;
@@ -38,6 +39,8 @@ struct Shared {
     display: Mutex<Option<DisplayInfo>>,
     /// Bounds concurrent folder listings per session.
     listings: Arc<tokio::sync::Semaphore>,
+    /// What the files permission gives access to.
+    access: FileAccess,
 }
 
 impl Shared {
@@ -277,6 +280,7 @@ pub(crate) async fn run(
         stop: AtomicBool::new(false),
         display: Mutex::new(active),
         listings: Arc::new(tokio::sync::Semaphore::new(2)),
+        access: FileAccess::new(cfg.downloads_dir.as_deref()),
     });
     let pipeline = Pipeline::new(active_id, Quality::Balanced, channel.stats.clone());
     let (fatal_tx, mut fatal_rx) = mpsc::unbounded_channel::<String>();
@@ -550,12 +554,23 @@ async fn handle_msg(
                     .await;
             } else {
                 let dir = match dest {
-                    FileDest::Dir(d) if Path::new(&d).is_dir() => PathBuf::from(d),
-                    _ => downloads
+                    FileDest::Dir(d) => shared.access.check(Path::new(&d)).and_then(|p| {
+                        if p.is_dir() {
+                            Ok(p)
+                        } else {
+                            Err("not a folder".to_string())
+                        }
+                    }),
+                    FileDest::Downloads => Ok(downloads
                         .map(Path::to_path_buf)
-                        .unwrap_or_else(files::downloads_dir),
+                        .unwrap_or_else(files::downloads_dir)),
                 };
-                files.receive(id, name, size, dir);
+                match dir {
+                    Ok(dir) => files.receive(id, name, size, dir),
+                    Err(reason) => {
+                        outbox.send(Msg::FileReject { id, reason }).await;
+                    }
+                }
             }
         }
         Msg::FetchFile { id, path } => {
@@ -574,7 +589,20 @@ async fn handle_msg(
                     })
                     .await;
             } else {
-                files.send_file(id, PathBuf::from(path), FileDest::Downloads, true);
+                match shared.access.check(Path::new(&path)) {
+                    Ok(p) if p.is_file() => files.send_file(id, p, FileDest::Downloads, true),
+                    Ok(_) => {
+                        outbox
+                            .send(Msg::FileReject {
+                                id,
+                                reason: "not a file".into(),
+                            })
+                            .await;
+                    }
+                    Err(reason) => {
+                        outbox.send(Msg::FileReject { id, reason }).await;
+                    }
+                }
             }
         }
         Msg::ListDir { req, path } => {
@@ -589,10 +617,11 @@ async fn handle_msg(
                     .await;
             } else if let Ok(permit) = shared.listings.clone().try_acquire_owned() {
                 let outbox = outbox.clone();
+                let access = shared.access.clone();
                 tokio::spawn(async move {
                     let _permit = permit;
                     let p = path.clone();
-                    let r = tokio::task::spawn_blocking(move || list_dir(&p))
+                    let r = tokio::task::spawn_blocking(move || list_dir(&access, &p))
                         .await
                         .unwrap_or_else(|e| Err(e.to_string()));
                     let msg = match r {
@@ -622,6 +651,16 @@ async fn handle_msg(
                     .await;
             }
         }
+        Msg::FileAccept { .. }
+        | Msg::FileReject { .. }
+        | Msg::FileChunk { .. }
+        | Msg::FileAck { .. }
+        | Msg::FileEnd { .. }
+        | Msg::FileCancel { .. }
+            if !perms.files =>
+        {
+            tracing::debug!("file message without the files permission ignored");
+        }
         m => {
             if !files.on_msg(&m) {
                 tracing::debug!("ignoring {:?}", std::mem::discriminant(&m));
@@ -645,17 +684,23 @@ fn display_path(p: &Path) -> String {
     s
 }
 
-/// Lists a folder ('' = home): folders first, then files, by name.
-pub(crate) fn list_dir(path: &str) -> Result<(String, Vec<DirEntry>), String> {
+/// Lists a shared folder ('' = home): folders first, then files, by name; hidden and blocked entries are left out.
+pub(crate) fn list_dir(access: &FileAccess, path: &str) -> Result<(String, Vec<DirEntry>), String> {
     let p = if path.trim().is_empty() {
-        dirs::home_dir().ok_or_else(|| "no home folder".to_string())?
+        access
+            .home()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| "no home folder".to_string())?
     } else {
         PathBuf::from(path)
     };
-    let p = std::fs::canonicalize(&p).map_err(|e| e.to_string())?;
+    let p = access.check(&p)?;
     let rd = std::fs::read_dir(&p).map_err(|e| e.to_string())?;
     let mut entries = Vec::new();
     for entry in rd.flatten().take(MAX_DIR_ENTRIES) {
+        if !access.visible(&p, &entry.file_name().to_string_lossy()) {
+            continue;
+        }
         let meta = std::fs::metadata(entry.path()).or_else(|_| entry.metadata());
         let Ok(meta) = meta else { continue };
         let modified = meta
@@ -689,14 +734,18 @@ mod tests {
         std::fs::create_dir(dir.path().join("zeta")).unwrap();
         std::fs::write(dir.path().join("Alpha.txt"), b"12345").unwrap();
         std::fs::write(dir.path().join("beta.bin"), b"1").unwrap();
-        let (path, entries) = list_dir(dir.path().to_str().unwrap()).unwrap();
+        std::fs::write(dir.path().join(".hidden"), b"1").unwrap();
+        let access = FileAccess::new(Some(dir.path()));
+        let (path, entries) = list_dir(&access, dir.path().to_str().unwrap()).unwrap();
         assert!(!path.is_empty());
         let names: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["zeta", "Alpha.txt", "beta.bin"]);
         assert!(entries[0].is_dir);
         assert_eq!(entries[1].size, 5);
         assert!(entries[1].modified > 0);
-        assert!(list_dir(dir.path().join("missing").to_str().unwrap()).is_err());
-        assert!(list_dir("").is_ok());
+        assert!(list_dir(&access, dir.path().join("missing").to_str().unwrap()).is_err());
+        assert!(list_dir(&access, "").is_ok());
+        let outside = tempfile::tempdir().unwrap();
+        assert!(list_dir(&access, outside.path().to_str().unwrap()).is_err());
     }
 }

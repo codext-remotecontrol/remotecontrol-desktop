@@ -7,6 +7,7 @@ mod channel;
 mod clipsync;
 mod direct;
 mod files;
+mod fsaccess;
 pub mod host;
 mod host_session;
 pub mod identity;

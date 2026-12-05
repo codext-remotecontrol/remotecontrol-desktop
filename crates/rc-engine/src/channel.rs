@@ -39,6 +39,9 @@ const SESSION_SILENCE: Duration = Duration::from_secs(15);
 const MAX_BUFFERED: usize = 64 * 1024 * 1024;
 const INBOX_HIGH: usize = 1024;
 const INBOX_LOW: usize = 256;
+/// The session's queue of received messages is also capped in bytes; reading the links pauses above it.
+const INBOX_BYTES_HIGH: usize = 32 * 1024 * 1024;
+const INBOX_BYTES_LOW: usize = 8 * 1024 * 1024;
 
 pub(crate) const CONTROL_LANE: usize = 1024;
 pub(crate) const VIDEO_LANE: usize = 4;
@@ -218,18 +221,21 @@ impl ChannelHandle {
 
 /// Session side of the event queue. Reading here lets the receiver resume when it paused for backpressure.
 pub(crate) struct ChannelEvents {
-    rx: mpsc::UnboundedReceiver<ChannelEvent>,
+    rx: mpsc::UnboundedReceiver<(ChannelEvent, usize)>,
     depth: Arc<AtomicUsize>,
+    depth_bytes: Arc<AtomicUsize>,
     drained: Arc<Notify>,
 }
 
 impl ChannelEvents {
     pub async fn recv(&mut self) -> Option<ChannelEvent> {
-        let ev = self.rx.recv().await;
-        if ev.is_some() && self.depth.fetch_sub(1, Ordering::AcqRel) == INBOX_LOW {
+        let (ev, n) = self.rx.recv().await?;
+        let count = self.depth.fetch_sub(1, Ordering::AcqRel);
+        let bytes = self.depth_bytes.fetch_sub(n, Ordering::AcqRel);
+        if count == INBOX_LOW || (bytes >= INBOX_BYTES_LOW && bytes - n < INBOX_BYTES_LOW) {
             self.drained.notify_one();
         }
-        ev
+        Some(ev)
     }
 }
 
@@ -255,6 +261,7 @@ pub(crate) fn spawn(
     let (link_tx, link_rx) = mpsc::channel(64);
     let stats = Arc::new(ChannelStats::default());
     let depth = Arc::new(AtomicUsize::new(0));
+    let depth_bytes = Arc::new(AtomicUsize::new(0));
     let drained = Arc::new(Notify::new());
 
     let relay_tasks = link::spawn(relay, RELAY, link_tx.clone());
@@ -298,6 +305,7 @@ pub(crate) fn spawn(
         tx: tx_cmd,
         events: events_tx,
         depth: depth.clone(),
+        depth_bytes: depth_bytes.clone(),
         drained: drained.clone(),
         stats: stats.clone(),
         started: now,
@@ -327,6 +335,7 @@ pub(crate) fn spawn(
         ChannelEvents {
             rx: events_rx,
             depth,
+            depth_bytes,
             drained,
         },
     )
@@ -700,8 +709,9 @@ struct Receiver {
     link_rx: mpsc::Receiver<LinkEvent>,
     link_tx: mpsc::Sender<LinkEvent>,
     tx: mpsc::UnboundedSender<TxCmd>,
-    events: mpsc::UnboundedSender<ChannelEvent>,
+    events: mpsc::UnboundedSender<(ChannelEvent, usize)>,
     depth: Arc<AtomicUsize>,
+    depth_bytes: Arc<AtomicUsize>,
     drained: Arc<Notify>,
     stats: Arc<ChannelStats>,
     started: Instant,
@@ -729,7 +739,8 @@ impl Receiver {
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let cause = loop {
-            let paused = self.depth.load(Ordering::Acquire) >= INBOX_HIGH;
+            let paused = self.depth.load(Ordering::Acquire) >= INBOX_HIGH
+                || self.depth_bytes.load(Ordering::Acquire) >= INBOX_BYTES_HIGH;
             let flow = tokio::select! {
                 biased;
                 c = self.ctl.recv() => match c {
@@ -764,7 +775,7 @@ impl Receiver {
             l.tasks.reader.abort();
         }
         tracing::debug!(?cause, "channel closed");
-        let _ = self.events.send(ChannelEvent::Closed(cause));
+        self.deliver(ChannelEvent::Closed(cause));
     }
 
     /// Lets the sender flush (and say `Bye`), then waits briefly for the writers to finish.
@@ -782,8 +793,13 @@ impl Receiver {
     }
 
     fn deliver(&self, ev: ChannelEvent) {
+        self.deliver_sized(ev, 0);
+    }
+
+    fn deliver_sized(&self, ev: ChannelEvent, bytes: usize) {
         self.depth.fetch_add(1, Ordering::AcqRel);
-        let _ = self.events.send(ev);
+        self.depth_bytes.fetch_add(bytes, Ordering::AcqRel);
+        let _ = self.events.send((ev, bytes));
     }
 
     /// Reports a path change; the RTT estimate starts over on the new path.
@@ -1035,10 +1051,10 @@ impl Receiver {
                         | Msg::Pong { .. }
                 );
                 if counter > self.resend_floor && !internal {
-                    self.deliver(ChannelEvent::Msg(*msg));
+                    self.deliver_sized(ChannelEvent::Msg(*msg), bytes.len());
                 }
             }
-            m => self.deliver(ChannelEvent::Msg(m)),
+            m => self.deliver_sized(ChannelEvent::Msg(m), bytes.len()),
         }
     }
 
