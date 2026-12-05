@@ -1,0 +1,84 @@
+name: Media platform tests
+
+on:
+  push:
+    branches: ["v2-media-winlinux", "v2"]
+    paths:
+      - "crates/rc-media/**"
+      - "Cargo.lock"
+      - ".github/workflows/media-platform-tests.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: media-platform-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  windows:
+    name: Windows desktop (windows-2025)
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Display
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_VideoController | Format-List Name, CurrentHorizontalResolution, CurrentVerticalResolution
+          query user 2>$null; exit 0
+      - name: Clippy (rc-media)
+        run: cargo clippy -p rc-media --all-targets --no-deps -- -D warnings
+      - name: Platform tests (release)
+        run: cargo test -p rc-media --release --lib -- --nocapture --test-threads=1 windows
+      - name: Scaler tests and speed
+        run: cargo test -p rc-media --release --lib -- --nocapture --include-ignored "scale::"
+      - name: Capture cost breakdown
+        run: cargo test -p rc-media --release --lib -- --nocapture --ignored windows_capture_breakdown
+      - name: Resolution change while capturing
+        run: cargo test -p rc-media --release --lib -- --nocapture --ignored windows_resolution_change_is_followed
+      - name: Capture timing at 1920x1080
+        run: cargo test -p rc-media --release --lib -- --nocapture --ignored windows_capture_timing_1080p
+      - name: Lock screen (leaves the session locked, keep last)
+        run: cargo test -p rc-media --release --lib -- --nocapture --ignored windows_lock_screen_keeps_capturer_alive
+
+  linux:
+    name: Linux X11 (ubuntu-24.04, Xvfb)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb x11-utils weston xwayland libx11-dev libxext-dev libxtst-dev libxfixes-dev libxrandr-dev \
+            libxcb1-dev libxcb-shm0-dev libxcb-xfixes0-dev libxcb-xtest0-dev libxcb-randr0-dev nasm pkg-config
+      - name: Clippy (rc-media)
+        run: cargo clippy -p rc-media --all-targets --no-deps -- -D warnings
+      - name: Platform tests under Xvfb (release)
+        run: xvfb-run -a -s "-screen 0 1920x1080x24 -noreset" cargo test -p rc-media --release --lib -- --nocapture --test-threads=1 linux
+      - name: Scaler speed
+        run: cargo test -p rc-media --release --lib -- --nocapture --ignored scale_bench
+      - name: Wayland session is reported, not mistaken for X11
+        env:
+          XDG_SESSION_TYPE: wayland
+          WAYLAND_DISPLAY: wayland-0
+        run: env -u DISPLAY cargo test -p rc-media --release --lib -- --nocapture --test-threads=1 linux_no_display
+      - name: XWayland is not taken for an X11 desktop
+        run: |
+          XDG_RUNTIME_DIR="$(mktemp -d)"
+          export XDG_RUNTIME_DIR
+          sudo mkdir -p /tmp/.X11-unix && sudo chmod 1777 /tmp/.X11-unix
+          weston --backend=headless --renderer=pixman --xwayland --socket=wayland-rc --idle-time=0 > weston.log 2>&1 &
+          for _ in $(seq 1 20); do [ -S /tmp/.X11-unix/X0 ] && break; sleep 0.5; done
+          export DISPLAY=:0
+          echo "XWayland on $DISPLAY"; xdpyinfo -queryExtensions | grep -i xwayland
+          env -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE RC_EXPECT_XWAYLAND=1 cargo test -p rc-media --release --lib -- --nocapture linux_xwayland_is_not_x11
