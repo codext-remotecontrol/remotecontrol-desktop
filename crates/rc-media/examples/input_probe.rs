@@ -21,12 +21,17 @@ fn main() -> Result<()> {
     let mut input = open_injector()?;
 
     let t = Instant::now();
-    let polls = 100;
     let mut start = cursor.poll()?;
+    println!("first cursor poll: {:.2} ms (renders the shape)", t.elapsed().as_secs_f64() * 1000.0);
+    let t = Instant::now();
+    let polls = 1000;
     for _ in 1..polls {
         start = cursor.poll()?;
     }
-    println!("cursor poll: {:.3} ms each (position + shape)", t.elapsed().as_secs_f64() * 1000.0 / polls as f64);
+    println!(
+        "cursor poll: {:.1} us each (shape re-rendered only when the cursor seed changes)",
+        t.elapsed().as_secs_f64() * 1e6 / polls as f64
+    );
     println!("cursor now: {start:?}");
     if let Some(img) = cursor.image(start.shape_id)? {
         println!("cursor shape: {}x{} hot spot ({}, {})", img.width, img.height, img.hot_x, img.hot_y);
