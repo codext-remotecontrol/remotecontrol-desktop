@@ -1060,7 +1060,7 @@ fn warm_up_encoder(platform: &Platform) {
         height: 360,
         fps: 30,
         bitrate_bps: 1_000_000,
-        hardware: true,
+        hardware: std::env::var_os("RC_NO_HW_ENCODER").is_none(),
     };
     let _ = std::thread::Builder::new()
         .name("rc-encoder-warm-up".into())

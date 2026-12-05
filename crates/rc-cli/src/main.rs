@@ -31,7 +31,7 @@ struct Cli {
 enum Cmd {
     /// Share this computer until Ctrl+C. Only sessions with a password are accepted.
     Host {
-        /// Serve a test pattern instead of the real screen (no input is injected).
+        /// Serve a test pattern (real H.264) instead of the real screen (no input is injected).
         #[arg(long)]
         synthetic: bool,
         #[arg(long, env = "RC_RELAY", default_value = rc_proto::DEFAULT_RELAY)]
@@ -144,12 +144,17 @@ async fn main() -> ExitCode {
     }
 }
 
+/// `--synthetic`: a test pattern instead of the screen and no real input or clipboard, but real H.264 (hardware
+/// encoder, else OpenH264) so any viewer can show the picture.
 fn platform(synthetic: bool) -> Platform {
-    if synthetic {
-        Platform::synthetic()
-    } else {
-        Platform::system()
+    if !synthetic {
+        return Platform::system();
     }
+    let system = Platform::system();
+    let mut p = Platform::synthetic();
+    p.open_encoder = system.open_encoder;
+    p.open_decoder = system.open_decoder;
+    p
 }
 
 async fn host(

@@ -81,6 +81,7 @@ async fn smoke(url: &str, http_url: &str, host_online: impl Fn(&str) -> bool) {
         ])
         .args(["--data", data.to_str().unwrap()])
         .env("RC_LOG", "warn")
+        .env("RC_NO_HW_ENCODER", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -135,7 +136,7 @@ async fn smoke(url: &str, http_url: &str, host_online: impl Fn(&str) -> bool) {
             && out.contains("path=relay"),
         "{out}"
     );
-    assert!(out.contains("encoder=synthetic"), "{out}");
+    assert!(out.contains("encoder=openh264"), "real H.264: {out}");
 
     let (code, out, err) = run(&[
         "connect",
@@ -151,6 +152,10 @@ async fn smoke(url: &str, http_url: &str, host_online: impl Fn(&str) -> bool) {
     ])
     .await;
     assert_eq!(code, 0, "stdout: {out}\nstderr: {err}");
+    assert!(
+        out.contains("decoded=640x360"),
+        "the picture decodes: {out}"
+    );
 
     let (code, _, err) = run(&[
         "connect",

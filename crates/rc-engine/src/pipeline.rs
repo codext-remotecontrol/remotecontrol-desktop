@@ -74,6 +74,11 @@ pub(crate) fn expected_size(w: u32, h: u32, max_width: u32) -> (u32, u32) {
     ((w & !1).max(2), (h & !1).max(2))
 }
 
+/// `RC_NO_HW_ENCODER` set: software encoding only (CI machines, debugging).
+fn hardware_allowed() -> bool {
+    std::env::var_os("RC_NO_HW_ENCODER").is_none()
+}
+
 type EncoderResult = rc_media::Result<Box<dyn VideoEncoder>>;
 
 /// An encoder being opened on its own thread while the capture starts (both can take 50-200 ms).
@@ -481,7 +486,7 @@ impl Pipeline {
                             height,
                             fps,
                             bitrate_bps: bitrate,
-                            hardware: true,
+                            hardware: hardware_allowed(),
                         },
                     )
                 });
@@ -564,7 +569,7 @@ impl Pipeline {
                     height: frame.height,
                     fps,
                     bitrate_bps: bitrate,
-                    hardware: true,
+                    hardware: hardware_allowed(),
                 };
                 let opening = Instant::now();
                 let ready = warm
