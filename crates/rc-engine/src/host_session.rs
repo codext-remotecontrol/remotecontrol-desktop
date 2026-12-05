@@ -339,9 +339,9 @@ pub(crate) async fn run(
                         inner.update_session(&info);
                     }
                     if fallback {
+                        // Control messages (input, chat) are resent by the channel; video and files recover here.
                         pipeline.reset_window();
                         files.on_path_failure();
-                        input.send(InputCmd::ReleaseAll);
                     }
                 }
                 Some(ChannelEvent::Msg(m)) => {

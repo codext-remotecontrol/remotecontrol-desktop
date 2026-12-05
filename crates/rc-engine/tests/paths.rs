@@ -239,3 +239,91 @@ async fn direct_off_stays_on_relay() {
     assert_eq!(host.service.sessions()[0].path, PathKind::Relay);
     host.service.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_lost_when_the_direct_link_dies() {
+    use rc_media::synthetic::InputEvent as Rec;
+    let relay = TestRelay::start().await;
+    let mut host = start_host(&relay, |c, _| loopback_direct(c)).await;
+    let mut v = connect(&relay, &host.id, |o| {
+        o.password = Some("secret!".into());
+        o.direct = true;
+        o.allow_loopback = true;
+    });
+    wait_status(&mut v, SessionStatus::Connected).await;
+    let sid = next_matching(&mut host.events, T, "host on lan", |e| match e {
+        HostEvent::SessionChanged(s) if s.path == PathKind::Lan => Some(s.session_id.clone()),
+        _ => None,
+    })
+    .await;
+    wait_path(&mut v, PathKind::Lan).await;
+
+    const N: u32 = 600;
+    let (session, svc) = (v.session.clone(), host.service.clone());
+    let sender = tokio::spawn(async move {
+        for i in 0..N {
+            session.command(SessionCommand::Chat {
+                text: format!("v{i}"),
+            });
+            session.input(vec![InputEvent::Text {
+                text: i.to_string(),
+            }]);
+            svc.chat(&sid, &format!("h{i}"));
+            if i == N / 3 {
+                session.kill_direct();
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    });
+    let mut host_got = Vec::new();
+    let mut viewer_got = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while (host_got.len() < N as usize || viewer_got.len() < N as usize)
+        && Instant::now() < deadline
+    {
+        tokio::select! {
+            Some(e) = host.events.recv() => if let HostEvent::Chat { from: ChatFrom::Peer, text, .. } = e {
+                host_got.push(text);
+            },
+            Some(e) = v.events.recv() => if let SessionEvent::Chat { from: ChatFrom::Peer, text, .. } = e {
+                viewer_got.push(text);
+            },
+            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+    }
+    sender.await.unwrap();
+    assert_eq!(
+        host_got,
+        (0..N).map(|i| format!("v{i}")).collect::<Vec<_>>(),
+        "viewer -> host chat"
+    );
+    assert_eq!(
+        viewer_got,
+        (0..N).map(|i| format!("h{i}")).collect::<Vec<_>>(),
+        "host -> viewer chat"
+    );
+    let h = host.handles.clone();
+    wait_until(T, move || {
+        h.input_events()
+            .iter()
+            .filter(|e| matches!(e, Rec::Text(_)))
+            .count()
+            >= N as usize
+    })
+    .await;
+    let typed: Vec<String> = host
+        .handles
+        .input_events()
+        .into_iter()
+        .filter_map(|e| match e {
+            Rec::Text(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        typed,
+        (0..N).map(|i| i.to_string()).collect::<Vec<_>>(),
+        "typed text exactly once, in order"
+    );
+    host.service.shutdown().await;
+}

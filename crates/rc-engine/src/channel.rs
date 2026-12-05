@@ -268,6 +268,7 @@ pub(crate) fn spawn(
 
     let sender = Sender {
         sealer,
+        retx: Retransmit::default(),
         links: HashMap::new(),
         cur: RELAY,
         cmd: tx_cmd_rx,
@@ -304,6 +305,7 @@ pub(crate) fn spawn(
         last_ping: now.checked_sub(PING_EVERY).unwrap_or(now),
         srtt_us: 0,
         min_rtt: None,
+        resend_floor: 0,
         bad_packets: 0,
         first_packet,
         shut: false,
@@ -339,10 +341,61 @@ fn seal(sealer: &mut Sealer, msg: &Msg) -> Option<PacketGroup> {
     Some(sealer.seal(&plain))
 }
 
+/// Messages that must survive a dying direct link. Video, audio and file chunks have their own recovery; cursor
+/// positions, acks and pings are superseded by the next one.
+fn reliable(m: &Msg) -> bool {
+    !matches!(
+        m,
+        Msg::VideoFrame { .. }
+            | Msg::AudioFrame { .. }
+            | Msg::FileChunk { .. }
+            | Msg::CursorPos { .. }
+            | Msg::VideoAck { .. }
+            | Msg::Ping { .. }
+            | Msg::Pong { .. }
+            | Msg::SwitchPath { .. }
+            | Msg::Resent { .. }
+            | Msg::Bye { .. }
+    )
+}
+
+const RETX_KEEP: Duration = Duration::from_secs(15);
+const RETX_MAX: usize = 4096;
+
+/// Recently sent control messages with the counter of their last packet.
+#[derive(Default)]
+struct Retransmit {
+    kept: VecDeque<(Instant, u64, Msg)>,
+}
+
+impl Retransmit {
+    fn keep(&mut self, group: &PacketGroup, m: Msg) {
+        let Some(counter) = group.last().and_then(|p| packet_counter(p)) else {
+            return;
+        };
+        let now = Instant::now();
+        while self
+            .kept
+            .front()
+            .is_some_and(|(t, _, _)| now.duration_since(*t) > RETX_KEEP)
+            || self.kept.len() >= RETX_MAX
+        {
+            self.kept.pop_front();
+        }
+        self.kept.push_back((now, counter, m));
+    }
+
+    fn take(&mut self) -> Vec<(u64, Msg)> {
+        self.kept.drain(..).map(|(_, c, m)| (c, m)).collect()
+    }
+}
+
 // ------------------------------------------------------------------------------------------------- sender
 
 struct Sender {
     sealer: Sealer,
+    /// Control messages sent on the current direct link, kept to be sent again if it dies.
+    retx: Retransmit,
     links: HashMap<LinkId, (mpsc::Sender<PacketGroup>, PathKind)>,
     cur: LinkId,
     cmd: mpsc::UnboundedReceiver<TxCmd>,
@@ -405,6 +458,9 @@ impl Sender {
                         Next::Cmd(Some(TxCmd::Urgent(m))) | Next::Msg(Some(m), _) => {
                             if let Some(group) = seal(&mut self.sealer, &m) {
                                 self.count(&group);
+                                if self.cur != RELAY && reliable(&m) {
+                                    self.retx.keep(&group, m);
+                                }
                                 permit.send(group);
                             }
                         }
@@ -459,6 +515,24 @@ impl Sender {
         self.cur = RELAY;
         if self.links.contains_key(&RELAY) {
             self.send_on(RELAY, &Msg::SwitchPath { to: None }).await;
+            // Whatever the dead link may have swallowed goes again; the receiver drops what it already had.
+            let kept = self.retx.take();
+            if !kept.is_empty() {
+                tracing::debug!(
+                    count = kept.len(),
+                    "resending control messages on the relay"
+                );
+            }
+            for (counter, msg) in kept {
+                self.send_on(
+                    RELAY,
+                    &Msg::Resent {
+                        counter,
+                        msg: Box::new(msg),
+                    },
+                )
+                .await;
+            }
             self.set_path(PathKind::Relay, true);
         }
     }
@@ -635,6 +709,8 @@ struct Receiver {
     last_ping: Instant,
     srtt_us: u64,
     min_rtt: Option<(u64, Instant)>,
+    /// Highest counter processed before a direct link died; `Resent` messages at or below it were seen already.
+    resend_floor: u64,
     bad_packets: u64,
     first_packet: Option<Vec<u8>>,
     shut: bool,
@@ -807,6 +883,8 @@ impl Receiver {
     }
 
     fn drop_link(&mut self, id: LinkId) {
+        // Everything processed so far came before what the peer may resend from this link.
+        self.resend_floor = self.resend_floor.max(self.main.last);
         if let Some(mut l) = self.links.remove(&id) {
             l.tasks.abort();
             if let Some(p) = l.probe.take().and_then(|p| p.result) {
@@ -948,6 +1026,18 @@ impl Receiver {
                 let _ = self.tx.send(TxCmd::Urgent(Msg::Pong { t }));
             }
             Msg::Pong { t } => self.on_pong(id, t),
+            Msg::Resent { counter, msg } => {
+                let internal = matches!(
+                    *msg,
+                    Msg::Resent { .. }
+                        | Msg::SwitchPath { .. }
+                        | Msg::Ping { .. }
+                        | Msg::Pong { .. }
+                );
+                if counter > self.resend_floor && !internal {
+                    self.deliver(ChannelEvent::Msg(*msg));
+                }
+            }
             m => self.deliver(ChannelEvent::Msg(m)),
         }
     }
