@@ -1,0 +1,664 @@
+name: Release
+
+# Push a tag to release (docs/RELEASING.md):
+#   scripts/bump-version.sh 2.0.1 && git tag v2.0.1 && git push origin HEAD v2.0.1
+#
+# The tag must match the version files (scripts/check-version.sh). Every platform is built, signed and checked on
+# GitHub-hosted runners in parallel with the tests:
+#   * macOS: universal app, signed with the Developer ID of Codext GmbH, notarized and stapled, in a notarized DMG,
+#   * Windows x64 and arm64: NSIS installers; the app, the installer and the update bundle are signed through Azure
+#     Artifact Signing (scripts/windows-sign.sh),
+#   * Linux x86_64 and aarch64: AppImage, deb, rpm.
+# Only when every job succeeded the publish job creates the release with the versioned files, the stable download
+# names, one merged latest.json and SHA256SUMS.txt, publishes it and marks it latest. A failure publishes nothing:
+# re-run the failed jobs. Afterwards verify-downloads.yml downloads every file from the release and checks it.
+#
+# workflow_dispatch builds an existing tag, or the selected branch under a new tag. dry_run publishes a pre-release
+# that is never marked latest (installed apps and the website ignore it): delete it afterwards with
+# `gh release delete <tag> --yes` (plus --cleanup-tag when the dry run created the tag).
+#
+# The official repository fails instead of shipping anything unsigned; forks build unsigned.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag, e.g. v2.0.1 (built from the tag when it exists, else from the selected branch)
+        required: true
+        type: string
+      dry_run:
+        description: Dry run (publish as a pre-release that is not latest, delete it afterwards)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+  OFFICIAL_REPO: codext-remotecontrol/remotecontrol-desktop
+  NODE_VERSION: "24"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  prepare:
+    name: Prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ env.TAG }}
+      sha: ${{ steps.commit.outputs.sha }}
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      latest: ${{ steps.version.outputs.latest }}
+      updater: ${{ steps.secrets.outputs.updater }}
+      apple: ${{ steps.secrets.outputs.apple }}
+      windows: ${{ steps.secrets.outputs.windows }}
+      pnpm: ${{ steps.version.outputs.pnpm }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Find the commit
+        id: commit
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::$TAG is not a version tag (v2.0.1, v2.1.0-rc.1)"; exit 1; }
+          if sha=$(git rev-parse -q --verify "refs/tags/$TAG^{commit}"); then
+            echo "Building $TAG ($sha)"
+          else
+            sha="$GITHUB_SHA"
+            echo "::notice::$TAG does not exist yet: building $GITHUB_REF_NAME ($sha), publishing creates the tag there"
+          fi
+          git checkout -q "$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Check the version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run == true }}
+          PNPM_DEFAULT: "12"
+        run: |
+          version=$(scripts/check-version.sh "${TAG#v}")
+          prerelease=false latest=true
+          if [[ "$TAG" == *-* ]] || [ "$DRY_RUN" = true ]; then prerelease=true latest=false; fi
+          # A patch for an older line (v2.0.5 after v2.1.0) must not take "latest" from the newer one.
+          current=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)
+          if [ "$latest" = true ] && [[ "$current" == v[0-9]* ]] &&
+            [ "$(printf '%s\n%s\n' "${current#v}" "${TAG#v}" | sort -V | tail -n1)" != "${TAG#v}" ]; then
+            echo "::notice::$current is newer than $TAG: $TAG is published without becoming the latest release"
+            latest=false
+          fi
+          echo "App version $version, pre-release: $prerelease, dry run: $DRY_RUN"
+          { echo "version=$version"; echo "prerelease=$prerelease"; echo "latest=$latest"; } >> "$GITHUB_OUTPUT"
+          # pnpm as pinned by "packageManager", else the major version that wrote the lockfile.
+          jq -e .packageManager apps/desktop/package.json >/dev/null || echo "pnpm=$PNPM_DEFAULT" >> "$GITHUB_OUTPUT"
+
+      - name: Check the signing secrets
+        id: secrets
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          WINDOWS_SIGNING_ENDPOINT: ${{ secrets.WINDOWS_SIGNING_ENDPOINT }}
+          WINDOWS_SIGNING_ACCOUNT: ${{ secrets.WINDOWS_SIGNING_ACCOUNT }}
+          WINDOWS_SIGNING_PROFILE: ${{ secrets.WINDOWS_SIGNING_PROFILE }}
+        run: |
+          have() { for n in "$@"; do [ -n "${!n}" ] || return 1; done; }
+          updater=false apple=false windows=false
+          have TAURI_SIGNING_PRIVATE_KEY && updater=true
+          have APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_TEAM_ID APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_P8 && apple=true
+          have AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET WINDOWS_SIGNING_ENDPOINT WINDOWS_SIGNING_ACCOUNT WINDOWS_SIGNING_PROFILE && windows=true
+          { echo "updater=$updater"; echo "apple=$apple"; echo "windows=$windows"; } >> "$GITHUB_OUTPUT"
+
+          if [ "$GITHUB_REPOSITORY" != "$OFFICIAL_REPO" ]; then
+            echo "::warning::fork build: updater signatures $updater, Apple signing $apple, Windows signing $windows"
+            exit 0
+          fi
+          # The official repository never ships unsigned files.
+          for kind in updater apple windows; do
+            [ "${!kind}" = true ] || { echo "::error::the $kind signing secrets are incomplete (docs/RELEASING.md)"; exit 1; }
+          done
+
+          [[ "$APPLE_SIGNING_IDENTITY" == "Developer ID Application: "*"($APPLE_TEAM_ID)" ]] ||
+            { echo "::error::APPLE_SIGNING_IDENTITY must be a Developer ID Application identity of team $APPLE_TEAM_ID"; exit 1; }
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          export PW="$APPLE_CERTIFICATE_PASSWORD"
+          openssl pkcs12 -in "$RUNNER_TEMP/cert.p12" -passin env:PW -nokeys -clcerts -out "$RUNNER_TEMP/cert.pem" 2>/dev/null ||
+            openssl pkcs12 -legacy -in "$RUNNER_TEMP/cert.p12" -passin env:PW -nokeys -clcerts -out "$RUNNER_TEMP/cert.pem" ||
+            { echo "::error::APPLE_CERTIFICATE can't be opened with APPLE_CERTIFICATE_PASSWORD"; exit 1; }
+          rm -f "$RUNNER_TEMP/cert.p12"
+          subject=$(openssl x509 -in "$RUNNER_TEMP/cert.pem" -noout -subject)
+          until=$(openssl x509 -in "$RUNNER_TEMP/cert.pem" -noout -enddate | cut -d= -f2)
+          [[ "$subject" == *"$APPLE_TEAM_ID"* ]] || { echo "::error::APPLE_CERTIFICATE belongs to another team: $subject"; exit 1; }
+          openssl x509 -in "$RUNNER_TEMP/cert.pem" -noout -checkend 0 >/dev/null ||
+            { echo "::error::the Developer ID certificate expired on $until (docs/RELEASING.md)"; exit 1; }
+          openssl x509 -in "$RUNNER_TEMP/cert.pem" -noout -checkend $((45 * 86400)) >/dev/null ||
+            echo "::warning::the Developer ID certificate expires on $until: renew it (docs/RELEASING.md)"
+          rm -f "$RUNNER_TEMP/cert.pem"
+          echo "Apple: $APPLE_SIGNING_IDENTITY, certificate valid until $until"
+
+          # An expired client secret would only show up after the Windows builds.
+          printf '%s' "$AZURE_CLIENT_SECRET" | curl -fsS --retry 3 -o /dev/null \
+            "https://login.microsoftonline.com/$AZURE_TENANT_ID/oauth2/v2.0/token" \
+            -d grant_type=client_credentials -d "client_id=$AZURE_CLIENT_ID" -d scope=https://codesigning.azure.net/.default \
+            --data-urlencode client_secret@- ||
+            { echo "::error::Azure refuses AZURE_CLIENT_ID/AZURE_CLIENT_SECRET (expired? docs/RELEASING.md)"; exit 1; }
+          echo "Windows: Azure Artifact Signing $WINDOWS_SIGNING_ACCOUNT/$WINDOWS_SIGNING_PROFILE"
+
+      - name: Check that the tag is not released yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$TAG\" and .draft == false) | .html_url")
+          if [ -n "$published" ]; then
+            echo "::error::$TAG is already released ($published): release a new version, or delete that release first"
+            exit 1
+          fi
+
+  checks:
+    name: Tests (${{ matrix.os }})
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+
+      - &linux-packages
+        name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libx11-dev libxext-dev libxtst-dev libxfixes-dev libxrandr-dev libxcb1-dev libxcb-shm0-dev \
+            libxcb-xfixes0-dev libxcb-xtest0-dev libxcb-randr0-dev libpipewire-0.3-dev libclang-dev nasm \
+            libdbus-1-dev pkg-config xvfb build-essential curl wget file libxdo-dev libssl-dev xdg-utils rpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-tests
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: ${{ needs.prepare.outputs.pnpm }}
+          package_json_file: apps/desktop/package.json
+          cache: true
+          cache_dependency_path: apps/desktop/pnpm-lock.yaml
+
+      - name: Desktop UI
+        working-directory: apps/desktop
+        run: |
+          pnpm install --frozen-lockfile
+          for script in lint typecheck test build; do
+            if jq -e --arg s "$script" '.scripts[$s]' package.json >/dev/null; then
+              echo "::group::pnpm run $script"
+              pnpm run "$script"
+              echo "::endgroup::"
+            fi
+          done
+
+      - name: Rust tests
+        run: cargo test --workspace
+
+  macos:
+    name: macOS (universal)
+    needs: prepare
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      SIGNED: ${{ needs.prepare.outputs.apple }}
+      UPDATER: ${{ needs.prepare.outputs.updater }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: ${{ needs.prepare.outputs.pnpm }}
+          package_json_file: apps/desktop/package.json
+          cache: true
+          cache_dependency_path: apps/desktop/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-universal-apple-darwin
+
+      - name: Install the frontend packages
+        working-directory: apps/desktop
+        run: pnpm install --frozen-lockfile
+
+      - name: Set up Apple signing
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          if [ "$SIGNED" != true ]; then
+            echo "::warning::no Apple signing secrets: the app is not signed with a Developer ID, Gatekeeper will block it"
+            exit 0
+          fi
+          # The Tauri bundler imports the certificate into a temporary keychain, signs and notarizes the app.
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_TEAM_ID APPLE_API_ISSUER APPLE_API_KEY; do
+            { echo "$name<<__RC_EOF__"; echo "${!name}"; echo "__RC_EOF__"; } >> "$GITHUB_ENV"
+          done
+          key_path="$RUNNER_TEMP/AuthKey_$APPLE_API_KEY.p8"
+          printf '%s\n' "$APPLE_API_KEY_P8" > "$key_path"
+          echo "APPLE_API_KEY_PATH=$key_path" >> "$GITHUB_ENV"
+
+      - name: Build
+        working-directory: apps/desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          args=(--ci --target universal-apple-darwin --bundles "app,dmg")
+          [ "$UPDATER" = true ] && args+=(--config src-tauri/tauri.updater.conf.json)
+          pnpm exec tauri build "${args[@]}"
+          target=$(cargo metadata --no-deps --format-version 1 --manifest-path src-tauri/Cargo.toml | jq -r .target_directory)
+          echo "BUNDLE=$target/universal-apple-darwin/release/bundle" >> "$GITHUB_ENV"
+
+      - name: Check the app and the update bundle
+        if: env.SIGNED == 'true'
+        env:
+          MACOS_ARCHS: arm64 x86_64
+        run: |
+          files=("$BUNDLE"/macos/*.app)
+          [ "$UPDATER" = true ] && files+=("$BUNDLE"/macos/*.app.tar.gz)
+          scripts/macos-verify.sh "${files[@]}"
+
+      # The bundler notarizes the app only; a signed but not notarized DMG still warns when it is opened.
+      - name: Notarize and check the DMG
+        if: env.SIGNED == 'true'
+        run: |
+          dmg=$(ls "$BUNDLE"/dmg/*.dmg)
+          result=$(xcrun notarytool submit "$dmg" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" \
+            --issuer "$APPLE_API_ISSUER" --wait --timeout 30m --output-format json) || true
+          echo "$result"
+          if [ "$(jq -r .status <<<"$result")" != Accepted ]; then
+            id=$(jq -r '.id // empty' <<<"$result")
+            [ -n "$id" ] && xcrun notarytool log "$id" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER"
+            echo "::error::Apple did not notarize the DMG"
+            exit 1
+          fi
+          for try in 1 2 3 4 5; do
+            xcrun stapler staple "$dmg" && break
+            [ "$try" = 5 ] && exit 1
+            sleep $((try * 20))
+          done
+          MACOS_ARCHS="arm64 x86_64" scripts/macos-verify.sh "$dmg"
+
+      - name: Stage the files
+        run: |
+          [ "$UPDATER" = true ] || export NO_UPDATER=1
+          scripts/release-stage.sh macos "$BUNDLE" "$RUNNER_TEMP/dist"
+          ls -la "$RUNNER_TEMP/dist"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-macos
+          path: ${{ runner.temp }}/dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Windows (${{ matrix.arch }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, runner: windows-2025, target: x86_64-pc-windows-msvc }
+          - { arch: arm64, runner: windows-11-arm, target: aarch64-pc-windows-msvc }
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      SIGNED: ${{ needs.prepare.outputs.windows }}
+      UPDATER: ${{ needs.prepare.outputs.updater }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: ${{ needs.prepare.outputs.pnpm }}
+          package_json_file: apps/desktop/package.json
+          cache: true
+          cache_dependency_path: apps/desktop/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Install the frontend packages
+        working-directory: apps/desktop
+        run: |
+          pnpm install --frozen-lockfile
+          echo "WORK=$(cygpath -u "$RUNNER_TEMP")" >> "$GITHUB_ENV"
+
+      - name: Set up Windows signing
+        run: |
+          if [ "$SIGNED" != true ]; then
+            echo "::warning::no Windows signing secrets: the installer stays unsigned, SmartScreen will warn"
+            exit 0
+          fi
+          curl -fsSL --retry 3 -o "$WORK/jsign.jar" https://github.com/ebourg/jsign/releases/download/7.6/jsign-7.6.jar
+          echo "6cf58aa080e7ff82656f320cff8d4a3bff30408df8766806dcba3740dd839fa5  $WORK/jsign.jar" | sha256sum -c -
+          java -version
+          echo "JSIGN_JAR=$(cygpath -m "$WORK/jsign.jar")" >> "$GITHUB_ENV"
+          # The bundler signs the app, the uninstaller and the installer with this command.
+          jq -n --arg bash "$(cygpath -m "$(command -v bash)")" --arg script "$(cygpath -m "$GITHUB_WORKSPACE/scripts/windows-sign.sh")" \
+            '{bundle: {windows: {signCommand: {cmd: $bash, args: [$script, "%1"]}}}}' > apps/desktop/src-tauri/tauri.sign.conf.json
+          cat apps/desktop/src-tauri/tauri.sign.conf.json
+
+      - name: Build
+        working-directory: apps/desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          WINDOWS_SIGNING_ENDPOINT: ${{ secrets.WINDOWS_SIGNING_ENDPOINT }}
+          WINDOWS_SIGNING_ACCOUNT: ${{ secrets.WINDOWS_SIGNING_ACCOUNT }}
+          WINDOWS_SIGNING_PROFILE: ${{ secrets.WINDOWS_SIGNING_PROFILE }}
+        run: |
+          args=(--ci --target ${{ matrix.target }} --bundles nsis)
+          [ "$UPDATER" = true ] && args+=(--config src-tauri/tauri.updater.conf.json)
+          [ "$SIGNED" = true ] && args+=(--config src-tauri/tauri.sign.conf.json)
+          pnpm exec tauri build "${args[@]}"
+          target=$(cargo metadata --no-deps --format-version 1 --manifest-path src-tauri/Cargo.toml | jq -r .target_directory)
+          echo "BUNDLE=$(cygpath -u "$target")/${{ matrix.target }}/release/bundle" >> "$GITHUB_ENV"
+
+      - name: Check the signatures
+        if: env.SIGNED == 'true'
+        run: |
+          installer=$(ls "$BUNDLE"/nsis/*-setup.exe)
+          7z x -y -o"$(cygpath -w "$WORK/installed")" "$(cygpath -w "$installer")" > /dev/null
+          (cd "$WORK/installed" && find . -type f)
+          # What the installer puts into the install folder; $PLUGINSDIR and $TEMP hold installer helpers
+          # (NSIS plugins, signed by the bundler; the WebView2 bootstrapper, signed by Microsoft).
+          mapfile -t exes < <(find "$WORK/installed" -type f \( -iname '*.exe' -o -iname '*.dll' \) -not -path '*/$*')
+          [ "${#exes[@]}" -gt 0 ] || { echo "::error::no exe found in $installer"; exit 1; }
+          files=("$(cygpath -w "$installer")")
+          for f in "${exes[@]}"; do files+=("$(cygpath -w "$f")"); done
+          pwsh -NoProfile -File scripts/windows-verify.ps1 "${files[@]}"
+
+      - name: Stage the files
+        run: |
+          [ "$UPDATER" = true ] || export NO_UPDATER=1
+          scripts/release-stage.sh windows-${{ matrix.arch }} "$BUNDLE" "$WORK/dist"
+          ls -la "$WORK/dist"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-windows-${{ matrix.arch }}
+          path: ${{ runner.temp }}/dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    name: Linux (${{ matrix.arch }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { arch: aarch64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      UPDATER: ${{ needs.prepare.outputs.updater }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+
+      - *linux-packages
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: ${{ needs.prepare.outputs.pnpm }}
+          package_json_file: apps/desktop/package.json
+          cache: true
+          cache_dependency_path: apps/desktop/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Install the frontend packages
+        working-directory: apps/desktop
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        working-directory: apps/desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # linuxdeploy runs as an AppImage without FUSE; its bundled strip can't read newer ELF sections.
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          NO_STRIP: "true"
+        run: |
+          args=(--ci --target ${{ matrix.target }} --bundles "appimage,deb,rpm")
+          [ "$UPDATER" = true ] && args+=(--config src-tauri/tauri.updater.conf.json)
+          pnpm exec tauri build "${args[@]}"
+          target=$(cargo metadata --no-deps --format-version 1 --manifest-path src-tauri/Cargo.toml | jq -r .target_directory)
+          echo "BUNDLE=$target/${{ matrix.target }}/release/bundle" >> "$GITHUB_ENV"
+
+      - name: Check the packages
+        run: |
+          deb=$(ls "$BUNDLE"/deb/*.deb) rpm=$(ls "$BUNDLE"/rpm/*.rpm) appimage=$(ls "$BUNDLE"/appimage/*.AppImage)
+          dpkg-deb --field "$deb" Package Version Architecture Depends
+          rpm -qp --queryformat '%{NAME} %{VERSION} %{ARCH}\n' "$rpm"
+          [ "$(dpkg-deb --field "$deb" Version)" = "$VERSION" ] || { echo "::error::$deb is not version $VERSION"; exit 1; }
+          [ "$(rpm -qp --queryformat '%{VERSION}' "$rpm")" = "${VERSION//-/\~}" ] || [ "$(rpm -qp --queryformat '%{VERSION}' "$rpm")" = "$VERSION" ] ||
+            { echo "::error::$rpm is not version $VERSION"; exit 1; }
+          file "$appimage"
+          chmod +x "$appimage"
+          "$appimage" --appimage-extract >/dev/null
+          ls squashfs-root/usr/bin
+          rm -rf squashfs-root
+
+      - name: Stage the files
+        run: |
+          [ "$UPDATER" = true ] || export NO_UPDATER=1
+          scripts/release-stage.sh linux-${{ matrix.arch }} "$BUNDLE" "$RUNNER_TEMP/dist"
+          ls -la "$RUNNER_TEMP/dist"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish
+    needs: [prepare, checks, macos, windows, linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      SHA: ${{ needs.prepare.outputs.sha }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+      LATEST: ${{ needs.prepare.outputs.latest }}
+      UPDATER: ${{ needs.prepare.outputs.updater }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/staged
+
+      - name: Install minisign
+        if: env.UPDATER == 'true'
+        run: sudo apt-get update && sudo apt-get install -y minisign
+
+      - name: Assemble the release files
+        run: |
+          staged="$RUNNER_TEMP/staged" dist="$RUNNER_TEMP/dist" meta="$RUNNER_TEMP/meta"
+          mkdir -p "$dist" "$meta/updater"
+          find "$staged" -maxdepth 1 -type f -name 'updater-*.json' -exec mv {} "$meta/updater/" \;
+          find "$staged" -maxdepth 1 -type f -exec mv {} "$dist/" \;
+          missing=0
+          for name in RemoteControl-macOS.dmg RemoteControl-Windows-x64.exe RemoteControl-Windows-arm64.exe \
+            RemoteControl-Linux-x86_64.AppImage RemoteControl-Linux-aarch64.AppImage RemoteControl-Linux-amd64.deb \
+            RemoteControl-Linux-arm64.deb RemoteControl-Linux-x86_64.rpm RemoteControl-Linux-aarch64.rpm; do
+            [ -s "$dist/$name" ] || { echo "::error::$name is missing"; missing=1; }
+          done
+          [ "$missing" = 0 ]
+          scripts/release-notes.sh "$TAG" "$dist" "$meta" "$SHA"
+          if [ "$UPDATER" = true ]; then
+            UPDATER_PUBKEY=$(jq -r '.plugins.updater.pubkey // empty' apps/desktop/src-tauri/tauri.conf.json)
+            [ -n "$UPDATER_PUBKEY" ] || { echo "::error::no plugins.updater.pubkey in tauri.conf.json"; exit 1; }
+            export UPDATER_PUBKEY
+            scripts/release-latest-json.sh "$meta/updater" "$dist" "$VERSION" "$TAG" "$meta/changes.md" > "$dist/latest.json"
+            jq . "$dist/latest.json"
+          fi
+          (cd "$dist" && sha256sum -- * > "$meta/SHA256SUMS.txt" && mv "$meta/SHA256SUMS.txt" .)
+          scripts/release-notes.sh "$TAG" "$dist" "$meta" "$SHA"
+          cat "$dist/SHA256SUMS.txt"
+          cat "$meta/notes.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create the draft release
+        id: draft
+        run: |
+          leftovers=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select(.draft and (.tag_name == \"$TAG\" or .name == \"RemoteControl $TAG\")) | .id")
+          for id in $leftovers; do
+            echo "Deleting the leftover draft $id"
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
+          done
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$TAG" -f target_commitish="$SHA" \
+            -f name="RemoteControl $TAG" -F body=@"$RUNNER_TEMP/meta/notes.md" -F draft=true -F prerelease="$PRERELEASE" --jq .id)
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "Draft $id"
+
+      - name: Upload the files
+        env:
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+        run: |
+          scripts/release-upload.sh "$RELEASE_ID" "$RUNNER_TEMP"/dist/*
+          # Every file arrived whole: same names, sizes and SHA-256 as here.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" \
+            --jq '.[] | "\(.name) \(.size) \(.digest // "" | ltrimstr("sha256:"))"' | sort > "$RUNNER_TEMP/remote.txt"
+          (cd "$RUNNER_TEMP/dist" && for f in *; do echo "$f $(stat -c %s "$f") $(sha256sum "$f" | cut -d' ' -f1)"; done) | sort > "$RUNNER_TEMP/local.txt"
+          if ! diff "$RUNNER_TEMP/local.txt" "$RUNNER_TEMP/remote.txt"; then
+            echo "::error::the release's files differ from the built ones"
+            exit 1
+          fi
+          echo "$(wc -l < "$RUNNER_TEMP/local.txt") files uploaded and checked"
+
+      - name: Publish
+        env:
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+        run: |
+          # GitHub publishes on an existing tag as it is: it must still point at the commit that was built.
+          tagged=$(git ls-remote origin "refs/tags/$TAG^{}" | cut -f1)
+          [ -n "$tagged" ] || tagged=$(git ls-remote origin "refs/tags/$TAG" | cut -f1)
+          if [ -n "$tagged" ] && [ "$tagged" != "$SHA" ]; then
+            echo "::error::$TAG now points at $tagged, but $SHA was built: start a new run for the moved tag"
+            exit 1
+          fi
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -f tag_name="$TAG" -f target_commitish="$SHA" \
+            -F draft=false -F prerelease="$PRERELEASE" -f make_latest="$LATEST" --jq '"Published \(.html_url)"'
+          echo "### Published https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG (latest: $LATEST)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Delete the draft
+        if: (failure() || cancelled()) && steps.draft.outputs.id != ''
+        env:
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+        run: |
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq .draft)" = true ]; then
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
+            echo "Deleted the draft: nothing was published"
+          fi
+
+  verify:
+    name: Verify
+    needs: [prepare, publish]
+    if: needs.prepare.outputs.updater == 'true' && needs.prepare.outputs.apple == 'true' && needs.prepare.outputs.windows == 'true'
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/verify-downloads.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      latest: ${{ needs.prepare.outputs.latest == 'true' }}
