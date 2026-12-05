@@ -1208,10 +1208,11 @@ impl Receiver {
             tracing::debug!("direct probe timed out");
             self.drop_link(id);
         }
-        if self.recv != RELAY && now.duration_since(self.recv_since) > Duration::from_secs(5) {
-            if let Some(l) = self.links.get_mut(&self.recv) {
-                l.probe_opener = None;
-            }
+        if self.recv != RELAY
+            && now.duration_since(self.recv_since) > Duration::from_secs(5)
+            && let Some(l) = self.links.get_mut(&self.recv)
+        {
+            l.probe_opener = None;
         }
         if self.recv == GONE && now.duration_since(self.recv_since) > DIRECT_SILENCE {
             self.set_recv(RELAY, true);
