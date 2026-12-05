@@ -31,7 +31,10 @@ const L_ALT: u64 = 0x0020;
 const R_ALT: u64 = 0x0040;
 const R_CTRL: u64 = 0x2000;
 
-const FN: u64 = SECONDARY_FN;
+// Real hardware also sets the secondary-fn flag on arrows and function keys. Injected events don't: posted with
+// that flag, macOS can treat fn (Globe) as held and turn the next letters into Globe shortcuts (Globe+C opens
+// Control Center).
+const FN: u64 = 0;
 const PAD: u64 = NUMERIC_PAD;
 
 /// The key for a DOM code, or `None` for codes this Mac can't produce.
@@ -323,8 +326,8 @@ mod tests {
     fn well_known_codes() {
         assert_eq!(keycode("KeyA"), Some(Key::Code { code: 0, flags: 0 }));
         assert_eq!(keycode("Enter"), Some(Key::Code { code: 0x24, flags: 0 }));
-        assert_eq!(keycode("ArrowUp"), Some(Key::Code { code: 0x7E, flags: FN | PAD }));
-        assert_eq!(keycode("F1"), Some(Key::Code { code: 0x7A, flags: FN }));
+        assert_eq!(keycode("ArrowUp"), Some(Key::Code { code: 0x7E, flags: PAD }));
+        assert_eq!(keycode("F1"), Some(Key::Code { code: 0x7A, flags: 0 }));
         assert_eq!(keycode("Numpad5"), Some(Key::Code { code: 0x57, flags: PAD }));
         assert_eq!(keycode("MetaLeft"), Some(Key::Modifier { code: 0x37, mask: COMMAND, side: L_CMD }));
         assert_eq!(keycode("OSRight"), keycode("MetaRight"));
