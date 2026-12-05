@@ -1,0 +1,467 @@
+import { env, exports } from "cloudflare:workers";
+import { evictDurableObject } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import {
+  BASE,
+  Client,
+  Identity,
+  b64ForTest as b64,
+  b64urlForTest as b64url,
+  hostOnline,
+  open,
+  pair,
+  randomId,
+} from "./helpers";
+
+const MAX_FRAME = 256 * 1024;
+const stub = (id: string) => env.RELAY.get(env.RELAY.idFromName(id));
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function same(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function pattern(n: number, seed: number): Uint8Array {
+  const b = new Uint8Array(n);
+  for (let i = 0; i < n; i++) b[i] = (i * 31 + seed * 7) & 0xff;
+  if (n >= 4) new DataView(b.buffer).setUint32(0, seed);
+  return b;
+}
+
+async function presence(ids: string[]): Promise<Record<string, { online: boolean; last_seen: number | null }>> {
+  const res = await exports.default.fetch(`${BASE}/v1/presence?ids=${ids.join(",")}`);
+  expect(res.status).toBe(200);
+  expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
+  return res.json();
+}
+
+describe("http", () => {
+  it("health", async () => {
+    const res = await exports.default.fetch(`${BASE}/v1/health`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
+    expect(await res.json()).toEqual({ ok: true, version: "2.0.0" });
+  });
+
+  it("unknown paths are 404", async () => {
+    for (const p of ["/", "/v1", "/v2/health", "/v1/healthz"]) {
+      const res = await exports.default.fetch(BASE + p);
+      expect(res.status).toBe(404);
+      await res.body?.cancel();
+    }
+  });
+
+  it("cors preflight", async () => {
+    const res = await exports.default.fetch(`${BASE}/v1/presence`, { method: "OPTIONS" });
+    expect(res.status).toBe(204);
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
+  });
+
+  it("socket paths need an upgrade", async () => {
+    const res = await exports.default.fetch(`${BASE}/v1/host?id=123456789`);
+    expect(res.status).toBe(426);
+    await res.body?.cancel();
+  });
+
+  it("invalid id is a bad request", async () => {
+    for (const p of ["/v1/host?id=012345678", "/v1/connect?id=12345", "/v1/accept?id=abc&sid=0&sig=x", "/v1/host"]) {
+      await (await open(p)).expectError("bad_request", 4006);
+    }
+  });
+});
+
+describe("host control socket", () => {
+  it("claims an id on first auth and keeps it", async () => {
+    const id = randomId();
+    const key = await Identity.generate();
+    const a = await hostOnline(id, key, true);
+    a.close();
+    await a.closed;
+    const b = await hostOnline(id, key, false);
+    b.close();
+  });
+
+  it("refuses a different key with id_taken", async () => {
+    const id = randomId();
+    const owner = await Identity.generate();
+    (await hostOnline(id, owner, true)).close();
+    const other = await Identity.generate();
+    const host = await open(`/v1/host?id=${id}`);
+    const ch = await host.json();
+    host.send(await other.authMsg(id, ch.nonce as string));
+    await host.expectError("id_taken", 4001);
+  });
+
+  it("sends a fresh 32 byte nonce", async () => {
+    const id = randomId();
+    const a = await open(`/v1/host?id=${id}`);
+    const b = await open(`/v1/host?id=${id}`);
+    const na = (await a.json()).nonce as string;
+    const nb = (await b.json()).nonce as string;
+    expect(atob(na).length).toBe(32);
+    expect(na).not.toBe(nb);
+    a.close();
+    b.close();
+  });
+
+  it("refuses bad signatures and malformed auth", async () => {
+    const id = randomId();
+    const key = await Identity.generate();
+    const cases: ((nonce: string) => Promise<string>)[] = [
+      async (nonce) => (await key.authMsg(id, nonce + "x")),
+      async (nonce) => (await key.authMsg("987654321", nonce)),
+      async () => "not json",
+      async () => JSON.stringify({ t: "hello" }),
+      async () => JSON.stringify({ t: "auth", key: 1, sig: 2 }),
+      async (nonce) => {
+        const m = JSON.parse(await key.authMsg(id, nonce)) as Record<string, string>;
+        return JSON.stringify({ ...m, key: m.key!.slice(4) });
+      },
+      async (nonce) => {
+        const m = JSON.parse(await key.authMsg(id, nonce)) as Record<string, string>;
+        return JSON.stringify({ ...m, sig: "%%%" });
+      },
+    ];
+    for (const make of cases) {
+      const host = await open(`/v1/host?id=${id}`);
+      const ch = await host.json();
+      host.send(await make(ch.nonce as string));
+      await host.expectError("bad_auth", 4003);
+    }
+    // Nothing was claimed by the failed attempts.
+    const host = await hostOnline(id, key, true);
+    host.close();
+  });
+
+  it("refuses small-order keys that would verify any message", async () => {
+    // Encodings of the 8-torsion points (curve25519-dalek EIGHT_TORSION) and a non-canonical twin.
+    const keys = [
+      "0100000000000000000000000000000000000000000000000000000000000000",
+      "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+      "0000000000000000000000000000000000000000000000000000000000000080",
+      "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+      "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+      "0000000000000000000000000000000000000000000000000000000000000000",
+      "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+      "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    ];
+    const id = randomId();
+    for (const hex of keys) {
+      const key = Uint8Array.from(hex.match(/../g)!, (x) => parseInt(x, 16));
+      // R = identity, S = 0: valid for every message under the identity key.
+      const sig = new Uint8Array(64);
+      sig[0] = 1;
+      const host = await open(`/v1/host?id=${id}`);
+      await host.json();
+      host.send(JSON.stringify({ t: "auth", key: b64(key), sig: b64(sig), name: "x", os: "linux", ver: "2" }));
+      await host.expectError("bad_auth", 4003);
+    }
+  });
+
+  it("closes sockets that do not authenticate in time", async () => {
+    const host = await open(`/v1/host?id=${randomId()}`);
+    expect((await host.json()).t).toBe("challenge");
+    const t0 = Date.now();
+    await host.expectError("bad_auth", 4003);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(700);
+  });
+
+  it("replaces the older control socket", async () => {
+    const id = randomId();
+    const key = await Identity.generate();
+    const a = await hostOnline(id, key, true);
+    const b = await hostOnline(id, key, false);
+    expect((await a.closed).code).toBe(4002);
+    // The new socket is the one viewers reach.
+    const viewer = await open(`/v1/connect?id=${id}&name=V&os=linux`);
+    expect((await viewer.json()).t).toBe("waiting");
+    expect((await b.json()).t).toBe("incoming");
+    viewer.close();
+    b.close();
+  });
+
+  it("answers ping with pong before and after auth", async () => {
+    const id = randomId();
+    const key = await Identity.generate();
+    const host = await open(`/v1/host?id=${id}`);
+    const ch = await host.json();
+    host.send('{"t":"ping"}');
+    expect(await host.json()).toEqual({ t: "pong" });
+    host.send(await key.authMsg(id, ch.nonce as string));
+    expect((await host.json()).t).toBe("ok");
+    host.send('{"t":"ping"}');
+    expect(await host.json()).toEqual({ t: "pong" });
+    host.send('{ "t": "ping" }');
+    expect(await host.json()).toEqual({ t: "pong" });
+    host.close();
+  });
+});
+
+describe("sessions", () => {
+  it("viewer of an offline host gets offline", async () => {
+    await (await open(`/v1/connect?id=${randomId()}&name=V&os=linux`)).expectError("offline", 4004);
+    const id = randomId();
+    const key = await Identity.generate();
+    const host = await hostOnline(id, key, true);
+    host.close();
+    await host.closed;
+    await sleep(50);
+    await (await open(`/v1/connect?id=${id}&name=V&os=linux`)).expectError("offline", 4004);
+  });
+
+  it("tells the viewer to wait and the host who is coming", async () => {
+    const id = randomId();
+    const key = await Identity.generate();
+    const host = await hostOnline(id, key);
+    const viewer = await open(`/v1/connect?id=${id}&name=${encodeURIComponent("Anna's PC ü")}&os=windows`);
+    const waiting = await viewer.json();
+    expect(waiting.t).toBe("waiting");
+    expect(waiting.sid).toMatch(/^[0-9a-f]{16}$/);
+    expect(await host.json()).toEqual({
+      t: "incoming",
+      sid: waiting.sid,
+      name: "Anna's PC ü",
+      os: "windows",
+      country: null,
+    });
+    viewer.close();
+    host.close();
+  });
+
+  it("pairs and forwards binary frames both ways, verbatim and in order", async () => {
+    const id = randomId();
+    const key = await Identity.generate();
+    const host = await hostOnline(id, key);
+    const { viewer, hostSession } = await pair(id, key, host);
+    const sizes = [1, 2, 3, 17, 1024, 65536, 131072, MAX_FRAME - 1, MAX_FRAME, 0];
+    const n = 120;
+    const sizeOf = (i: number) => sizes[i % sizes.length]!;
+    for (let i = 0; i < n; i++) {
+      viewer.send(pattern(sizeOf(i), i));
+      hostSession.send(pattern(sizeOf(i + 3), i + 1000));
+    }
+    for (let i = 0; i < n; i++) {
+      expect(same(await hostSession.binary(), pattern(sizeOf(i), i)), `viewer frame ${i}`).toBe(true);
+      expect(same(await viewer.binary(), pattern(sizeOf(i + 3), i + 1000)), `host frame ${i}`).toBe(true);
+    }
+    // Text frames are not forwarded; ping still works on session sockets.
+    viewer.send("hello");
+    viewer.send('{"t":"ping"}');
+    expect(await viewer.json()).toEqual({ t: "pong" });
+    hostSession.send('{"t":"ping"}');
+    expect(await hostSession.json()).toEqual({ t: "pong" });
+    viewer.send(new Uint8Array([9]));
+    expect(await hostSession.binary()).toEqual(new Uint8Array([9]));
+    viewer.close();
+    expect((await hostSession.closed).code).toBe(4010);
+    host.close();
+  });
+
+  it("serves several sessions of one host independently", async () => {
+    const id = randomId();
+    const key = await Identity.generate();
+    const host = await hostOnline(id, key);
+    const s1 = await pair(id, key, host);
+    const s2 = await pair(id, key, host);
+    s1.viewer.send(new Uint8Array([1]));
+    s2.viewer.send(new Uint8Array([2]));
+    expect(await s1.hostSession.binary()).toEqual(new Uint8Array([1]));
+    expect(await s2.hostSession.binary()).toEqual(new Uint8Array([2]));
+    s1.hostSession.close();
+    expect((await s1.viewer.closed).code).toBe(4010);
+    s2.hostSession.send(new Uint8Array([3]));
+    expect(await s2.viewer.binary()).toEqual(new Uint8Array([3]));
+    s2.viewer.close();
+    host.close();
+  });
+
+  it("times out when the host does not join", async () => {
+    const id = randomId();
+    const key = await Identity.generate();
+    const host = await hostOnline(id, key);
+    const viewer = await open(`/v1/connect?id=${id}&name=V&os=linux`);
+    const { sid } = await viewer.json();
+    expect((await host.json()).t).toBe("incoming");
+    const t0 = Date.now();
+    await viewer.expectError("timeout", 4005);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(900);
+    // The sid is dead now.
+    const late = await open(`/v1/accept?id=${id}&sid=${sid}&sig=${await key.acceptSig(id, sid as string)}`);
+    await late.expectError("bad_auth", 4003);
+    host.close();
+  });
+
+  it("refuses bad accept signatures and unknown sids", async () => {
+    const id = randomId();
+    const key = await Identity.generate();
+    const other = await Identity.generate();
+    const host = await hostOnline(id, key);
+    const viewer = await open(`/v1/connect?id=${id}&name=V&os=linux`);
+    const sid = (await viewer.json()).sid as string;
+    await host.json();
+    const bad = [
+      `/v1/accept?id=${id}&sid=${sid}&sig=${await other.acceptSig(id, sid)}`,
+      `/v1/accept?id=${id}&sid=${sid}&sig=${await key.acceptSig(id, "0000000000000000")}`,
+      `/v1/accept?id=${id}&sid=${sid}&sig=${b64url(new Uint8Array(64))}`,
+      `/v1/accept?id=${id}&sid=${sid}&sig=`,
+      `/v1/accept?id=${id}&sid=${sid}`,
+      `/v1/accept?id=${id}&sid=0000000000000000&sig=${await key.acceptSig(id, "0000000000000000")}`,
+      `/v1/accept?id=${id}&sid=xyz&sig=${await key.acceptSig(id, "xyz")}`,
+    ];
+    for (const p of bad) await (await open(p)).expectError("bad_auth", 4003);
+    // The viewer is still waiting and can be accepted properly.
+    const hs = await open(`/v1/accept?id=${id}&sid=${sid}&sig=${await key.acceptSig(id, sid)}`);
+    expect(await hs.json()).toEqual({ t: "paired" });
+    expect(await viewer.json()).toEqual({ t: "paired" });
+    // A sid can be accepted only once.
+    const again = await open(`/v1/accept?id=${id}&sid=${sid}&sig=${await key.acceptSig(id, sid)}`);
+    await again.expectError("bad_auth", 4003);
+    // Accept on an id that was never claimed.
+    const nobody = randomId();
+    await (await open(`/v1/accept?id=${nobody}&sid=${sid}&sig=${await key.acceptSig(nobody, sid)}`)).expectError(
+      "bad_auth",
+      4003,
+    );
+    hs.close();
+    host.close();
+  });
+
+  it("closes the other side with peer_left", async () => {
+    const id = randomId();
+    const key = await Identity.generate();
+    const host = await hostOnline(id, key);
+    const a = await pair(id, key, host);
+    a.hostSession.close();
+    expect((await a.viewer.closed).code).toBe(4010);
+    const b = await pair(id, key, host);
+    b.viewer.close(1001);
+    const c = await b.hostSession.closed;
+    expect(c.code).toBe(4010);
+    expect(c.reason).toBe("peer_left");
+    // The control socket is unaffected.
+    host.send('{"t":"ping"}');
+    expect(await host.json()).toEqual({ t: "pong" });
+    host.close();
+  });
+
+  it("refuses frames above 256 KiB with 4006", async () => {
+    const id = randomId();
+    const key = await Identity.generate();
+    const host = await hostOnline(id, key);
+    const s = await pair(id, key, host);
+    s.viewer.send(new Uint8Array(MAX_FRAME));
+    expect((await s.hostSession.binary()).length).toBe(MAX_FRAME);
+    s.viewer.send(new Uint8Array(MAX_FRAME + 1));
+    expect((await s.viewer.closed).code).toBe(4006);
+    expect((await s.hostSession.closed).code).toBe(4010);
+    // Also on the control socket.
+    host.send(new Uint8Array(MAX_FRAME + 1));
+    expect((await host.closed).code).toBe(4006);
+  });
+
+  it("rate limits connects per IP and per id", async () => {
+    const id = randomId();
+    const key = await Identity.generate();
+    const host = await hostOnline(id, key);
+    const viewers: Client[] = [];
+    for (let i = 0; i < 10; i++) {
+      const v = await open(`/v1/connect?id=${id}&name=V&os=linux`, "203.0.113.1");
+      expect((await v.json()).t).toBe("waiting");
+      viewers.push(v);
+    }
+    await (await open(`/v1/connect?id=${id}&name=V&os=linux`, "203.0.113.1")).expectError("rate_limited", 4008);
+    // Other IPs still get through until the id has 30 connects in the minute.
+    for (let i = 0; i < 20; i++) {
+      const v = await open(`/v1/connect?id=${id}&name=V&os=linux`, `203.0.113.${10 + (i % 3)}`);
+      expect((await v.json()).t).toBe("waiting");
+      viewers.push(v);
+    }
+    await (await open(`/v1/connect?id=${id}&name=V&os=linux`, "203.0.113.99")).expectError("rate_limited", 4008);
+    // Rate limits survive eviction of the Durable Object.
+    await evictDurableObject(stub(id));
+    await (await open(`/v1/connect?id=${id}&name=V&os=linux`, "203.0.113.98")).expectError("rate_limited", 4008);
+    for (const v of viewers) v.close();
+    host.close();
+  });
+});
+
+describe("presence", () => {
+  it("reports online, last_seen and unknown ids", async () => {
+    const id = randomId();
+    const unknown = randomId();
+    const key = await Identity.generate();
+    const t0 = Date.now();
+    const host = await hostOnline(id, key);
+    let p = await presence([id, unknown, "bogus"]);
+    expect(p[id]!.online).toBe(true);
+    expect(p[id]!.last_seen).toBeGreaterThanOrEqual(t0);
+    expect(p[unknown]).toEqual({ online: false, last_seen: null });
+    expect(p.bogus).toEqual({ online: false, last_seen: null });
+    host.close();
+    await host.closed;
+    await sleep(50);
+    p = await presence([id]);
+    expect(p[id]!.online).toBe(false);
+    expect(p[id]!.last_seen).toBeGreaterThanOrEqual(t0);
+  });
+
+  it("accepts at most 100 ids", async () => {
+    const ids = Array.from({ length: 100 }, (_, i) => String(100_000_000 + i));
+    expect(Object.keys(await presence(ids)).length).toBe(100);
+    const res = await exports.default.fetch(`${BASE}/v1/presence?ids=${[...ids, "999999999"].join(",")}`);
+    expect(res.status).toBe(400);
+    await res.body?.cancel();
+    expect(await presence([])).toEqual({});
+  });
+});
+
+describe("hibernation", () => {
+  it("keeps the host online and sessions working across eviction", async () => {
+    const id = randomId();
+    const key = await Identity.generate();
+    const host = await hostOnline(id, key);
+    const s = await pair(id, key, host);
+    s.viewer.send(new Uint8Array([1]));
+    expect(await s.hostSession.binary()).toEqual(new Uint8Array([1]));
+
+    await evictDurableObject(stub(id));
+
+    expect((await presence([id]))[id]!.online).toBe(true);
+    s.viewer.send(new Uint8Array([2]));
+    s.hostSession.send(new Uint8Array([3]));
+    expect(await s.hostSession.binary()).toEqual(new Uint8Array([2]));
+    expect(await s.viewer.binary()).toEqual(new Uint8Array([3]));
+
+    // A new viewer while the DO was evicted: waiting, pairing and timeouts still work.
+    await evictDurableObject(stub(id));
+    const s2 = await pair(id, key, host);
+    s2.hostSession.send(new Uint8Array([4]));
+    expect(await s2.viewer.binary()).toEqual(new Uint8Array([4]));
+
+    const v3 = await open(`/v1/connect?id=${id}&name=V&os=linux`);
+    expect((await v3.json()).t).toBe("waiting");
+    expect((await host.json()).t).toBe("incoming");
+    await evictDurableObject(stub(id));
+    await v3.expectError("timeout", 4005);
+
+    await evictDurableObject(stub(id));
+    s.viewer.close();
+    expect((await s.hostSession.closed).code).toBe(4010);
+    await evictDurableObject(stub(id));
+    const b = await hostOnline(id, key, false);
+    expect((await host.closed).code).toBe(4002);
+    s2.viewer.close();
+    b.close();
+  });
+
+  it("times out unauthenticated sockets across eviction", async () => {
+    const id = randomId();
+    const host = await open(`/v1/host?id=${id}`);
+    await host.json();
+    await evictDurableObject(stub(id));
+    await host.expectError("bad_auth", 4003);
+  });
+});
