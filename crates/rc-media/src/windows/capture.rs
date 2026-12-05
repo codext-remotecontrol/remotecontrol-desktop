@@ -80,14 +80,14 @@ pub(super) fn rotate(
     (dw, dh)
 }
 
-struct Device {
-    device: ID3D11Device,
-    ctx: ID3D11DeviceContext,
-    output: IDXGIOutput1,
-    video: bool,
+pub(super) struct Device {
+    pub device: ID3D11Device,
+    pub ctx: ID3D11DeviceContext,
+    pub output: IDXGIOutput1,
+    pub video: bool,
 }
 
-fn open_device(gdi_name: &str) -> Result<Device> {
+pub(super) fn open_device(gdi_name: &str) -> Result<Device> {
     unsafe {
         let factory: IDXGIFactory1 =
             CreateDXGIFactory1().map_err(|e| hr_err("CreateDXGIFactory1", e))?;
@@ -667,37 +667,41 @@ impl Capturer for DxgiCapturer {
             }
         }
 
-        let wait_ms = deadline
-            .saturating_duration_since(Instant::now())
-            .as_millis()
-            .min(u32::MAX as u128) as u32;
-        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
-        let mut resource: Option<IDXGIResource> = None;
-        let acquired = unsafe {
-            self.dup
-                .as_ref()
-                .unwrap()
-                .dup
-                .AcquireNextFrame(wait_ms, &mut info, &mut resource)
+        let resource = loop {
+            let wait_ms = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(u32::MAX as u128) as u32;
+            let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+            let mut resource: Option<IDXGIResource> = None;
+            let dup = &self.dup.as_ref().unwrap().dup;
+            if let Err(e) = unsafe { dup.AcquireNextFrame(wait_ms, &mut info, &mut resource) } {
+                if e.code() == DXGI_ERROR_WAIT_TIMEOUT {
+                    return Ok(Captured::Timeout);
+                }
+                if is_lost(e.code()) {
+                    tracing::debug!("desktop duplication lost ({}), re-creating", e.code());
+                    self.drop_duplication(e.code());
+                    return Ok(Captured::Timeout);
+                }
+                return Err(hr_err("AcquireNextFrame", e));
+            }
+            // LastPresentTime 0: only the pointer moved, the desktop image is not (or not yet) there.
+            if info.LastPresentTime != 0 {
+                break resource;
+            }
+            drop(resource);
+            self.release();
+            if self.have_frame {
+                return Ok(Captured::Unchanged);
+            }
+            if Instant::now() >= deadline {
+                return Ok(Captured::Timeout);
+            }
         };
-        if let Err(e) = acquired {
-            if e.code() == DXGI_ERROR_WAIT_TIMEOUT {
-                return Ok(Captured::Timeout);
-            }
-            if is_lost(e.code()) {
-                tracing::debug!("desktop duplication lost ({}), re-creating", e.code());
-                self.drop_duplication(e.code());
-                return Ok(Captured::Timeout);
-            }
-            return Err(hr_err("AcquireNextFrame", e));
-        }
         let now = Instant::now();
         self.next_at =
             (self.next_at + self.interval).clamp(now + self.interval / 2, now + self.interval);
-        if (info.AccumulatedFrames == 0 || info.LastPresentTime == 0) && self.have_frame {
-            self.release();
-            return Ok(Captured::Unchanged);
-        }
         let captured_at = Instant::now();
         let result = self.process(resource);
         self.process_time = captured_at.elapsed();

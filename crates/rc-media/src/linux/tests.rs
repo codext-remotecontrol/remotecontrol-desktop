@@ -631,3 +631,73 @@ fn linux_cursor_image() {
     conn.close_font(font).unwrap();
     conn.sync().unwrap();
 }
+
+#[test]
+fn linux_capture_draws_cursor_when_asked() {
+    let _g = lock();
+    let Some((conn, screen)) = x() else { return };
+    let font = conn.generate_id().unwrap();
+    conn.open_font(font, b"cursor").unwrap();
+    let cursor = conn.generate_id().unwrap();
+    conn.create_glyph_cursor(cursor, font, font, 68, 69, 0, 0, 0, 0xffff, 0xffff, 0xffff)
+        .unwrap();
+    let d = primary();
+    let win = Win::new(
+        &conn,
+        screen,
+        (d.x as i16 + 100, d.y as i16 + 100, 300, 300),
+        rgb(0, 255, 0),
+    );
+    conn.change_window_attributes(win.id, &ChangeWindowAttributesAux::new().cursor(cursor))
+        .unwrap();
+    conn.sync().unwrap();
+    let mut inj = XTestInjector::new().unwrap();
+    inj.mouse_move(&d, 250.0 / d.width as f32, 250.0 / d.height as f32)
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let count = |show_cursor: bool| {
+        let mut cap = X11Capturer::new(&CaptureOptions {
+            display: d.id,
+            max_width: 0,
+            fps: 0,
+            show_cursor,
+        })
+        .unwrap();
+        let f = frame(&mut cap, Duration::from_secs(2)).unwrap();
+        (245..270)
+            .flat_map(|y| (245..270).map(move |x| (x, y)))
+            .filter(|&(x, y)| px(&f, x, y) != [0, 255, 0, 255])
+            .count()
+    };
+    let (with, without) = (count(true), count(false));
+    conn.free_cursor(cursor).unwrap();
+    conn.close_font(font).unwrap();
+    println!("cursor pixels: {with} with show_cursor, {without} without");
+    assert!(with > 10);
+    assert_eq!(without, 0);
+}
+
+/// Run against an XWayland server (CI starts weston with Xwayland) with RC_EXPECT_XWAYLAND=1.
+#[test]
+fn linux_xwayland_is_not_x11() {
+    if std::env::var_os("RC_EXPECT_XWAYLAND").is_none() {
+        return;
+    }
+    let results = [
+        displays().map(|_| ()),
+        open_capturer(&opts(0, 0)).map(|_| ()),
+        open_injector().map(|_| ()),
+        open_cursor_tracker().map(|_| ()),
+    ];
+    for r in results {
+        match r {
+            Err(MediaError::Unsupported(msg)) => assert_eq!(msg, super::WAYLAND),
+            Err(e) => panic!("expected the Wayland message, got {e}"),
+            Ok(()) => panic!("XWayland was taken for an X11 desktop"),
+        }
+    }
+    println!(
+        "XWayland on DISPLAY={:?} reported as Wayland",
+        std::env::var("DISPLAY")
+    );
+}

@@ -372,8 +372,6 @@ impl MfEncoder {
                 }
             }
 
-            mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0)
-                .map_err(e("flush"))?;
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
                 .map_err(e("begin streaming"))?;
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)

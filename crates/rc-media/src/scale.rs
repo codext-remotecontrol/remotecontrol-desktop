@@ -26,6 +26,9 @@ struct Taps {
     count: Vec<u16>,
     offset: Vec<u32>,
     weights: Vec<u16>,
+    /// The same weights padded to exactly four taps (start shifted to stay inside the source), when every output
+    /// pixel needs at most four. Lets the horizontal pass run without inner loops.
+    fixed4: Option<Vec<(u32, [u16; 4])>>,
 }
 
 impl Taps {
@@ -36,6 +39,7 @@ impl Taps {
             count: Vec::with_capacity(dst as usize),
             offset: Vec::with_capacity(dst as usize),
             weights: Vec::new(),
+            fixed4: None,
         };
         for i in 0..dst {
             let (a, b) = if scale >= 1.0 {
@@ -66,6 +70,18 @@ impl Taps {
             t.start.push(first);
             t.count.push((last - first) as u16);
             t.offset.push(off as u32);
+        }
+        if src >= 4 && t.count.iter().all(|&c| c <= 4) {
+            let fixed = (0..dst as usize)
+                .map(|i| {
+                    let (start, w) = t.get(i);
+                    let s = start.min(src as usize - 4);
+                    let mut out = [0u16; 4];
+                    out[start - s..start - s + w.len()].copy_from_slice(w);
+                    (s as u32, out)
+                })
+                .collect();
+            t.fixed4 = Some(fixed);
         }
         t
     }
@@ -155,25 +171,65 @@ impl Scaler {
         let sw4 = self.src_w as usize * 4;
         let mut acc = vec![0u32; sw4];
         let mut row16 = vec![0u16; sw4];
+        const ROUND: u32 = 1 << (SHIFT + 8 - 1);
+        const OUT: u32 = SHIFT + 8;
         for r in 0..n {
             let (ys, yw) = self.v.get(first + r);
-            acc.fill(0);
-            for (k, &w) in yw.iter().enumerate() {
-                let line = &src[(ys + k) * src_stride..][..sw4];
-                let w = w as u32;
-                for (a, &s) in acc.iter_mut().zip(line) {
-                    *a += w * s as u32;
+            let line = |k: usize| &src[(ys + k) * src_stride..][..sw4];
+            match *yw {
+                [w0] => {
+                    let w0 = w0 as u32;
+                    for (o, &a) in row16.iter_mut().zip(line(0)) {
+                        *o = ((w0 * a as u32) >> VSHIFT) as u16;
+                    }
+                }
+                [w0, w1] => {
+                    let (w0, w1) = (w0 as u32, w1 as u32);
+                    for ((o, &a), &b) in row16.iter_mut().zip(line(0)).zip(line(1)) {
+                        *o = ((w0 * a as u32 + w1 * b as u32) >> VSHIFT) as u16;
+                    }
+                }
+                [w0, w1, w2] => {
+                    let (w0, w1, w2) = (w0 as u32, w1 as u32, w2 as u32);
+                    for (((o, &a), &b), &c) in
+                        row16.iter_mut().zip(line(0)).zip(line(1)).zip(line(2))
+                    {
+                        *o = ((w0 * a as u32 + w1 * b as u32 + w2 * c as u32) >> VSHIFT) as u16;
+                    }
+                }
+                _ => {
+                    acc.fill(0);
+                    for (k, &w) in yw.iter().enumerate() {
+                        let w = w as u32;
+                        for (a, &v) in acc.iter_mut().zip(line(k)) {
+                            *a += w * v as u32;
+                        }
+                    }
+                    for (o, &a) in row16.iter_mut().zip(&acc) {
+                        *o = (a >> VSHIFT) as u16;
+                    }
                 }
             }
-            for (o, &a) in row16.iter_mut().zip(&acc) {
-                *o = (a >> VSHIFT) as u16;
-            }
             let out = &mut dst[r * dst_stride..][..self.dst_w as usize * 4];
-            for (ox, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let px_out = out.as_chunks_mut::<4>().0;
+            if let Some(fixed) = &self.h.fixed4 {
+                for (px, (xs, w)) in px_out.iter_mut().zip(fixed) {
+                    let p: &[u16; 16] = row16[*xs as usize * 4..][..16].try_into().unwrap();
+                    let w = w.map(|v| v as u32);
+                    let ch = |c: usize| {
+                        let v = w[0] * p[c] as u32
+                            + w[1] * p[4 + c] as u32
+                            + w[2] * p[8 + c] as u32
+                            + w[3] * p[12 + c] as u32;
+                        ((v + ROUND) >> OUT) as u8
+                    };
+                    *px = [ch(0), ch(1), ch(2), 255];
+                }
+                continue;
+            }
+            for (ox, px) in px_out.iter_mut().enumerate() {
                 let (xs, xw) = self.h.get(ox);
-                let mut b = 0u32;
-                let mut g = 0u32;
-                let mut rr = 0u32;
+                let (mut b, mut g, mut rr) = (0u32, 0u32, 0u32);
                 for (j, &w) in xw.iter().enumerate() {
                     let p = &row16[(xs + j) * 4..][..3];
                     let w = w as u32;
@@ -181,11 +237,12 @@ impl Scaler {
                     g += w * p[1] as u32;
                     rr += w * p[2] as u32;
                 }
-                const ROUND: u32 = 1 << (SHIFT + 8 - 1);
-                px[0] = ((b + ROUND) >> (SHIFT + 8)) as u8;
-                px[1] = ((g + ROUND) >> (SHIFT + 8)) as u8;
-                px[2] = ((rr + ROUND) >> (SHIFT + 8)) as u8;
-                px[3] = 255;
+                *px = [
+                    ((b + ROUND) >> OUT) as u8,
+                    ((g + ROUND) >> OUT) as u8,
+                    ((rr + ROUND) >> OUT) as u8,
+                    255,
+                ];
             }
         }
     }
@@ -368,5 +425,44 @@ mod tests {
         blend_rgba(&mut dst, 16, 4, 4, &img, 2, 2, 3.0, 3.0, 1.0);
         assert_eq!(&dst[(3 * 4 + 3) * 4..][..4], &[0, 0, 255, 255]);
         assert!(dst[..(3 * 4 + 3) * 4].iter().all(|&b| b == 0));
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    #[ignore]
+    fn scale_bench() {
+        for (sw, sh, dw, dh) in [
+            (1920, 1080, 1280, 720),
+            (2560, 1440, 1920, 1080),
+            (3840, 2160, 1920, 1080),
+            (1920, 1080, 960, 540),
+        ] {
+            let mut src = vec![0u8; (sw * sh * 4) as usize];
+            for (i, b) in src.iter_mut().enumerate() {
+                *b = (i * 31 % 253) as u8;
+            }
+            let mut dst = vec![0u8; (dw * dh * 4) as usize];
+            for threads in [1, 0] {
+                let mut s = Scaler::new(sw, sh, dw, dh);
+                if threads == 1 {
+                    s.threads = 1;
+                }
+                s.scale(&src, sw as usize * 4, &mut dst, dw as usize * 4);
+                let t = Instant::now();
+                for _ in 0..20 {
+                    s.scale(&src, sw as usize * 4, &mut dst, dw as usize * 4);
+                }
+                println!(
+                    "scale {sw}x{sh} -> {dw}x{dh}, {} thread(s): {:.2?}",
+                    s.threads,
+                    t.elapsed() / 20
+                );
+            }
+        }
     }
 }

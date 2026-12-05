@@ -762,3 +762,329 @@ fn windows_open_encoder_works_without_gpu_encoder() {
     let sizes = crate::openh264_codec::tests::roundtrip(enc.as_mut(), 1280, 720, 5, &[3]);
     assert!(sizes[0].0);
 }
+
+#[test]
+fn windows_capture_draws_cursor_when_asked() {
+    let _g = lock();
+    let d = primary();
+    let rect = RECT {
+        left: d.x + 100,
+        top: d.y + 100,
+        right: d.x + 400,
+        bottom: d.y + 400,
+    };
+    ANIMATE.store(false, Ordering::Relaxed);
+    COLOR.store(0x00FF00, Ordering::Relaxed);
+    let _win = TestWindow::show(rect);
+    let mut inj = open_injector().unwrap();
+    inj.mouse_move(&d, 250.0 / d.width as f32, 250.0 / d.height as f32)
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let state = open_cursor_tracker().unwrap().poll().unwrap();
+    if !state.visible {
+        println!("SKIP: no visible cursor on this machine ({state:?})");
+        return;
+    }
+    let opts = CaptureOptions {
+        display: d.id,
+        max_width: 0,
+        fps: 0,
+        show_cursor: true,
+    };
+    let Ok(mut cap) = DxgiCapturer::new(&opts) else {
+        return;
+    };
+    let (w, _, px) = grab(&mut cap, Duration::from_secs(3)).expect("frame");
+    assert_eq!(
+        &px[(350 * w as usize + 350) * 4..][..4],
+        &[0, 255, 0, 255],
+        "window away from the cursor"
+    );
+    let differs = (250..266)
+        .flat_map(|y| (250..266).map(move |x| (x, y)))
+        .filter(|&(x, y)| px[(y * w as usize + x) * 4..][..3] != [0, 255, 0])
+        .count();
+    println!("{differs} cursor pixels drawn over the green window");
+    assert!(differs > 10);
+}
+
+fn modes(gdi: &str) -> Vec<(u32, u32)> {
+    use ::windows::Win32::Graphics::Gdi::{
+        DEVMODEW, ENUM_DISPLAY_SETTINGS_MODE, EnumDisplaySettingsW,
+    };
+    let name: Vec<u16> = gdi.encode_utf16().chain([0]).collect();
+    let mut out = Vec::new();
+    for i in 0.. {
+        let mut dm = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        if !unsafe {
+            EnumDisplaySettingsW(
+                ::windows::core::PCWSTR(name.as_ptr()),
+                ENUM_DISPLAY_SETTINGS_MODE(i),
+                &mut dm,
+            )
+        }
+        .as_bool()
+        {
+            break;
+        }
+        if dm.dmBitsPerPel == 32 && !out.contains(&(dm.dmPelsWidth, dm.dmPelsHeight)) {
+            out.push((dm.dmPelsWidth, dm.dmPelsHeight));
+        }
+    }
+    out
+}
+
+fn set_mode(gdi: &str, size: Option<(u32, u32)>) -> bool {
+    use ::windows::Win32::Graphics::Gdi::{
+        CDS_FULLSCREEN, CDS_TYPE, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL,
+        DM_PELSHEIGHT, DM_PELSWIDTH,
+    };
+    let name: Vec<u16> = gdi.encode_utf16().chain([0]).collect();
+    let r = unsafe {
+        match size {
+            Some((w, h)) => {
+                let dm = DEVMODEW {
+                    dmSize: size_of::<DEVMODEW>() as u16,
+                    dmFields: DM_PELSWIDTH | DM_PELSHEIGHT,
+                    dmPelsWidth: w,
+                    dmPelsHeight: h,
+                    ..Default::default()
+                };
+                ChangeDisplaySettingsExW(
+                    ::windows::core::PCWSTR(name.as_ptr()),
+                    Some(&dm),
+                    None,
+                    CDS_FULLSCREEN,
+                    None,
+                )
+            }
+            None => ChangeDisplaySettingsExW(
+                ::windows::core::PCWSTR(name.as_ptr()),
+                None,
+                None,
+                CDS_TYPE(0),
+                None,
+            ),
+        }
+    };
+    r == DISP_CHANGE_SUCCESSFUL
+}
+
+/// Changes the resolution while capturing; the capturer must follow. Changes machine state: run explicitly.
+#[test]
+#[ignore]
+fn windows_resolution_change_is_followed() {
+    let _g = lock();
+    let mon = super::display::find(0).unwrap();
+    let all = modes(&mon.gdi_name);
+    println!("modes of {}: {all:?}", mon.gdi_name);
+    let start = (mon.info.width, mon.info.height);
+    let Some(&other) = all.iter().find(|m| **m != start && m.0 >= 800) else {
+        println!("SKIP: only one display mode");
+        return;
+    };
+    let Some(mut cap) = open(0) else { return };
+    let _ = grab(&mut cap, Duration::from_secs(2)).expect("frame before");
+    assert!(set_mode(&mon.gdi_name, Some(other)), "switch to {other:?}");
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut sizes = Vec::new();
+    let mut seen = None;
+    while Instant::now() < end {
+        match cap.next(Duration::from_millis(200)) {
+            Ok(Captured::Frame(f)) => {
+                sizes.push((f.width, f.height));
+                if (f.width, f.height) == (other.0 & !1, other.1 & !1) {
+                    seen = Some(cap.size());
+                    break;
+                }
+            }
+            Ok(_) => {}
+            Err(e) => {
+                set_mode(&mon.gdi_name, None);
+                panic!("capture failed after the mode switch: {e}");
+            }
+        }
+    }
+    let listed = displays().unwrap()[0].clone();
+    set_mode(&mon.gdi_name, None);
+    println!(
+        "frame sizes after switching to {other:?}: {sizes:?}; displays() then said {}x{}",
+        listed.width, listed.height
+    );
+    assert_eq!(seen, Some((other.0 & !1, other.1 & !1)));
+    assert_eq!((listed.width, listed.height), other);
+    let back = grab(&mut cap, Duration::from_secs(10)).expect("frame after restoring");
+    assert_eq!((back.0, back.1), (start.0 & !1, start.1 & !1));
+}
+
+/// Capture cost at 1920x1080 when the display can be switched to it. Changes machine state: run explicitly.
+#[test]
+#[ignore]
+fn windows_capture_timing_1080p() {
+    let mon = super::display::find(0).unwrap();
+    if (mon.info.width, mon.info.height) != (1920, 1080) {
+        if !modes(&mon.gdi_name).contains(&(1920, 1080))
+            || !set_mode(&mon.gdi_name, Some((1920, 1080)))
+        {
+            println!("SKIP: 1920x1080 not available");
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    windows_capture_timing();
+    set_mode(&mon.gdi_name, None);
+}
+
+/// Locks the session: the capturer has to keep answering (Timeout) instead of failing. Leaves the session locked,
+/// so CI runs it last.
+#[test]
+#[ignore]
+fn windows_lock_screen_keeps_capturer_alive() {
+    let Some(mut cap) = open(0) else { return };
+    let _ = grab(&mut cap, Duration::from_secs(2));
+    let status = std::process::Command::new("rundll32.exe")
+        .args(["user32.dll,LockWorkStation"])
+        .status()
+        .unwrap();
+    println!("LockWorkStation: {status}");
+    let mut seen = Vec::new();
+    let end = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < end {
+        let r = match cap.next(Duration::from_millis(200)) {
+            Ok(Captured::Frame(_)) => "frame",
+            Ok(Captured::Unchanged) => "unchanged",
+            Ok(Captured::Timeout) => "timeout",
+            Err(e) => panic!("capture error on the lock screen: {e}"),
+        };
+        if seen.last() != Some(&r) {
+            seen.push(r);
+        }
+    }
+    println!("capture results while locked: {seen:?}");
+    let mut inj = open_injector().unwrap();
+    let r = inj.mouse_move(&primary(), 0.5, 0.5);
+    println!("mouse move on the lock screen: {r:?}");
+    let c = open_cursor_tracker().unwrap().poll();
+    println!("cursor on the lock screen: {c:?}");
+    assert!(c.is_ok());
+}
+
+/// Where the time of one DXGI frame goes (and what GDI BitBlt costs for comparison) on this machine.
+#[test]
+#[ignore]
+fn windows_capture_breakdown() {
+    use ::windows::Win32::Graphics::Direct3D11::*;
+    use ::windows::Win32::Graphics::Dxgi::*;
+    use ::windows::Win32::Graphics::Gdi::*;
+    use ::windows::core::Interface;
+
+    let _g = lock();
+    let _dpi = super::DpiScope::enter();
+    let mon = super::display::find(0).unwrap();
+    let d = mon.info.clone();
+    ANIMATE.store(true, Ordering::Relaxed);
+    let _win = TestWindow::show(RECT {
+        left: d.x,
+        top: d.y,
+        right: d.x + d.width as i32,
+        bottom: d.y + d.height as i32,
+    });
+    let dev = super::capture::open_device(&mon.gdi_name).unwrap();
+    let staging = super::capture::staging(&dev.device, d.width, d.height).unwrap();
+    let dup = unsafe { dev.output.DuplicateOutput(&dev.device) }.unwrap();
+    let (mut wait, mut copy, mut release, mut map) = (
+        Duration::ZERO,
+        Duration::ZERO,
+        Duration::ZERO,
+        Duration::ZERO,
+    );
+    let mut n = 0u32;
+    for _ in 0..40 {
+        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+        let mut res = None;
+        let t0 = Instant::now();
+        if unsafe { dup.AcquireNextFrame(500, &mut info, &mut res) }.is_err() {
+            continue;
+        }
+        let t1 = Instant::now();
+        let tex: ID3D11Texture2D = res.unwrap().cast().unwrap();
+        unsafe { dev.ctx.CopyResource(&staging, &tex) };
+        let t2 = Instant::now();
+        drop(tex);
+        unsafe { dup.ReleaseFrame().unwrap() };
+        let t3 = Instant::now();
+        let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+        unsafe {
+            dev.ctx
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut m))
+                .unwrap()
+        };
+        let t4 = Instant::now();
+        unsafe { dev.ctx.Unmap(&staging, 0) };
+        if n > 0 {
+            wait += t1 - t0;
+            copy += t2 - t1;
+            release += t3 - t2;
+            map += t4 - t3;
+        }
+        n += 1;
+    }
+    let k = (n - 1).max(1);
+    println!(
+        "DXGI {}x{} over {k} frames: acquire wait {:.2?}, CopyResource {:.2?}, ReleaseFrame {:.2?}, Map {:.2?}",
+        d.width,
+        d.height,
+        wait / k,
+        copy / k,
+        release / k,
+        map / k
+    );
+    unsafe {
+        let screen = GetDC(None);
+        let mem = CreateCompatibleDC(Some(screen));
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: d.width as i32,
+                biHeight: -(d.height as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let dib = CreateDIBSection(Some(mem), &bmi, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+        let old = SelectObject(mem, HGDIOBJ(dib.0));
+        let t = Instant::now();
+        for _ in 0..30 {
+            BitBlt(
+                mem,
+                0,
+                0,
+                d.width as i32,
+                d.height as i32,
+                Some(screen),
+                d.x,
+                d.y,
+                SRCCOPY,
+            )
+            .unwrap();
+        }
+        println!(
+            "GDI BitBlt {}x{}: {:.2?} per frame",
+            d.width,
+            d.height,
+            t.elapsed() / 30
+        );
+        SelectObject(mem, old);
+        let _ = DeleteObject(HGDIOBJ(dib.0));
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, screen);
+    }
+    ANIMATE.store(false, Ordering::Relaxed);
+}
