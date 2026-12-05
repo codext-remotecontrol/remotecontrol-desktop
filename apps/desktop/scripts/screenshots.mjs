@@ -141,6 +141,17 @@ await shot('session-keyboard', {
     await page.waitForTimeout(400)
   },
 })
+await shot('session-disconnected', {
+  ...session,
+  url: '?mock=instant#/session/demo',
+  wait: 2400,
+  run: async (page) => {
+    await revealToolbar(page)
+    await page.getByRole('button', { name: 'Disconnect' }).click()
+    await page.mouse.move(640, 700)
+    await page.waitForTimeout(700)
+  },
+})
 await shot('session-wrong-password', { ...session, url: '?mock=instant#/session/demo-wrong-password', wait: 1200 })
 await shot('session-host-key-changed', { ...session, url: '?mock=instant#/session/demo-host-key-changed', wait: 1200 })
 await shot('session-offline', { ...session, url: '?mock=instant#/session/demo-offline', wait: 1200 })

@@ -409,7 +409,7 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
         className="pointer-events-none fixed top-0 left-0 h-px w-px resize-none border-0 bg-transparent p-0 text-transparent opacity-0 caret-transparent outline-none"
       />
       <StatusOverlay actions={overlayActions} />
-      {everConnected && <Toolbar actions={toolbarActions} fullscreen={fullscreen} />}
+      {everConnected && status !== 'closed' && <Toolbar actions={toolbarActions} fullscreen={fullscreen} />}
       <SidePanel
         onClose={() => {
           useSession.setState({ panel: null })
