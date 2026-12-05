@@ -248,9 +248,9 @@ pub(crate) fn spawn(
     first_packet: Option<Vec<u8>>,
 ) -> (ChannelHandle, ChannelEvents) {
     let (sealer, opener) = keys.split(role);
-    let recv_key = match role {
-        Role::Viewer => keys.host_to_viewer,
-        Role::Host => keys.viewer_to_host,
+    let (send_key, recv_key) = match role {
+        Role::Viewer => (keys.viewer_to_host, keys.host_to_viewer),
+        Role::Host => (keys.host_to_viewer, keys.viewer_to_host),
     };
     let (control_tx, control_rx) = mpsc::channel(CONTROL_LANE);
     let (video_tx, video_rx) = mpsc::channel(VIDEO_LANE);
@@ -275,6 +275,7 @@ pub(crate) fn spawn(
 
     let sender = Sender {
         sealer,
+        probe_sealer: Sealer::new(&probe_key(&send_key)),
         retx: Retransmit::default(),
         links: HashMap::new(),
         cur: RELAY,
@@ -314,6 +315,7 @@ pub(crate) fn spawn(
         srtt_us: 0,
         min_rtt: None,
         resend_floor: 0,
+        violation: None,
         bad_packets: 0,
         first_packet,
         shut: false,
@@ -339,6 +341,16 @@ pub(crate) fn spawn(
             drained,
         },
     )
+}
+
+/// Probes of a new direct link use their own key and counter, so the main sequence stays gapless (see
+/// [`MainOpener`]).
+fn probe_key(key: &[u8; 32]) -> [u8; 32] {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    h.update(b"rc/v2/probe-key");
+    h.update(key);
+    h.finalize().into()
 }
 
 fn seal(sealer: &mut Sealer, msg: &Msg) -> Option<PacketGroup> {
@@ -403,6 +415,7 @@ impl Retransmit {
 
 struct Sender {
     sealer: Sealer,
+    probe_sealer: Sealer,
     /// Control messages sent on the current direct link, kept to be sent again if it dies.
     retx: Retransmit,
     links: HashMap<LinkId, (mpsc::Sender<PacketGroup>, PathKind)>,
@@ -510,6 +523,16 @@ impl Sender {
         }
     }
 
+    /// A probe ping or pong on a direct link, sealed with the probe key.
+    async fn send_probe(&mut self, link: LinkId, msg: &Msg) {
+        let Some((tx, _)) = self.links.get(&link).cloned() else {
+            return;
+        };
+        if let Some(group) = seal(&mut self.probe_sealer, msg) {
+            let _ = tokio::time::timeout(Duration::from_secs(5), tx.send(group)).await;
+        }
+    }
+
     async fn writer_gone(&mut self, link: LinkId) {
         self.links.remove(&link);
         let _ = self.rx_ctl.send(RxCmd::WriterGone(link));
@@ -562,7 +585,7 @@ impl Sender {
                 self.fall_back(id).await;
             }
             TxCmd::SendOn(id, m) => {
-                self.send_on(id, &m).await;
+                self.send_probe(id, &m).await;
             }
             TxCmd::Urgent(m) => {
                 let cur = self.cur;
@@ -627,6 +650,17 @@ struct MainOpener {
     key: [u8; 32],
     last: u64,
     mid_message: bool,
+    /// One gap is expected after a path failure (packets lost with the dead link).
+    gap_ok: bool,
+}
+
+enum OpenError {
+    Proto(rc_proto::Error),
+    /// A packet is missing: the relay (or a broken path) dropped it.
+    Gap {
+        expected: u64,
+        got: u64,
+    },
 }
 
 impl MainOpener {
@@ -636,21 +670,32 @@ impl MainOpener {
             key,
             last: 0,
             mid_message: false,
+            gap_ok: false,
         }
     }
 
-    fn open(&mut self, packet: &[u8]) -> rc_proto::Result<Option<Vec<u8>>> {
-        let counter =
-            packet_counter(packet).ok_or(rc_proto::Error::Malformed("not a sealed packet"))?;
+    fn open(&mut self, packet: &[u8]) -> Result<Option<Vec<u8>>, OpenError> {
+        let counter = packet_counter(packet).ok_or(OpenError::Proto(
+            rc_proto::Error::Malformed("not a sealed packet"),
+        ))?;
         if counter <= self.last {
-            return Err(rc_proto::Error::Replay);
+            return Err(OpenError::Proto(rc_proto::Error::Replay));
         }
-        if self.mid_message && counter != self.last + 1 {
-            self.opener = Opener::new(&self.key);
-            self.mid_message = false;
+        if counter != self.last + 1 {
+            if !self.gap_ok {
+                return Err(OpenError::Gap {
+                    expected: self.last + 1,
+                    got: counter,
+                });
+            }
+            if self.mid_message {
+                self.opener = Opener::new(&self.key);
+                self.mid_message = false;
+            }
         }
-        let r = self.opener.open(packet)?;
+        let r = self.opener.open(packet).map_err(OpenError::Proto)?;
         self.last = counter;
+        self.gap_ok = false;
         self.mid_message = r.is_none();
         Ok(r)
     }
@@ -721,6 +766,8 @@ struct Receiver {
     min_rtt: Option<(u64, Instant)>,
     /// Highest counter processed before a direct link died; `Resent` messages at or below it were seen already.
     resend_floor: u64,
+    /// Set when the stream lost integrity (a dropped packet); the channel closes.
+    violation: Option<String>,
     bad_packets: u64,
     first_packet: Option<Vec<u8>>,
     shut: bool,
@@ -756,7 +803,10 @@ impl Receiver {
                     Some(LinkEvent::Packet(id, p)) => {
                         self.stats.bytes_in.fetch_add(p.len() as u64, Ordering::Relaxed);
                         self.on_packet(id, p);
-                        Flow::Continue
+                        match self.violation.take() {
+                            Some(v) => Flow::Stop(CloseCause::Network(v)),
+                            None => Flow::Continue,
+                        }
                     }
                     Some(LinkEvent::Closed(id, end)) => self.on_link_closed(id, end),
                     None => Flow::Stop(CloseCause::Local),
@@ -885,7 +935,7 @@ impl Receiver {
             tx: tasks.tx.clone(),
             kind,
         });
-        let mut l = RxLink::new(kind, tasks, Some(Opener::new(&self.recv_key)));
+        let mut l = RxLink::new(kind, tasks, Some(Opener::new(&probe_key(&self.recv_key))));
         let nonce = rand::random::<u64>() | (1 << 63);
         l.probe = Some(Probe {
             nonce,
@@ -921,7 +971,10 @@ impl Receiver {
         };
         link.last_rx = now;
         if id == self.recv {
-            self.process(id, &p);
+            // A late probe can still arrive right after the switch; it never enters the main sequence.
+            if id == RELAY || !self.side_probe(id, &p) {
+                self.process(id, &p);
+            }
         } else if id == RELAY {
             // While we read a direct link the peer sends nothing on the relay unless it fell back.
             tracing::debug!("peer fell back to the relay");
@@ -1009,7 +1062,12 @@ impl Receiver {
         let bytes = match self.main.open(p) {
             Ok(Some(b)) => b,
             Ok(None) => return,
-            Err(e) => {
+            Err(OpenError::Gap { expected, got }) => {
+                tracing::warn!(expected, got, "packets are missing, closing the session");
+                self.violation = Some(format!("packets {expected}..{got} never arrived"));
+                return;
+            }
+            Err(OpenError::Proto(e)) => {
                 self.bad_packets += 1;
                 if self.bad_packets <= 10 || self.bad_packets.is_power_of_two() {
                     tracing::warn!(
@@ -1064,8 +1122,10 @@ impl Receiver {
         }
         self.recv = id;
         self.recv_since = Instant::now();
+        if fallback {
+            self.main.gap_ok = true;
+        }
         if let Some(l) = self.links.get_mut(&id) {
-            l.probe_opener = None;
             l.last_rx = Instant::now();
         }
         tracing::debug!(kind = ?self.recv_kind(), fallback, "receive path switched");
@@ -1148,6 +1208,11 @@ impl Receiver {
             tracing::debug!("direct probe timed out");
             self.drop_link(id);
         }
+        if self.recv != RELAY && now.duration_since(self.recv_since) > Duration::from_secs(5) {
+            if let Some(l) = self.links.get_mut(&self.recv) {
+                l.probe_opener = None;
+            }
+        }
         if self.recv == GONE && now.duration_since(self.recv_since) > DIRECT_SILENCE {
             self.set_recv(RELAY, true);
             self.drain();
@@ -1183,11 +1248,34 @@ mod tests {
         let mut m = MainOpener::new(o, k.viewer_to_host);
         let big = s.seal(&vec![7u8; rc_proto::wire::MAX_FRAGMENT * 2 + 5]);
         assert_eq!(big.len(), 3);
-        assert!(m.open(&big[0]).unwrap().is_none());
-        // the rest of the big message is lost; the next message must still open cleanly
+        assert!(m.open(&big[0]).ok().unwrap().is_none());
+        // the rest of the big message is lost with a dead link; after the fallback the next message opens cleanly
+        m.gap_ok = true;
         let small = s.seal(b"after").remove(0);
-        assert_eq!(m.open(&small).unwrap().unwrap(), b"after");
-        assert!(matches!(m.open(&big[1]), Err(rc_proto::Error::Replay)));
+        assert_eq!(m.open(&small).ok().unwrap().unwrap(), b"after");
+        assert!(matches!(
+            m.open(&big[1]),
+            Err(OpenError::Proto(rc_proto::Error::Replay))
+        ));
         assert!(m.open(&[KIND_SEALED, 1, 2]).is_err());
+    }
+
+    #[test]
+    fn a_dropped_packet_is_detected() {
+        let k = keys();
+        let (mut s, _) = k.split(Role::Viewer);
+        let (_, o) = k.split(Role::Host);
+        let mut m = MainOpener::new(o, k.viewer_to_host);
+        let a = s.seal(b"key down").remove(0);
+        let _dropped = s.seal(b"key up").remove(0);
+        let c = s.seal(b"next").remove(0);
+        assert!(m.open(&a).is_ok());
+        assert!(matches!(
+            m.open(&c),
+            Err(OpenError::Gap {
+                expected: 2,
+                got: 3
+            })
+        ));
     }
 }

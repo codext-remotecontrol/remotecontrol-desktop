@@ -402,3 +402,37 @@ async fn dropping_the_viewer_ends_the_session() {
         "{code:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_dropping_a_packet_ends_the_session() {
+    let relay = TestRelay::start().await;
+    let mut host = start_host(&relay, |_, _| {}).await;
+    let mut v = connect(&relay, &host.id, |o| {
+        o.password = Some("secret!".into());
+        o.reconnect = false;
+    });
+    wait_status(&mut v, SessionStatus::Connected).await;
+    next_frame(&mut v).await;
+    relay.drop_next_frames(1);
+    v.session.command(SessionCommand::Chat {
+        text: "key up".into(),
+    });
+    v.session.command(SessionCommand::Chat {
+        text: "after".into(),
+    });
+    let reason = next_matching(&mut host.events, T, "session ended", |e| match e {
+        HostEvent::SessionEnded { reason, .. } => Some(reason.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(
+        matches!(reason.as_str(), "network" | "peer-left"),
+        "{reason}"
+    );
+    let (code, _) = wait_closed(&mut v).await;
+    assert!(
+        matches!(code, CloseCode::Network | CloseCode::PeerLeft),
+        "{code:?}"
+    );
+    host.service.shutdown().await;
+}

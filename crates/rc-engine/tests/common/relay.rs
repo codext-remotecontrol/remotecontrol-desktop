@@ -58,6 +58,8 @@ pub struct TestRelay {
     kill_sessions: Arc<Mutex<CancellationToken>>,
     next_conn: Arc<AtomicU64>,
     pub forwarded_bytes: Arc<AtomicU64>,
+    /// Session packets to silently drop (a malicious relay).
+    drop_frames: Arc<AtomicU64>,
     shutdown: CancellationToken,
 }
 
@@ -123,6 +125,7 @@ impl TestRelay {
             kill_sessions: Arc::new(Mutex::new(CancellationToken::new())),
             next_conn: Arc::new(AtomicU64::new(1)),
             forwarded_bytes: Arc::new(AtomicU64::new(0)),
+            drop_frames: Arc::new(AtomicU64::new(0)),
             shutdown: CancellationToken::new(),
         };
         let r = relay.clone();
@@ -149,6 +152,11 @@ impl TestRelay {
 
     pub fn host_online(&self, id: &str) -> bool {
         self.state.lock().hosts.contains_key(id)
+    }
+
+    /// Silently drops the next `n` forwarded session packets.
+    pub fn drop_next_frames(&self, n: u64) {
+        self.drop_frames.store(n, Ordering::SeqCst);
     }
 
     /// Drops every paired session socket abruptly (no close frames), like a network failure.
@@ -448,6 +456,7 @@ impl TestRelay {
                 to_a.clone(),
                 self.shape,
                 self.forwarded_bytes.clone(),
+                self.drop_frames.clone(),
             )),
             tokio::spawn(pump(
                 b_stream,
@@ -455,6 +464,7 @@ impl TestRelay {
                 to_b,
                 self.shape,
                 self.forwarded_bytes.clone(),
+                self.drop_frames.clone(),
             )),
             tokio::spawn(drain(a_rx, a_sink)),
             tokio::spawn(drain(b_rx, b_sink)),
@@ -484,6 +494,7 @@ async fn pump(
     own: mpsc::UnboundedSender<Out>,
     shape: LinkShape,
     counter: Arc<AtomicU64>,
+    drop_frames: Arc<AtomicU64>,
 ) {
     let mut link_free = tokio::time::Instant::now();
     loop {
@@ -493,6 +504,12 @@ async fn pump(
                     break;
                 }
                 counter.fetch_add(d.len() as u64, Ordering::Relaxed);
+                if drop_frames
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                    .is_ok()
+                {
+                    continue;
+                }
                 let now = tokio::time::Instant::now();
                 let tx = shape
                     .rate_bps
