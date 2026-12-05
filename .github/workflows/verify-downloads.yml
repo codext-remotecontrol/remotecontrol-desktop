@@ -1,0 +1,173 @@
+name: Verify downloads
+
+# Downloads what users download from a release and checks it like their machines would: size and SHA-256 against
+# the release and SHA256SUMS.txt; the DMG, the app in it and the macOS update with Gatekeeper (Developer ID of
+# Codext GmbH, notarized, stapled); the Windows installers and updates with Authenticode (Codext GmbH, timestamp);
+# the Linux packages; every latest.json entry against the updater public key.
+# release.yml calls it after publishing. It also runs every morning against the latest release; a failure then
+# opens an issue.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      latest:
+        description: Download through releases/latest (the website's links) and require that it serves this tag
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (empty for the latest release)
+        type: string
+        default: ""
+  schedule:
+    - cron: "23 6 * * *"
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  resolve:
+    name: Find the release
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      base: ${{ steps.release.outputs.base }}
+      skip: ${{ steps.release.outputs.skip }}
+    steps:
+      - name: Find the release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          LATEST: ${{ inputs.latest }}
+        run: |
+          latest() { gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name; }
+          if [ -z "$TAG" ]; then
+            TAG=$(latest)
+            if [[ "$TAG" != v[0-9]* ]]; then
+              echo "::notice::the latest release $TAG predates the v2 release pipeline: nothing to check"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            LATEST=true
+          fi
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          if [ "$LATEST" = true ]; then
+            for try in $(seq 1 12); do
+              [ "$(latest)" = "$TAG" ] && break
+              [ "$try" = 12 ] && { echo "::error::releases/latest serves $(latest), not $TAG"; exit 1; }
+              sleep 10
+            done
+            base="https://github.com/$GITHUB_REPOSITORY/releases/latest/download"
+          fi
+          echo "Checking $TAG through $base"
+          { echo "tag=$TAG"; echo "base=$base"; echo "skip=false"; } >> "$GITHUB_OUTPUT"
+
+  verify:
+    name: ${{ matrix.name }}
+    needs: resolve
+    if: needs.resolve.outputs.skip != 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-15
+            files: RemoteControl-macOS.dmg
+            updater: darwin-aarch64 darwin-x86_64
+          - name: Windows
+            os: windows-2025
+            files: RemoteControl-Windows-x64.exe RemoteControl-Windows-arm64.exe
+            updater: windows-x86_64 windows-aarch64
+          - name: Linux and update signatures
+            os: ubuntu-24.04
+            files: >-
+              RemoteControl-Linux-x86_64.AppImage RemoteControl-Linux-aarch64.AppImage RemoteControl-Linux-amd64.deb
+              RemoteControl-Linux-arm64.deb RemoteControl-Linux-x86_64.rpm RemoteControl-Linux-aarch64.rpm
+            updater: darwin-aarch64 darwin-x86_64 windows-x86_64 windows-aarch64 linux-x86_64 linux-aarch64
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.resolve.outputs.tag }}
+      BASE: ${{ needs.resolve.outputs.base }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Pick the download folder
+        run: echo "DL=$(if command -v cygpath >/dev/null; then cygpath -u "$RUNNER_TEMP"; else echo "$RUNNER_TEMP"; fi)/downloads" >> "$GITHUB_ENV"
+
+      - name: Install the tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y minisign rpm
+
+      - name: Download and compare with the release
+        env:
+          UPDATER_PLATFORMS: ${{ matrix.updater }}
+        run: |
+          UPDATER_PUBKEY=$(jq -r '.plugins.updater.pubkey // empty' apps/desktop/src-tauri/tauri.conf.json)
+          export UPDATER_PUBKEY
+          if [ "$RUNNER_OS" = Linux ] && [ -z "$UPDATER_PUBKEY" ]; then echo "::error::no updater pubkey in tauri.conf.json"; exit 1; fi
+          scripts/release-verify.sh "$TAG" "$BASE" "$DL" ${{ matrix.files }}
+
+      - name: Gatekeeper, signature and notarization
+        if: runner.os == 'macOS'
+        run: |
+          # Marked as downloaded by a browser, like a user's copy.
+          find "$DL" -maxdepth 3 -type f \( -name '*.dmg' -o -name '*.app.tar.gz' \) -print0 |
+            while IFS= read -r -d '' f; do xattr -w com.apple.quarantine "0081;$(printf '%x' "$(date +%s)");Safari;" "$f"; done
+          dmg="$DL/RemoteControl-macOS.dmg"
+          spctl -a -t open --context context:primary-signature -v "$dmg"
+          xcrun stapler validate "$dmg"
+          codesign --verify --strict --verbose=2 "$dmg"
+          MACOS_ARCHS="arm64 x86_64" scripts/macos-verify.sh "$dmg" "$DL"/updater/darwin-aarch64/*.app.tar.gz
+
+      - name: Authenticode
+        if: runner.os == 'Windows'
+        run: |
+          files=()
+          for f in "$DL"/RemoteControl-Windows-*.exe "$DL"/updater/windows-*/*.exe; do files+=("$(cygpath -w "$f")"); done
+          pwsh -NoProfile -File scripts/windows-verify.ps1 "${files[@]}"
+
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          version=$(jq -r .version "$DL/latest.json")
+          for arch in amd64:x86_64 arm64:aarch64; do
+            deb="$DL/RemoteControl-Linux-${arch%%:*}.deb" rpm="$DL/RemoteControl-Linux-${arch##*:}.rpm"
+            appimage="$DL/RemoteControl-Linux-${arch##*:}.AppImage"
+            echo "deb: $(dpkg-deb --field "$deb" Package Version Architecture | tr '\n' ' ')"
+            [ "$(dpkg-deb --field "$deb" Architecture)" = "${arch%%:*}" ] || { echo "::error::$deb has the wrong architecture"; exit 1; }
+            [ "$(dpkg-deb --field "$deb" Version)" = "$version" ] || { echo "::error::$deb is not version $version"; exit 1; }
+            echo "rpm: $(rpm -qp --queryformat '%{NAME} %{VERSION} %{ARCH}' "$rpm")"
+            [ "$(rpm -qp --queryformat '%{ARCH}' "$rpm")" = "${arch##*:}" ] || { echo "::error::$rpm has the wrong architecture"; exit 1; }
+            want=$([ "${arch##*:}" = x86_64 ] && echo x86-64 || echo aarch64)
+            file "$appimage" | tee /dev/stderr | grep -q "ELF 64-bit.*$want" || { echo "::error::$appimage is not an $want executable"; exit 1; }
+          done
+
+  issue:
+    name: Report
+    needs: [resolve, verify]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Release downloads fail verification"
+          body="[Verify downloads]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) found a file of the latest release that is broken, unsigned or would be refused by Gatekeeper, SmartScreen or the updater. See docs/RELEASING.md."
+          number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi
