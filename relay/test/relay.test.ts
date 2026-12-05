@@ -1,6 +1,7 @@
 import { env, exports } from "cloudflare:workers";
-import { evictDurableObject } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import { Limiter, PER_MINUTE, limitFactor, type LimitKind } from "../src/limiter";
 import { rateKey } from "../src/util";
 import {
   BASE,
@@ -476,6 +477,38 @@ describe("sessions", () => {
     const health = await exports.default.fetch(`${BASE}/v1/health`, { headers: { Origin: "https://example.com" } });
     expect(health.status).toBe(200);
     expect(health.headers.get("Access-Control-Allow-Origin")).toBe("*");
+  });
+});
+
+describe("per-IP limit factor", () => {
+  const taken = (l: Limiter, kind: LimitKind): number => {
+    // Time stands still inside one synchronous run, so no tokens refill while counting.
+    let n = 0;
+    while (l.take(kind) && n < 1_000_000) n++;
+    return n;
+  };
+
+  it("production config sets no factor and keeps the documented limits", async () => {
+    expect((env as unknown as Record<string, unknown>).IP_LIMIT_FACTOR).toBeUndefined();
+    expect(PER_MINUTE).toEqual({ connect: 60, socket: 120, presence: 30 });
+    const stub = env.LIMITER.get(env.LIMITER.idFromName(`ip:${randomIp()}`));
+    await runInDurableObject(stub, (instance: Limiter) => {
+      expect(taken(instance, "connect")).toBe(60);
+      expect(taken(instance, "socket")).toBe(120);
+      expect(taken(instance, "presence")).toBe(30);
+    });
+  });
+
+  it("only an integer above 1 relaxes the limits", async () => {
+    for (const raw of [undefined, null, "", " ", "1", "0", "-5", "0.5", "1.5", "abc", "Infinity", "NaN", 1000]) {
+      expect(limitFactor(raw)).toBe(1);
+    }
+    expect(limitFactor("1000")).toBe(1000);
+    const stub = env.LIMITER.get(env.LIMITER.idFromName(`ip:${randomIp()}`));
+    await runInDurableObject(stub, (_: Limiter, state: DurableObjectState) => {
+      expect(taken(new Limiter(state, { ...env, IP_LIMIT_FACTOR: "3" }), "connect")).toBe(180);
+      expect(taken(new Limiter(state, { ...env, IP_LIMIT_FACTOR: "0.5" }), "connect")).toBe(60);
+    });
   });
 });
 

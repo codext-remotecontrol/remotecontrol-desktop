@@ -28,5 +28,27 @@
     "redact_query_string": true,
     // No invocation logs (they would keep per-connection metadata); only console.error from caught errors.
     "logs": { "enabled": true, "invocation_logs": false }
+  },
+  "env": {
+    // Load-test copy (`wrangler deploy --env loadtest`, .github/workflows/loadtest.yml): the same code on
+    // workers.dev with the per-IP limits multiplied by IP_LIMIT_FACTOR, so a few load generators can open many
+    // sockets. Production sets no factor and keeps the limits above.
+    "loadtest": {
+      "name": "rc-relay-loadtest",
+      "workers_dev": true,
+      "routes": [],
+      "vars": { "IP_LIMIT_FACTOR": "1000" },
+      "durable_objects": {
+        "bindings": [
+          { "name": "RELAY", "class_name": "Relay" },
+          { "name": "LIMITER", "class_name": "Limiter" }
+        ]
+      },
+      "ratelimits": [
+        { "name": "CONNECT_LIMIT", "namespace_id": "47201", "simple": { "limit": 60000, "period": 60 } },
+        { "name": "SOCKET_LIMIT", "namespace_id": "47202", "simple": { "limit": 120000, "period": 60 } },
+        { "name": "PRESENCE_LIMIT", "namespace_id": "47203", "simple": { "limit": 30000, "period": 60 } }
+      ]
+    }
   }
 }
