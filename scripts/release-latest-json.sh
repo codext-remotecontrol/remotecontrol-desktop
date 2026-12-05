@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
-# Merges the updater-<platform>.json entries of a release folder into the Tauri updater manifest (latest.json).
+# Merges the updater-<platform>.json entries written by release-stage.sh into the Tauri updater manifest.
 #
-#   scripts/release-latest-json.sh <dist-dir> <version> <tag> <notes-file> > latest.json
+#   scripts/release-latest-json.sh <entries-dir> <files-dir> <version> <tag> <notes-file> > latest.json
 #
-# Every platform in PLATFORMS (default: all six) must be there, and every entry must name a file of the folder.
+# Every platform in PLATFORMS (default: all six) must be there, and every entry must name a file of <files-dir>.
 # The URLs point at the versioned files of the tag, so an app always downloads the file its signature belongs to.
 # Env: GITHUB_REPOSITORY.
 set -euo pipefail
 shopt -s nullglob
 
-dist="${1:-}" version="${2:-}" tag="${3:-}" notes="${4:-}"
-[ -d "$dist" ] && [ -n "$version" ] && [ -n "$tag" ] && [ -f "$notes" ] ||
-  { echo "usage: $0 <dist-dir> <version> <tag> <notes-file>" >&2; exit 2; }
+entries_dir="${1:-}" dist="${2:-}" version="${3:-}" tag="${4:-}" notes="${5:-}"
+[ -d "$entries_dir" ] && [ -d "$dist" ] && [ -n "$version" ] && [ -n "$tag" ] && [ -f "$notes" ] ||
+  { echo "usage: $0 <entries-dir> <files-dir> <version> <tag> <notes-file>" >&2; exit 2; }
 repo="${GITHUB_REPOSITORY:-codext-remotecontrol/remotecontrol-desktop}"
 platforms="${PLATFORMS:-darwin-aarch64 darwin-x86_64 windows-x86_64 windows-aarch64 linux-x86_64 linux-aarch64}"
 
-entries=("$dist"/updater-*.json)
-[ "${#entries[@]}" -gt 0 ] || { echo "::error::no updater-*.json in $dist" >&2; exit 1; }
+entries=("$entries_dir"/updater-*.json)
+[ "${#entries[@]}" -gt 0 ] || { echo "::error::no updater-*.json in $entries_dir" >&2; exit 1; }
 for p in $platforms; do
-  f="$dist/updater-$p.json"
+  f="$entries_dir/updater-$p.json"
   [ -f "$f" ] || { echo "::error::latest.json would miss $p" >&2; exit 1; }
   asset="$(jq -r .asset "$f")"
   [ -s "$dist/$asset" ] || { echo "::error::$p points to $asset, which is not in $dist" >&2; exit 1; }

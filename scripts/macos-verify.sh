@@ -85,7 +85,7 @@ dmg() {
   gatekeeper --type open --context context:primary-signature "$path"
   mnt="$WORK/mnt-$RANDOM"
   mkdir -p "$mnt"
-  hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$mnt" "$path" < <(yes) >/dev/null || fail "could not open $path"
+  hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$mnt" "$path" < <(yes 2>/dev/null) >/dev/null || fail "could not open $path"
   MOUNTS+=("$mnt")
   for a in "$mnt"/*.app; do
     [ -d "$a" ] || continue

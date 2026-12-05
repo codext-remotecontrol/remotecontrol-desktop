@@ -570,18 +570,19 @@ jobs:
       - name: Assemble the release files
         run: |
           staged="$RUNNER_TEMP/staged" dist="$RUNNER_TEMP/dist" meta="$RUNNER_TEMP/meta"
-          mkdir -p "$dist" "$meta"
+          mkdir -p "$dist" "$meta/updater"
+          find "$staged" -maxdepth 1 -type f -name 'updater-*.json' -exec mv {} "$meta/updater/" \;
+          find "$staged" -maxdepth 1 -type f -exec mv {} "$dist/" \;
           missing=0
           for name in RemoteControl-macOS.dmg RemoteControl-Windows-x64.exe RemoteControl-Windows-arm64.exe \
             RemoteControl-Linux-x86_64.AppImage RemoteControl-Linux-aarch64.AppImage RemoteControl-Linux-amd64.deb \
             RemoteControl-Linux-arm64.deb RemoteControl-Linux-x86_64.rpm RemoteControl-Linux-aarch64.rpm; do
-            [ -s "$staged/$name" ] || { echo "::error::$name is missing"; missing=1; }
+            [ -s "$dist/$name" ] || { echo "::error::$name is missing"; missing=1; }
           done
           [ "$missing" = 0 ]
-          find "$staged" -maxdepth 1 -type f ! -name 'updater-*.json' -exec mv {} "$dist/" \;
           scripts/release-notes.sh "$TAG" "$dist" "$meta" "$SHA"
           if [ "$UPDATER" = true ]; then
-            scripts/release-latest-json.sh "$staged" "$VERSION" "$TAG" "$meta/changes.md" > "$dist/latest.json"
+            scripts/release-latest-json.sh "$meta/updater" "$dist" "$VERSION" "$TAG" "$meta/changes.md" > "$dist/latest.json"
             jq . "$dist/latest.json"
           fi
           (cd "$dist" && sha256sum -- * > "$meta/SHA256SUMS.txt" && mv "$meta/SHA256SUMS.txt" .)
