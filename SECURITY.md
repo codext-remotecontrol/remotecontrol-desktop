@@ -5,7 +5,7 @@ RemoteControl gives other people control of a computer, so security reports get 
 ## Reporting a vulnerability
 
 Please do not open a public issue. Use GitHub's private reporting
-(Security -> Report a vulnerability) or write to security@codext.de. You will get an answer within 3 working days.
+(Security -> Report a vulnerability) or write to info@codext.de (subject "Security"). You will get an answer within 3 working days.
 Please include steps to reproduce, the affected version and platform.
 
 ## Design in short
