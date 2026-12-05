@@ -15,13 +15,17 @@ Options:
   --tls-key <file>    PEM private key (env RC_RELAY_TLS_KEY)
   --trust-proxy       Read the client IP from CF-Connecting-IP / X-Real-IP / X-Forwarded-For
                       (only behind a reverse proxy that sets them) (env RC_RELAY_TRUST_PROXY=1)
+  --healthcheck       Check that the relay on --bind answers /v1/health (plain HTTP), then exit
   -h, --help          Show this help
   -V, --version       Show the version
 
 Logging: RUST_LOG (default: info)";
 
 fn main() -> ExitCode {
-    let config = match parse(std::env::args().skip(1)) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let healthcheck = args.iter().any(|a| a == "--healthcheck");
+    let config = match parse(args.into_iter().filter(|a| a != "--healthcheck")) {
+        Ok(Some(c)) if healthcheck => return check_health(c.bind, c.tls.is_some()),
         Ok(Some(c)) => c,
         Ok(None) => return ExitCode::SUCCESS,
         Err(e) => {
@@ -101,4 +105,33 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Config>, Strin
         _ => return Err("--tls-cert and --tls-key go together".into()),
     };
     Ok(Some(config))
+}
+
+/// For container health checks (the image has no curl). With TLS only the TCP port is checked.
+fn check_health(bind: std::net::SocketAddr, tls: bool) -> ExitCode {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+    use std::time::Duration;
+
+    let ip = match bind.ip() {
+        std::net::IpAddr::V4(ip) if ip.is_unspecified() => Ipv4Addr::LOCALHOST.into(),
+        std::net::IpAddr::V6(ip) if ip.is_unspecified() => Ipv6Addr::LOCALHOST.into(),
+        ip => ip,
+    };
+    let check = || -> std::io::Result<bool> {
+        let timeout = Duration::from_secs(3);
+        let mut s = TcpStream::connect_timeout(&SocketAddr::new(ip, bind.port()), timeout)?;
+        if tls {
+            return Ok(true);
+        }
+        s.set_read_timeout(Some(timeout))?;
+        s.write_all(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
+        let mut head = [0u8; 12];
+        s.read_exact(&mut head)?;
+        Ok(head.starts_with(b"HTTP/1.1 200"))
+    };
+    match check() {
+        Ok(true) => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
+    }
 }
