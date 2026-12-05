@@ -13,7 +13,7 @@ use futures_util::{SinkExt, StreamExt};
 use parking_lot::Mutex;
 use rand::Rng;
 use rc_proto::cipher::Role;
-use rc_proto::handshake::{HandshakeError, HostAuthOutcome, PeerInfo};
+use rc_proto::handshake::{HandshakeError, HostAuth, HostAuthOutcome, PeerInfo};
 use rc_proto::msg::{Msg, Permissions};
 use rc_proto::relay::{ClientMsg, ServerMsg};
 use rc_proto::{AuthMode as ProtoAuthMode, HostHandshake, HostPending};
@@ -29,7 +29,7 @@ use crate::api::{
 use crate::channel::{self, ChannelEvent};
 use crate::direct::DirectListener;
 use crate::host_session::{self, SessionCmd};
-use crate::identity::Identity;
+use crate::identity::{Identity, KnownViewers, display_name};
 use crate::link::Link;
 use crate::platform::Platform;
 use crate::relay::{self, RelayIn};
@@ -141,7 +141,13 @@ enum Decision {
 struct Pending {
     request: IncomingRequest,
     respond: Option<oneshot::Sender<Decision>>,
+    viewer_key: [u8; 32],
 }
+
+/// Open approval requests at most (more are refused as busy).
+const MAX_PENDING: usize = 3;
+/// After a decline or an unanswered request, the same viewer key may not ask again for this long.
+const ASK_AGAIN_AFTER: Duration = Duration::from_secs(60);
 
 pub(crate) struct SessionEntry {
     pub info: HostSession,
@@ -249,6 +255,9 @@ pub(crate) struct HostInner {
     otp: Mutex<Option<String>>,
     pub sessions: Mutex<HashMap<String, SessionEntry>>,
     pending: Mutex<HashMap<String, Pending>>,
+    /// Viewer keys whose last request was declined or timed out, and when.
+    declined: Mutex<HashMap<[u8; 32], Instant>>,
+    known_viewers: KnownViewers,
     lockout: Mutex<Lockout>,
     listener: Mutex<Option<Arc<DirectListener>>>,
     reconnect: Notify,
@@ -271,6 +280,32 @@ impl HostInner {
         if changed {
             self.emit(HostEvent::StateChanged);
         }
+    }
+
+    /// Registers an approval request, unless this viewer already has one open, was turned down a moment ago, or
+    /// too many are open.
+    fn add_request(&self, request_id: &str, p: Pending) -> Result<(), HandshakeError> {
+        {
+            let mut declined = self.declined.lock();
+            declined.retain(|_, at| at.elapsed() < ASK_AGAIN_AFTER);
+            if declined.contains_key(&p.viewer_key) {
+                return Err(HandshakeError::Denied);
+            }
+        }
+        {
+            let mut pending = self.pending.lock();
+            if pending.len() >= MAX_PENDING
+                || pending.values().any(|o| o.viewer_key == p.viewer_key)
+            {
+                return Err(HandshakeError::Busy);
+            }
+            pending.insert(request_id.to_string(), p);
+        }
+        self.emit(HostEvent::IncomingRequest {
+            request_id: request_id.to_string(),
+        });
+        self.emit(HostEvent::StateChanged);
+        Ok(())
     }
 
     /// The shared direct listener, bound on first use.
@@ -316,6 +351,10 @@ impl HostService {
         let otp = cfg
             .one_time_password
             .then(rc_proto::id::generate_one_time_password);
+        let known_viewers = identity
+            .data_dir()
+            .map(KnownViewers::load)
+            .unwrap_or_default();
         let inner = Arc::new(HostInner {
             identity,
             platform,
@@ -330,6 +369,8 @@ impl HostService {
             otp: Mutex::new(otp),
             sessions: Mutex::default(),
             pending: Mutex::default(),
+            declined: Mutex::default(),
+            known_viewers,
             lockout: Mutex::default(),
             listener: Mutex::new(None),
             reconnect: Notify::new(),
@@ -772,11 +813,13 @@ async fn accept_inner(
         link.close().await;
         return Err("incoming sessions are turned off".into());
     }
+    let has_password = rc_proto::handshake::peek_client_hello(&hello).is_some_and(|ch| ch.password);
+    if !has_password && cfg.accept_mode == AcceptMode::PasswordOnly {
+        send_error(&mut link, HandshakeError::PasswordRequired).await;
+        link.close().await;
+        return Err("password required".into());
+    }
     // Reserve a password attempt before any expensive work, so parallel guesses can't exceed the limit.
-    let has_password = matches!(
-        rc_proto::wire::decode(&hello),
-        Ok(rc_proto::wire::Packet::Handshake(rc_proto::handshake::Handshake::ClientHello(ref ch))) if !ch.spake.is_empty()
-    );
     let attempt = if has_password {
         let reserved = inner.lockout.lock().reserve();
         match reserved {
@@ -818,15 +861,25 @@ async fn accept_inner(
         };
     link.send(server_hello).await.map_err(|e| e.to_string())?;
     let auth = link.recv(HANDSHAKE_STEP).await.map_err(|e| e.to_string())?;
-    let outcome = pending
+    let viewer = pending.viewer_info.clone();
+    let HostAuth {
+        outcome,
+        viewer_key,
+    } = pending
         .on_client_auth(&auth)
         .map_err(|e| format!("bad auth: {e}"))?;
-    let viewer = pending.viewer_info.clone();
-    let viewer_name = if viewer.name.trim().is_empty() {
-        relay_name.to_string()
-    } else {
-        viewer.name.clone()
+    let viewer_name = match display_name(&viewer.name) {
+        n if n.is_empty() => display_name(relay_name),
+        n => n,
     };
+    let viewer_device_id = viewer
+        .device_id
+        .as_deref()
+        .and_then(rc_proto::id::normalize_id);
+    let viewer_fingerprint = rc_proto::keys::fingerprint(&viewer_key);
+    let known_device = inner
+        .known_viewers
+        .is_known(&viewer_key, viewer_device_id.as_deref());
     let viewer_os = match viewer.os {
         rc_proto::handshake::Os::Other => Os::parse(relay_os),
         o => o.into(),
@@ -876,7 +929,9 @@ async fn accept_inner(
                 session_id: new_session_id(),
                 viewer_name,
                 viewer_os,
-                viewer_device_id: viewer.device_id.clone(),
+                viewer_device_id,
+                viewer_fingerprint,
+                known_device,
                 started_at: now_ms(),
                 auth_mode: mode.into(),
                 permissions: cfg.default_permissions,
@@ -886,34 +941,32 @@ async fn accept_inner(
             Ok(())
         }
         HostAuthOutcome::NeedsApproval { keys } => {
-            if cfg.accept_mode == AcceptMode::PasswordOnly {
-                send_error(&mut link, HandshakeError::PasswordRequired).await;
-                link.close().await;
-                return Err("password required".into());
-            }
-            let (channel, mut events) = channel::spawn(Role::Host, &keys, link, None);
-            channel.outbox.send(Msg::AwaitingApproval).await;
             let request_id = new_session_id();
             let (tx, rx) = oneshot::channel();
             let request = IncomingRequest {
                 request_id: request_id.clone(),
                 viewer_name: viewer_name.clone(),
                 viewer_os,
-                viewer_device_id: viewer.device_id.clone(),
+                viewer_device_id: viewer_device_id.clone(),
+                viewer_fingerprint: viewer_fingerprint.clone(),
+                known_device,
                 sas: keys.sas.clone(),
                 permissions: cfg.default_permissions,
             };
-            inner.pending.lock().insert(
-                request_id.clone(),
+            if let Err(e) = inner.add_request(
+                &request_id,
                 Pending {
                     request,
                     respond: Some(tx),
+                    viewer_key,
                 },
-            );
-            inner.emit(HostEvent::IncomingRequest {
-                request_id: request_id.clone(),
-            });
-            inner.emit(HostEvent::StateChanged);
+            ) {
+                send_error(&mut link, e).await;
+                link.close().await;
+                return Err("approval request refused".into());
+            }
+            let (channel, mut events) = channel::spawn(Role::Host, &keys, link, None);
+            channel.outbox.send(Msg::AwaitingApproval).await;
 
             enum Waited {
                 Decided(Decision),
@@ -941,14 +994,22 @@ async fn accept_inner(
                 .unwrap_or(Waited::TimedOut);
             inner.pending.lock().remove(&request_id);
             inner.emit(HostEvent::StateChanged);
+            if matches!(waited, Waited::Decided(Decision::Deny) | Waited::TimedOut) {
+                inner.declined.lock().insert(viewer_key, Instant::now());
+            }
             match waited {
                 Waited::Decided(Decision::Accept(permissions)) => {
+                    inner
+                        .known_viewers
+                        .remember(&viewer_key, viewer_device_id.as_deref());
                     let mode = ProtoAuthMode::Approved;
                     let info = HostSession {
                         session_id: request_id,
                         viewer_name,
                         viewer_os,
-                        viewer_device_id: viewer.device_id.clone(),
+                        viewer_device_id,
+                        viewer_fingerprint,
+                        known_device,
                         started_at: now_ms(),
                         auth_mode: AuthMode::Approved,
                         permissions,

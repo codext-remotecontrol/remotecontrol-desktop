@@ -43,7 +43,9 @@ type HostSession = {
   sessionId: string
   viewerName: string
   viewerOs: Os
-  viewerDeviceId: string | null
+  viewerDeviceId: string | null    // claimed by the viewer; unverified unless knownDevice
+  viewerFingerprint: string        // the viewer's identity key (it signed the handshake)
+  knownDevice: boolean             // this id + key was approved on this computer before
   startedAt: number                // unix ms
   authMode: AuthMode
   permissions: Permissions
@@ -182,7 +184,7 @@ The UI acks nothing itself; Rust acks a frame when it hands it to the channel.
 ### Host (this computer is being controlled)
 | Command | Args | Returns |
 |---|---|---|
-| `incoming_get` | `{ requestId }` | `{ requestId; viewerName; viewerOs; viewerDeviceId: string \| null; sas: string; permissions: Permissions }` |
+| `incoming_get` | `{ requestId }` | `{ requestId; viewerName; viewerOs; viewerDeviceId: string \| null; viewerFingerprint: string; knownDevice: boolean; sas: string; permissions: Permissions }` |
 | `incoming_respond` | `{ requestId; accept: boolean; permissions?: Permissions }` | - |
 | `host_session_update` | `{ sessionId; permissions: Permissions }` | - |
 | `host_session_disconnect` | `{ sessionId }` | - |

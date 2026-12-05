@@ -159,7 +159,12 @@ pub struct HostSession {
     pub session_id: String,
     pub viewer_name: String,
     pub viewer_os: Os,
+    /// Claimed by the viewer; trust it only when `known_device` is true.
     pub viewer_device_id: Option<String>,
+    /// Fingerprint of the key the viewer proved it holds.
+    pub viewer_fingerprint: String,
+    /// This device (id + key) was approved on this computer before.
+    pub known_device: bool,
     pub started_at: u64,
     pub auth_mode: AuthMode,
     pub permissions: Permissions,
@@ -173,7 +178,10 @@ pub struct IncomingRequest {
     pub request_id: String,
     pub viewer_name: String,
     pub viewer_os: Os,
+    /// Claimed by the viewer; show it as unverified unless `known_device`.
     pub viewer_device_id: Option<String>,
+    pub viewer_fingerprint: String,
+    pub known_device: bool,
     pub sas: String,
     pub permissions: Permissions,
 }
@@ -691,6 +699,8 @@ mod tests {
             viewer_name: "v".into(),
             viewer_os: Os::Linux,
             viewer_device_id: None,
+            viewer_fingerprint: "AB".into(),
+            known_device: false,
             started_at: 1,
             auth_mode: AuthMode::OneTimePassword,
             permissions: Permissions::default(),
@@ -698,7 +708,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_value(&h).unwrap(),
-            json!({"sessionId":"s","viewerName":"v","viewerOs":"linux","viewerDeviceId":null,"startedAt":1,
+            json!({"sessionId":"s","viewerName":"v","viewerOs":"linux","viewerDeviceId":null,"viewerFingerprint":"AB","knownDevice":false,"startedAt":1,
                    "authMode":"one-time-password","permissions":{"control":true,"clipboard":true,"files":true,"audio":true},
                    "path":"tailscale"})
         );

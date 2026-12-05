@@ -99,6 +99,11 @@ impl Identity {
         self.inner.lock().id.clone()
     }
 
+    /// The folder the identity is saved in (`None` for an in-memory identity).
+    pub(crate) fn data_dir(&self) -> Option<&Path> {
+        self.path.as_deref().and_then(Path::parent)
+    }
+
     pub fn key(&self) -> IdentityKey {
         self.inner.lock().key.clone()
     }
@@ -230,6 +235,83 @@ impl KnownHosts {
     }
 }
 
+const KNOWN_VIEWERS_FILE: &str = "known_viewers.json";
+
+/// Viewer devices (claimed id + identity key) the host user approved before, to tell them apart from strangers.
+#[derive(Clone, Default)]
+pub struct KnownViewers {
+    inner: Arc<Mutex<BTreeMap<String, Vec<String>>>>,
+    path: Option<PathBuf>,
+}
+
+impl KnownViewers {
+    pub fn load(data_dir: &Path) -> Self {
+        let path = data_dir.join(KNOWN_VIEWERS_FILE);
+        let map = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<BTreeMap<String, Vec<String>>>(&b).ok())
+            .unwrap_or_default();
+        Self {
+            inner: Arc::new(Mutex::new(map)),
+            path: Some(path),
+        }
+    }
+
+    pub fn in_memory() -> Self {
+        Self::default()
+    }
+
+    /// Keyed by the viewer's key fingerprint; the values are the device ids it claimed when it was approved.
+    pub fn is_known(&self, key: &[u8; 32], device_id: Option<&str>) -> bool {
+        let fp = rc_proto::keys::fingerprint(key);
+        let id = device_id.unwrap_or("");
+        self.inner
+            .lock()
+            .get(&fp)
+            .is_some_and(|ids| ids.iter().any(|i| i == id))
+    }
+
+    pub fn remember(&self, key: &[u8; 32], device_id: Option<&str>) {
+        let fp = rc_proto::keys::fingerprint(key);
+        let body = {
+            let mut m = self.inner.lock();
+            let ids = m.entry(fp).or_default();
+            let id = device_id.unwrap_or("").to_string();
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+            serde_json::to_vec_pretty(&*m).unwrap_or_default()
+        };
+        if let Some(path) = &self.path {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(e) = write_private(path, &body) {
+                tracing::warn!("saving known viewers failed: {e}");
+            }
+        }
+    }
+}
+
+/// A name from the other side, made safe to show: no control or bidirectional override characters, trimmed,
+/// at most 64 characters.
+pub fn display_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(*c as u32, 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2069 | 0x061C | 0xFEFF)
+        })
+        .collect();
+    cleaned
+        .trim()
+        .chars()
+        .take(64)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,6 +343,34 @@ mod tests {
         std::fs::write(dir.path().join(IDENTITY_FILE), b"garbage").unwrap();
         let d = Identity::load_or_create(dir.path()).unwrap();
         assert_ne!(d.public_key(), a.public_key());
+    }
+
+    #[test]
+    fn names_are_made_safe() {
+        assert_eq!(
+            display_name("  Dan's Mac\u{202E}txt.exe\n "),
+            "Dan's Mactxt.exe"
+        );
+        assert_eq!(display_name(&"a".repeat(100)).len(), 64);
+        assert_eq!(display_name("\u{2066}x\u{2069}"), "x");
+    }
+
+    #[test]
+    fn known_viewers() {
+        let dir = tempfile::tempdir().unwrap();
+        let k = KnownViewers::load(dir.path());
+        assert!(!k.is_known(&[1; 32], Some("123456789")));
+        k.remember(&[1; 32], Some("123456789"));
+        let k = KnownViewers::load(dir.path());
+        assert!(k.is_known(&[1; 32], Some("123456789")));
+        assert!(
+            !k.is_known(&[1; 32], Some("987654321")),
+            "another claimed id with the same key"
+        );
+        assert!(
+            !k.is_known(&[2; 32], Some("123456789")),
+            "another key with the same id"
+        );
     }
 
     #[test]

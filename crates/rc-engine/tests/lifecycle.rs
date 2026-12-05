@@ -313,8 +313,8 @@ async fn version_mismatch_is_reported() {
             app_version: "9".into(),
             device_id: None,
         },
-        eph: [5; 32],
-        spake: Vec::new(),
+        commit: [5; 32],
+        password: false,
     };
     ws.send(Message::Binary(
         rc_proto::wire::encode_handshake(&Handshake::ClientHello(hello)).into(),

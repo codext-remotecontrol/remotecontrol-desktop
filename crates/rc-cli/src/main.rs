@@ -267,6 +267,10 @@ async fn connect(a: ConnectArgs) -> ExitCode {
     o.reconnect = false;
     if let Some(dir) = &a.data {
         o.known_hosts = KnownHosts::load(dir);
+        match Identity::load_or_create(dir) {
+            Ok(i) => o.identity = Some(i),
+            Err(e) => eprintln!("cannot use {}: {e}", dir.display()),
+        }
     }
     let session = ViewerSession::connect(o, platform(a.synthetic));
     let (etx, mut events) = mpsc::unbounded_channel();

@@ -20,7 +20,7 @@ use crate::api::*;
 use crate::channel::{self, ChannelEvent, ChannelEvents, ChannelHandle, CloseCause, Outbox};
 use crate::clipsync::ClipSync;
 use crate::files::{self, Files};
-use crate::identity::KnownHosts;
+use crate::identity::{Identity, KnownHosts, display_name};
 use crate::link::Link;
 use crate::platform::Platform;
 use crate::relay::{self, RelayError, RelayIn};
@@ -44,6 +44,9 @@ pub struct ViewerOptions {
     /// This device as the host sees it.
     pub name: String,
     pub own_device_id: Option<String>,
+    /// This device's identity: its key signs every handshake so the host can recognise the device again.
+    /// `None` = a key made up for this session (the host then never sees it as a known device).
+    pub identity: Option<Identity>,
     pub app_version: String,
     pub known_hosts: KnownHosts,
     /// Try LAN / Tailscale links (setting `directConnections`).
@@ -69,6 +72,7 @@ impl ViewerOptions {
             password: None,
             name: "Viewer".into(),
             own_device_id: None,
+            identity: None,
             app_version: env!("CARGO_PKG_VERSION").into(),
             known_hosts: KnownHosts::in_memory(),
             direct: true,
@@ -421,6 +425,9 @@ async fn run(
     mut cmd_rx: mpsc::UnboundedReceiver<ViewerCmd>,
     done: watch::Sender<bool>,
 ) {
+    if opts.identity.is_none() {
+        opts.identity = Some(Identity::ephemeral());
+    }
     let mut ever_connected = false;
     let mut retries = 0u32;
     let mut retry_since: Option<Instant> = None;
@@ -655,13 +662,17 @@ async fn connect_once(
     }
     me.status(SessionStatus::Handshaking);
     let mut link = Link::relay(ws);
+    let identity = opts.identity.clone().unwrap_or_else(Identity::ephemeral);
     let info = PeerInfo {
         name: opts.name.clone(),
         os: rc_proto::handshake::Os::current(),
         app_version: opts.app_version.clone(),
-        device_id: opts.own_device_id.clone(),
+        device_id: opts
+            .own_device_id
+            .clone()
+            .or_else(|| opts.identity.as_ref().map(|i| i.id())),
     };
-    let (hs, hello) = ViewerHandshake::start(info, opts.password.as_deref());
+    let (hs, hello) = ViewerHandshake::start(info, opts.password.as_deref(), &identity.key());
     if let Err(e) = link.send(hello).await {
         return closed(CloseCode::Network, e.to_string());
     }
@@ -701,6 +712,14 @@ async fn connect_once(
             return proto_error(e);
         }
     };
+    // With a password the session must be password-authenticated: never fall back to an approval request.
+    if pending.with_password && mode == rc_proto::AuthMode::Approved {
+        link.close().await;
+        return closed(
+            CloseCode::ClosedByHost,
+            "the computer skipped the password check",
+        );
+    }
     let (channel, mut events) = channel::spawn(Role::Viewer, &keys, link, Some(first));
 
     // Authorization: AuthOk, or AwaitingApproval followed by AuthOk / Bye.
@@ -746,7 +765,20 @@ async fn connect_once(
                     code: None,
                 });
             }
-            Ok(Some(ChannelEvent::Msg(Msg::AuthOk { permissions, .. }))) => break permissions,
+            Ok(Some(ChannelEvent::Msg(Msg::AuthOk {
+                mode: said,
+                permissions,
+            }))) => {
+                // The keys decide the mode; an approval is valid only after the code was shown.
+                if said != mode || (mode == rc_proto::AuthMode::Approved && !approval) {
+                    channel.close(Some("protocol".into())).await;
+                    return closed(
+                        CloseCode::ClosedByHost,
+                        "the computer broke the sign-in rules",
+                    );
+                }
+                break permissions;
+            }
             Ok(Some(ChannelEvent::Msg(Msg::Bye { reason }))) => {
                 channel.close(None).await;
                 return bye_code(&reason);
@@ -760,7 +792,7 @@ async fn connect_once(
     *connected = Some(mode.into());
     me.status(SessionStatus::Connected);
     let host = HostDetails {
-        name: pending.host_info.name.clone(),
+        name: display_name(&pending.host_info.name),
         os: pending.host_info.os.into(),
         hostname: String::new(),
         displays: Vec::new(),
@@ -1117,7 +1149,7 @@ impl Live {
                 active_display,
                 ..
             } => {
-                self.host.hostname = hostname;
+                self.host.hostname = display_name(&hostname);
                 self.host.displays = displays;
                 self.host.active_display = active_display;
                 self.emit_host();
