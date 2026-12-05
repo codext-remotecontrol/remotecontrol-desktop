@@ -64,6 +64,7 @@ Events (`HostEvent`, delivered to the callback; never block in it):
 | `SessionStarted / SessionChanged(HostSession)`, `SessionEnded { session_id, reason }` | `app-state`, tray, `host-overlay` |
 | `Chat { session_id, from, text, ts }` | `host-chat` |
 | `File { session_id, transfer }` | `host-file` |
+| `SessionError { session_id, message }` | show the message (no screen recording permission, Wayland, ...); the session ends and the viewer gets the same text |
 
 Behaviour:
 
@@ -133,12 +134,22 @@ TCP link:
   for the whole session (keep-alive pings every 25 s).
 * Ping/Pong every 2 s (RTT); a session silent for 15 s is closed.
 
+## Clipboard
+
+Polled every 500 ms on a per-session thread using the platform's change token (cheap on macOS), only changes are
+sent, content from the peer is written immediately and never echoed back. Text up to 4 MiB on the control lane, PNG
+images up to 16 MiB on the bulk lane. Host: needs the clipboard permission; viewer: `clipboard-sync` command.
+
 ## Video pipeline (host)
 
 Dedicated capture + encode thread per session. At most 3 frames unacknowledged; while the window is full nothing
 is captured (encoded frames are never dropped). `Unchanged` screens send nothing; a key frame requested on a static
 screen reopens the capture to get a fresh picture. Key frames on session start, request, display switch, size
-change and path fallback. AIMD bitrate from frame-ack delay, window stalls and measured throughput, starting at
+change and path fallback. The encoded picture never exceeds 3840x2160 (the capture width is reduced for portrait
+and ultrawide displays). `Captured::Timeout` and `Captured::Unchanged` send nothing. `MediaError::Permission` /
+`Unsupported` from the capture or encoder end the session with the backend's message on both sides
+(`HostEvent::SessionError`, viewer `closed` with `closed-by-host` and that reason); other errors are retried. A display
+that disappears falls back to display 0 (primary). AIMD bitrate from frame-ack delay, window stalls and measured throughput, starting at
 4 Mbps:
 
 | Quality | max width | fps | max bitrate |
