@@ -8,7 +8,7 @@ const out = resolve(process.env.OUT ?? resolve(here, '../../../docs/screenshots'
 const base = process.env.BASE ?? 'http://localhost:5180/'
 const only = process.argv.slice(2)
 // Captured from real sessions with the synthetic test host (examples/test_host.rs); only replaced when named.
-const real = new Set(['session-connected', 'session-stats', 'session-files', 'session-remote-files', 'session-chat'])
+const real = new Set(['session-connected', 'session-stats', 'session-files', 'session-remote-files', 'session-chat', 'session-disconnected'])
 mkdirSync(out, { recursive: true })
 
 const browser = await chromium.launch({ channel: process.env.PW_CHANNEL ?? 'chrome' })
