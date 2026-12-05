@@ -246,6 +246,7 @@ pub(crate) async fn run(
     let outbox = channel.outbox.clone();
     let cfg = inner.cfg.lock().clone();
     let platform = inner.platform.clone();
+    let started = Instant::now();
 
     outbox
         .send(Msg::AuthOk {
@@ -272,7 +273,7 @@ pub(crate) async fn run(
             audio: false,
         })
         .await;
-    tracing::info!(session = %sid, viewer = %info.viewer_name, auth = ?info.auth_mode, "host session started");
+    tracing::info!(session = %sid, viewer = %info.viewer_name, auth = ?info.auth_mode, host_info_ms = started.elapsed().as_millis() as u64, "host session started");
     inner.emit(HostEvent::SessionStarted(info.clone()));
     inner.emit(HostEvent::StateChanged);
 

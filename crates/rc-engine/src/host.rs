@@ -384,6 +384,7 @@ impl HostService {
             cancel: CancellationToken::new(),
         });
         tokio::spawn(control_loop(inner.clone()));
+        warm_up_encoder(&inner.platform);
         Self { inner }
     }
 
@@ -1048,6 +1049,26 @@ async fn accept_inner(
             }
         }
     }
+}
+
+/// The first video encoder a process opens is slow (VideoToolbox: ~150 ms more); open and drop one in the
+/// background so the first session's picture is not held up by it.
+fn warm_up_encoder(platform: &Platform) {
+    let open = platform.open_encoder.clone();
+    let cfg = rc_media::EncoderConfig {
+        width: 640,
+        height: 360,
+        fps: 30,
+        bitrate_bps: 1_000_000,
+        hardware: true,
+    };
+    let _ = std::thread::Builder::new()
+        .name("rc-encoder-warm-up".into())
+        .spawn(move || {
+            if let Err(e) = open(&cfg) {
+                tracing::debug!("encoder warm-up: {e}");
+            }
+        });
 }
 
 pub(crate) fn chat_event(session_id: &str, from: ChatFrom, text: String) -> HostEvent {

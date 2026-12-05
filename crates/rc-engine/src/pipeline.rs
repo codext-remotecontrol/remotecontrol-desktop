@@ -60,6 +60,54 @@ pub(crate) fn capture_width(preset_width: u32, display: Option<(u32, u32)>) -> u
     if w <= limit { 0 } else { limit }
 }
 
+/// The picture size a capture of a `w` x `h` display at `max_width` most likely delivers (at most `max_width`
+/// wide, aspect kept, both even).
+pub(crate) fn expected_size(w: u32, h: u32, max_width: u32) -> (u32, u32) {
+    let (w, h) = if max_width > 0 && w > max_width {
+        (
+            max_width,
+            ((h as u64 * max_width as u64 + w as u64 / 2) / w.max(1) as u64) as u32,
+        )
+    } else {
+        (w, h)
+    };
+    ((w & !1).max(2), (h & !1).max(2))
+}
+
+type EncoderResult = rc_media::Result<Box<dyn VideoEncoder>>;
+
+/// An encoder being opened on its own thread while the capture starts (both can take 50-200 ms).
+struct WarmEncoder {
+    cfg: EncoderConfig,
+    thread: std::thread::JoinHandle<EncoderResult>,
+}
+
+impl WarmEncoder {
+    fn start(platform: &Platform, cfg: EncoderConfig) -> Option<Self> {
+        let open = platform.open_encoder.clone();
+        let c = cfg.clone();
+        let thread = std::thread::Builder::new()
+            .name("rc-encoder-open".into())
+            .spawn(move || open(&c))
+            .ok()?;
+        Some(Self { cfg, thread })
+    }
+
+    /// The encoder and its bitrate, if it opened and fits `size` (anything else is dropped here, before another
+    /// one is opened).
+    fn take(self, size: (u32, u32)) -> Option<(Box<dyn VideoEncoder>, u32)> {
+        let fits = (self.cfg.width, self.cfg.height) == size;
+        match self.thread.join() {
+            Ok(Ok(e)) if fits => Some((e, self.cfg.bitrate_bps)),
+            Ok(Err(e)) => {
+                tracing::debug!("opening the encoder ahead failed: {e}");
+                None
+            }
+            _ => None,
+        }
+    }
+}
+
 pub(crate) fn preset(q: Quality) -> Preset {
     match q {
         Quality::Speed => Preset {
@@ -362,6 +410,8 @@ impl Pipeline {
         let mut seq = 0u32;
         let mut failures = 0u32;
         let mut unchanged_since: Option<Instant> = None;
+        let mut startup = Some(Startup::new());
+        let mut warm: Option<WarmEncoder> = None;
         loop {
             // Wait for room in the window.
             let (reconfigure, display, quality, max_fps, bitrate) = {
@@ -422,8 +472,25 @@ impl Pipeline {
                     fps,
                     show_cursor: false,
                 };
+                warm = size.and_then(|(w, h)| {
+                    let (width, height) = expected_size(w, h, opts.max_width);
+                    WarmEncoder::start(
+                        &platform,
+                        EncoderConfig {
+                            width,
+                            height,
+                            fps,
+                            bitrate_bps: bitrate,
+                            hardware: true,
+                        },
+                    )
+                });
+                let opening = Instant::now();
                 match (platform.open_capturer)(&opts) {
                     Ok(c) => {
+                        if let Some(st) = startup.as_mut() {
+                            st.capture_open = opening.elapsed();
+                        }
                         cap = Some(c);
                         failures = 0;
                         self.state.lock().want_key = true;
@@ -471,6 +538,9 @@ impl Pipeline {
             let frame = match captured {
                 Captured::Frame(f) => {
                     unchanged_since = None;
+                    if let Some(st) = startup.as_mut() {
+                        st.first_capture.get_or_insert(st.at.elapsed());
+                    }
                     f
                 }
                 Captured::Unchanged | Captured::Timeout => {
@@ -496,8 +566,19 @@ impl Pipeline {
                     bitrate_bps: bitrate,
                     hardware: true,
                 };
-                match (platform.open_encoder)(&cfg) {
+                let opening = Instant::now();
+                let ready = warm
+                    .take()
+                    .and_then(|w| w.take((frame.width, frame.height)));
+                let (opened, opened_bitrate) = match ready {
+                    Some((e, b)) => (Ok(e), b),
+                    None => ((platform.open_encoder)(&cfg), bitrate),
+                };
+                match opened {
                     Ok(e) => {
+                        if let Some(st) = startup.as_mut() {
+                            st.encoder_open = opening.elapsed();
+                        }
                         if e.name() != enc_name {
                             enc_name = e.name();
                             if !outbox.video_blocking(Msg::EncoderInfo {
@@ -508,7 +589,7 @@ impl Pipeline {
                         }
                         enc = Some(e);
                         enc_size = (frame.width, frame.height);
-                        enc_bitrate = bitrate;
+                        enc_bitrate = opened_bitrate;
                         let cfg_msg = Msg::VideoConfig {
                             display,
                             width: frame.width,
@@ -573,6 +654,9 @@ impl Pipeline {
                 s.stats.frames += 1;
                 s.stats.max_in_flight = s.stats.max_in_flight.max(s.in_flight.len());
             }
+            if let Some(st) = startup.take() {
+                st.log();
+            }
             if !outbox.video_blocking(Msg::VideoFrame {
                 seq,
                 key: encoded.key,
@@ -589,6 +673,36 @@ impl Pipeline {
         if !s.stop {
             self.cv.wait_for(&mut s, d);
         }
+    }
+}
+
+/// Where the time to the first frame of a session goes.
+struct Startup {
+    at: Instant,
+    capture_open: Duration,
+    first_capture: Option<Duration>,
+    encoder_open: Duration,
+}
+
+impl Startup {
+    fn new() -> Self {
+        Self {
+            at: Instant::now(),
+            capture_open: Duration::ZERO,
+            first_capture: None,
+            encoder_open: Duration::ZERO,
+        }
+    }
+
+    fn log(&self) {
+        let ms = |d: Duration| (d.as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
+        tracing::info!(
+            total_ms = ms(self.at.elapsed()),
+            capture_open_ms = ms(self.capture_open),
+            first_capture_ms = ms(self.first_capture.unwrap_or_default()),
+            encoder_open_ms = ms(self.encoder_open),
+            "first video frame ready"
+        );
     }
 }
 

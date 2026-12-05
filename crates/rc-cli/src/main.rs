@@ -301,6 +301,7 @@ async fn connect(a: ConnectArgs) -> ExitCode {
     let mut stats: Option<(f32, u32, f32, PathKind, String)> = None;
     let mut done_at: Option<Instant> = None;
     let mut video_size = None;
+    let mut connected_at: Option<Instant> = None;
     let code = loop {
         if let Some(t) = done_at {
             let have_rtt = stats.as_ref().is_some_and(|s| s.2 > 0.0);
@@ -326,7 +327,12 @@ async fn connect(a: ConnectArgs) -> ExitCode {
                             eprintln!("closed: {} ({})", code.map(|c| format!("{c:?}")).unwrap_or_default(), reason.unwrap_or_default());
                             break 2;
                         }
-                        s => eprintln!("status: {s:?}"),
+                        s => {
+                            if s == SessionStatus::Connected {
+                                connected_at.get_or_insert_with(Instant::now);
+                            }
+                            eprintln!("status: {s:?}")
+                        }
                     }
                 }
                 Some(SessionEvent::Host(h)) => {
@@ -368,6 +374,10 @@ async fn connect(a: ConnectArgs) -> ExitCode {
         );
         if a.native {
             line.push_str(&format!(" decoded={}", size(*decoded.lock())));
+        }
+        if let (Some(c), Some(f)) = (connected_at, first.get()) {
+            let ms = f.saturating_duration_since(c).as_secs_f64() * 1000.0;
+            line.push_str(&format!(" first_frame_ms={ms:.0}"));
         }
         println!("{line}");
     }
