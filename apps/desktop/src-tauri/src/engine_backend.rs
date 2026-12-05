@@ -65,11 +65,24 @@ fn write_json<T: Serialize>(path: &Path, value: &T) {
         }
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?)?;
+        restrict_to_owner(&tmp)?;
         std::fs::rename(&tmp, path)
     })();
     if let Err(e) = result {
         tracing::warn!("could not save {}: {e}", path.display());
     }
+}
+
+/// State files hold device ids and settings; only this user may read them.
+pub fn restrict_to_owner(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 
 /// Removes the address book of the development mock (fake devices) if an older build left it behind.
