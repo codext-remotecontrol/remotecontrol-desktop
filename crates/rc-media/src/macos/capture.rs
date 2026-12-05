@@ -385,6 +385,7 @@ mod tests {
         let (w, h) = cap.size();
         assert!(w <= 1280 && w % 2 == 0 && h % 2 == 0);
         let mut frames = 0;
+        let mut lent = 0usize;
         let start = Instant::now();
         while frames == 0 && start.elapsed() < Duration::from_secs(5) {
             if let Captured::Frame(f) = cap.next(Duration::from_millis(500)).unwrap() {
@@ -392,13 +393,14 @@ mod tests {
                 assert!(f.stride >= w as usize * 4);
                 assert!(f.bgra.len() >= f.stride * (h as usize - 1) + w as usize * 4);
                 assert!(surface_for(f.bgra).is_some(), "frame is registered for zero-copy encoding");
+                lent = f.bgra.as_ptr() as usize;
                 frames += 1;
             }
         }
         assert!(frames > 0, "no frame within 5 s");
-        assert!(LENT.lock().len() <= 1);
+        assert!(LENT.lock().contains_key(&lent), "the current frame stays lent until the next call");
         drop(cap);
-        assert!(LENT.lock().is_empty());
+        assert!(!LENT.lock().contains_key(&lent), "dropping the capturer returns its frame");
     }
 
     #[test]

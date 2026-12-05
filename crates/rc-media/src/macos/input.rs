@@ -75,7 +75,8 @@ impl MacInjector {
             source,
             keys: BTreeSet::new(),
             modifiers: Vec::new(),
-            caps_lock: false,
+            caps_lock: CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState).bits() & keymap::ALPHA_SHIFT
+                != 0,
             buttons: [false; 5],
             last_click: None,
             double_click: Duration::from_secs_f64(double_click),
@@ -262,12 +263,15 @@ impl InputInjector for MacInjector {
                 if !down && !self.keys.contains(&code) {
                     return Ok(());
                 }
-                if down {
-                    self.keys.insert(code);
-                } else {
+                let repeat = down && !self.keys.insert(code);
+                if !down {
                     self.keys.remove(&code);
                 }
-                post(self.key_event(code, down, self.flags(flags)))
+                let event = self.key_event(code, down, self.flags(flags));
+                if repeat && let Some(e) = &event {
+                    CGEvent::set_integer_value_field(Some(e), CGEventField::KeyboardEventAutorepeat, 1);
+                }
+                post(event)
             }
             Key::Modifier { code, mask, side } => {
                 let held = self.modifiers.iter().any(|m| m.0 == code);
@@ -342,6 +346,7 @@ mod tests {
     #[test]
     fn flags_track_modifiers_and_click_counts() {
         let mut inj = MacInjector::new().unwrap();
+        inj.caps_lock = false;
         assert_eq!(inj.flags(0).bits(), 0x100);
         inj.modifiers.push((0x38, keymap::SHIFT, 0x2));
         inj.modifiers.push((0x37, keymap::COMMAND, 0x8));

@@ -239,6 +239,14 @@ pub struct VtEncoder {
 // SAFETY: VTCompressionSession and CVPixelBufferPool are thread-safe CF objects; access goes through `&mut self`.
 unsafe impl Send for VtEncoder {}
 
+impl Drop for VtEncoder {
+    fn drop(&mut self) {
+        // The session's output callback points at `shared`: tear the session down (it flushes pending frames)
+        // while `shared` is still alive.
+        self.session = None;
+    }
+}
+
 impl VtEncoder {
     pub fn new(cfg: &EncoderConfig) -> Result<Self> {
         let mut enc = Self {

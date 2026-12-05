@@ -54,8 +54,12 @@ pub fn cursor_seed() -> Option<i32> {
     CURSOR_SEED.map(|f| unsafe { f() })
 }
 
+/// Serializes AppKit cursor/image access between threads.
+static APPKIT: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 /// Renders the current system cursor at `scale` pixels per point. RGBA straight alpha, hot spot in pixels.
 pub fn current_cursor_image(scale: f64) -> Option<CursorImage> {
+    let _guard = APPKIT.lock();
     autoreleasepool(|_| {
         #[allow(deprecated)]
         let cursor = NSCursor::currentSystemCursor()?;

@@ -9,19 +9,18 @@ mod input;
 mod keymap;
 mod vt;
 
-use std::collections::HashMap;
-use std::ptr::null_mut;
+use std::ptr::{NonNull, null_mut};
+use std::sync::LazyLock;
 
-use objc2::MainThreadMarker;
 use objc2::rc::autoreleasepool;
-use objc2_app_kit::NSScreen;
+use objc2::runtime::AnyObject;
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFString, CGPoint, CGRect};
 use objc2_core_graphics::{
     CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsBuiltin, CGDisplayIsInMirrorSet,
     CGDisplayMirrorsDisplay, CGDisplayMode, CGError, CGGetActiveDisplayList, CGGetDisplaysWithPoint, CGMainDisplayID,
     CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess,
 };
-use objc2_foundation::{NSNumber, NSString};
+use objc2_foundation::{NSDictionary, NSString};
 
 use crate::*;
 
@@ -106,30 +105,47 @@ fn active_display_ids() -> Result<Vec<CGDirectDisplayID>> {
     Ok(ids[..count as usize].to_vec())
 }
 
-/// Localized display names by display id ("Built-in Retina Display", "DELL U2720Q").
-fn screen_names() -> HashMap<CGDirectDisplayID, String> {
-    let mut names = HashMap::new();
+unsafe extern "C" {
+    fn dlopen(path: *const std::ffi::c_char, mode: std::ffi::c_int) -> *mut std::ffi::c_void;
+    fn dlsym(handle: *mut std::ffi::c_void, symbol: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+}
+
+type InfoFn = unsafe extern "C" fn(CGDirectDisplayID) -> *mut CFDictionary;
+
+/// `CoreDisplay_DisplayCreateInfoDictionary`: the display's EDID-derived info, readable from any thread.
+static DISPLAY_INFO: LazyLock<Option<InfoFn>> = LazyLock::new(|| unsafe {
+    dlopen(c"/System/Library/Frameworks/CoreDisplay.framework/CoreDisplay".as_ptr(), 1);
+    let f = dlsym(-2isize as *mut std::ffi::c_void, c"CoreDisplay_DisplayCreateInfoDictionary".as_ptr());
+    (!f.is_null()).then(|| std::mem::transmute::<*mut std::ffi::c_void, InfoFn>(f))
+});
+
+/// Product name of an external display ("DELL U2720Q").
+///
+/// Not from NSScreen: AppKit's screen list is main-thread-only and crashes when read from several threads at once.
+fn product_name(id: CGDirectDisplayID) -> Option<String> {
+    let f = (*DISPLAY_INFO)?;
+    let info = NonNull::new(unsafe { f(id) })?;
+    let info: CFRetained<CFDictionary> = unsafe { CFRetained::from_raw(info) };
     autoreleasepool(|_| {
-        // SAFETY: `+[NSScreen screens]`, `deviceDescription` and `localizedName` only read window server state and
-        // work from any thread; objc2 marks the whole class main-thread-only to be conservative.
-        let mtm = unsafe { MainThreadMarker::new_unchecked() };
-        for screen in NSScreen::screens(mtm).iter() {
-            let desc = screen.deviceDescription();
-            let Some(num) = desc.objectForKey(&NSString::from_str("NSScreenNumber")) else {
-                continue;
-            };
-            let Ok(num) = num.downcast::<NSNumber>() else {
-                continue;
-            };
-            names.insert(num.unsignedIntValue(), screen.localizedName().to_string());
-        }
-    });
-    names
+        // SAFETY: CFDictionary / CFString are toll-free bridged to NSDictionary / NSString.
+        let info: &NSDictionary<NSString, AnyObject> = unsafe { &*(&*info as *const CFDictionary).cast() };
+        let names = info.objectForKey(&NSString::from_str("DisplayProductName"))?.downcast::<NSDictionary>().ok()?;
+        let names: &NSDictionary<NSString, AnyObject> = unsafe { &*(&*names as *const NSDictionary).cast() };
+        let name = names.objectForKey(&NSString::from_str("en_US")).or_else(|| names.allValues().firstObject())?;
+        let name = name.downcast::<NSString>().ok()?.to_string();
+        (!name.trim().is_empty()).then_some(name)
+    })
+}
+
+fn display_name(id: CGDirectDisplayID, scale: f64, index: usize) -> String {
+    if CGDisplayIsBuiltin(id) {
+        return if scale >= 2.0 { "Built-in Retina Display" } else { "Built-in Display" }.into();
+    }
+    product_name(id).unwrap_or_else(|| format!("Display {index}"))
 }
 
 pub fn displays() -> Result<Vec<DisplayInfo>> {
     let main = CGMainDisplayID();
-    let names = screen_names();
     let mut out = Vec::new();
     for id in active_display_ids()? {
         if CGDisplayIsInMirrorSet(id) && CGDisplayMirrorsDisplay(id) != 0 {
@@ -137,9 +153,7 @@ pub fn displays() -> Result<Vec<DisplayInfo>> {
         }
         let Some(g) = Geometry::of(id) else { continue };
         let (x, y) = g.origin_px();
-        let name = names.get(&id).cloned().unwrap_or_else(|| {
-            if CGDisplayIsBuiltin(id) { "Built-in Display".into() } else { format!("Display {}", out.len() + 1) }
-        });
+        let name = display_name(id, g.scale, out.len() + 1);
         out.push(DisplayInfo {
             id,
             name,
