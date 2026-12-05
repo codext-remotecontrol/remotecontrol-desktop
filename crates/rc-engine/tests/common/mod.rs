@@ -13,6 +13,17 @@ pub use relay::TestRelay;
 
 pub const T: Duration = Duration::from_secs(10);
 
+/// Direct connections over 127.0.0.1 only.
+pub fn loopback_direct(c: &mut HostConfig) {
+    c.direct = DirectConfig {
+        enabled: true,
+        port: 0,
+        gather_interfaces: false,
+        extra_addrs: vec!["127.0.0.1".parse().unwrap()],
+        offer_delay: Duration::ZERO,
+    };
+}
+
 pub fn init_tracing() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
@@ -48,6 +59,7 @@ pub async fn start_host(
             port: 0,
             gather_interfaces: false,
             extra_addrs: Vec::new(),
+            offer_delay: Duration::ZERO,
         },
         ..HostConfig::default()
     };

@@ -51,6 +51,8 @@ pub struct DirectConfig {
     pub gather_interfaces: bool,
     /// Additional addresses to offer (tests use 127.0.0.1).
     pub extra_addrs: Vec<IpAddr>,
+    /// Wait this long after a session starts before offering the candidates.
+    pub offer_delay: Duration,
 }
 
 impl Default for DirectConfig {
@@ -60,6 +62,7 @@ impl Default for DirectConfig {
             port: rc_proto::wire::DIRECT_PORT,
             gather_interfaces: true,
             extra_addrs: Vec::new(),
+            offer_delay: Duration::ZERO,
         }
     }
 }

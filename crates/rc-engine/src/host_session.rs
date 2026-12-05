@@ -292,22 +292,28 @@ pub(crate) async fn run(
     if cfg.direct.enabled {
         if let Some(listener) = inner.direct_listener() {
             listener.register(keys.direct_tag, route_tx);
-            let mut ips = if cfg.direct.gather_interfaces {
-                tokio::task::spawn_blocking(crate::direct::local_ips)
-                    .await
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            for ip in &cfg.direct.extra_addrs {
-                if !ips.contains(ip) {
-                    ips.push(*ip);
+            let direct = cfg.direct.clone();
+            let listener2 = listener.clone();
+            let outbox2 = outbox.clone();
+            tokio::spawn(async move {
+                let mut ips = if direct.gather_interfaces {
+                    tokio::task::spawn_blocking(crate::direct::local_ips)
+                        .await
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                for ip in &direct.extra_addrs {
+                    if !ips.contains(ip) {
+                        ips.push(*ip);
+                    }
                 }
-            }
-            let addrs = listener.candidates(&ips);
-            if !addrs.is_empty() {
-                outbox.send(Msg::Candidates { addrs }).await;
-            }
+                tokio::time::sleep(direct.offer_delay).await;
+                let addrs = listener2.candidates(&ips);
+                if !addrs.is_empty() {
+                    outbox2.send(Msg::Candidates { addrs }).await;
+                }
+            });
             registered = Some(listener);
         }
     }
