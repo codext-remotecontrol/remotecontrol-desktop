@@ -1,0 +1,30 @@
+[package]
+name = "rc-media"
+description = "Screen capture, video coding, input injection, cursor and clipboard for RemoteControl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+default = ["openh264"]
+openh264 = ["dep:openh264"]
+
+[dependencies]
+rc-proto.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+openh264 = { version = "0.9", optional = true }
+yuv = "0.8"
+png = "0.18"
+arboard = { version = "3.6", default-features = false, features = ["image-data"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+
+[target.'cfg(target_os = "windows")'.dependencies]
+
+[target.'cfg(target_os = "linux")'.dependencies]

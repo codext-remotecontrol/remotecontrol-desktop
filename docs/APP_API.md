@@ -1,0 +1,198 @@
+# Desktop app contract: Rust (src-tauri) <-> UI (React)
+
+The UI talks to Rust only through the commands and events below (`apps/desktop/src/lib/api.ts` wraps them with
+types). All names are exact. Tauri commands take camelCase arguments in JS (`invoke('connect', { id, password })`)
+and snake_case in Rust.
+
+## Windows (created by Rust)
+
+| Label | Route | What |
+|---|---|---|
+| `main` | `#/` | Home: this device's id + password, connect box, devices, settings sheet |
+| `session-<sessionId>` | `#/session/<sessionId>` | One viewer session (remote screen + toolbar) |
+| `incoming-<requestId>` | `#/incoming/<requestId>` | Small always-on-top prompt: approve an incoming session |
+| `host-overlay` | `#/host-overlay` | Small always-on-top pill while someone controls this computer |
+
+The tray menu (Rust) shows the id, "Open RemoteControl", "Copy ID", active sessions with "Disconnect", "Quit".
+Closing `main` hides it (the app keeps running in the tray to stay reachable); Quit from the tray exits.
+
+## Types (TypeScript)
+
+```ts
+type Os = 'macos' | 'windows' | 'linux' | 'web' | 'other'
+type PermissionState = 'granted' | 'denied' | 'unknown' | 'not-needed'
+type Permissions = { control: boolean; clipboard: boolean; files: boolean; audio: boolean }
+type Quality = 'speed' | 'balanced' | 'quality'
+type PathKind = 'relay' | 'lan' | 'tailscale' | 'direct'
+type AuthMode = 'one-time-password' | 'permanent-password' | 'approved'
+
+type AppState = {
+  deviceId: string                 // "123456789"
+  deviceName: string
+  version: string                  // "2.0.0"
+  os: Os
+  relay: { url: string; custom: boolean; status: 'connecting' | 'online' | 'offline' | 'error'; error?: string }
+  oneTimePassword: string | null   // null when disabled in settings
+  permanentPasswordSet: boolean
+  permissions: { screenRecording: PermissionState; accessibility: PermissionState }
+  hostSessions: HostSession[]      // people connected to THIS computer
+  viewerSessions: { sessionId: string; deviceId: string; name: string }[]
+}
+
+type HostSession = {
+  sessionId: string
+  viewerName: string
+  viewerOs: Os
+  viewerDeviceId: string | null
+  startedAt: number                // unix ms
+  authMode: AuthMode
+  permissions: Permissions
+  path: PathKind
+}
+
+type Settings = {
+  deviceName: string
+  relayUrl: string | null          // null = default Codext relay
+  launchAtLogin: boolean
+  acceptIncoming: 'ask' | 'password-only' | 'off'
+  oneTimePassword: boolean         // show/enable the one-time password
+  directConnections: boolean       // LAN / Tailscale shortcut (default true)
+  defaultQuality: Quality
+  defaultPermissions: Permissions  // what a session gets by default
+  syncClipboard: boolean           // viewer default
+  theme: 'system' | 'light' | 'dark'
+  language: 'system' | 'en' | 'de'
+  autoUpdate: boolean
+}
+
+type SavedDevice = {
+  id: string
+  name: string                     // user label, defaults to the host's name
+  os: Os | null
+  lastConnected: number | null
+  hasPassword: boolean             // a permanent password is stored in the OS keychain
+  fingerprint: string | null       // pinned host key fingerprint
+  pinned: boolean
+}
+
+type DisplayInfo = { id: number; name: string; width: number; height: number; scale: number; x: number; y: number; primary: boolean }
+type DirEntry = { name: string; isDir: boolean; size: number; modified: number }
+type FileTransfer = {
+  id: number; name: string; size: number; transferred: number
+  direction: 'upload' | 'download'; status: 'waiting' | 'active' | 'done' | 'failed' | 'cancelled'
+  path?: string; error?: string
+}
+```
+
+## Commands
+
+### App and settings
+| Command | Args | Returns |
+|---|---|---|
+| `app_state` | - | `AppState` |
+| `get_settings` | - | `Settings` |
+| `update_settings` | `{ patch: Partial<Settings> }` | `Settings` |
+| `refresh_one_time_password` | - | `string` |
+| `set_permanent_password` | `{ password: string \| null }` | - |
+| `test_relay` | `{ url: string }` | `{ ok: boolean; latencyMs?: number; error?: string }` |
+| `request_permission` | `{ kind: 'screenRecording' \| 'accessibility' }` | - |
+| `open_permission_settings` | `{ kind }` | - |
+| `copy_text` | `{ text: string }` | - |
+
+### Address book
+| Command | Args | Returns |
+|---|---|---|
+| `list_devices` | - | `SavedDevice[]` |
+| `save_device` | `{ id: string; name?: string; password?: string \| null; pinned?: boolean }` | `SavedDevice` |
+| `remove_device` | `{ id: string }` | - |
+| `presence` | `{ ids: string[] }` | `Record<string, { online: boolean; lastSeen: number \| null }>` |
+
+### Viewer
+| Command | Args | Returns |
+|---|---|---|
+| `connect` | `{ id: string; password?: string; remember?: boolean }` | `{ sessionId: string }`; Rust opens window `session-<sessionId>` |
+| `session_attach` | `{ sessionId; events: Channel<SessionEvent>; video: Channel<ArrayBuffer> }` | `SessionSnapshot` (current state, so a reloaded window catches up) |
+| `session_input` | `{ sessionId; events: InputEvent[] }` | - (send in batches, one call per animation frame) |
+| `session_command` | `{ sessionId; command: SessionCommand }` | - |
+| `session_retry_with_password` | `{ sessionId; password: string; remember?: boolean }` | - (reconnects the same window with a password) |
+| `accept_host_key_change` | `{ sessionId }` | - (user confirmed a changed host key; re-pin and reconnect) |
+
+```ts
+type InputEvent =
+  | { t: 'move'; x: number; y: number }                  // 0..1 of the remote display
+  | { t: 'button'; button: 'left' | 'right' | 'middle' | 'back' | 'forward'; down: boolean }
+  | { t: 'wheel'; dx: number; dy: number }               // pixels, like WheelEvent with deltaMode 0
+  | { t: 'key'; code: string; down: boolean }            // KeyboardEvent.code
+  | { t: 'text'; text: string }
+  | { t: 'release-all' }
+  | { t: 'secure-attention' }                            // Ctrl+Alt+Del
+
+type SessionCommand =
+  | { t: 'select-display'; id: number }
+  | { t: 'quality'; quality: Quality; maxFps: number }
+  | { t: 'keyframe' }
+  | { t: 'decode-mode'; mode: 'webcodecs' | 'native' }   // native = Rust decodes, video channel carries I420
+  | { t: 'audio'; enabled: boolean }
+  | { t: 'clipboard-sync'; enabled: boolean }
+  | { t: 'chat'; text: string }
+  | { t: 'list-dir'; req: number; path: string }          // '' = home folder
+  | { t: 'fetch-file'; path: string; saveDir?: string }   // default ~/Downloads
+  | { t: 'send-files'; paths: string[]; destDir?: string } // default: host's Downloads
+  | { t: 'cancel-file'; id: number }
+  | { t: 'disconnect' }
+
+type SessionStatus = 'connecting' | 'handshaking' | 'awaiting-approval' | 'connected' | 'reconnecting' | 'closed'
+
+type SessionEvent =
+  | { type: 'status'; status: SessionStatus; sas?: string; reason?: string; code?: CloseCode }
+  | { type: 'host'; name: string; os: Os; hostname: string; displays: DisplayInfo[]; activeDisplay: number; permissions: Permissions; authMode: AuthMode; fingerprint: string }
+  | { type: 'video-config'; display: number; width: number; height: number; codec: 'h264' }
+  | { type: 'cursor-pos'; x: number; y: number; visible: boolean }
+  | { type: 'cursor-shape'; id: number; width: number; height: number; hotX: number; hotY: number; png: string } // png = data: URL
+  | { type: 'cursor-ref'; id: number }
+  | { type: 'stats'; fps: number; kbps: number; rttMs: number; path: PathKind; encoder: string }
+  | { type: 'permissions'; permissions: Permissions }
+  | { type: 'chat'; from: 'me' | 'peer'; text: string; ts: number }
+  | { type: 'clipboard'; direction: 'sent' | 'received'; kind: 'text' | 'image' }
+  | { type: 'file'; transfer: FileTransfer }
+  | { type: 'dir-listing'; req: number; path: string; entries: DirEntry[]; error: string | null }
+  | { type: 'error'; message: string }
+
+type CloseCode = 'offline' | 'wrong-password' | 'locked-out' | 'denied' | 'password-required' | 'host-key-changed'
+  | 'timeout' | 'version' | 'network' | 'peer-left' | 'closed-by-host' | 'closed-by-me'
+
+type SessionSnapshot = { sessionId: string; deviceId: string; status: SessionStatus; sas?: string; host?: Extract<SessionEvent, { type: 'host' }>; video?: Extract<SessionEvent, { type: 'video-config' }> }
+```
+
+Video channel (binary, little endian):
+
+```
+webcodecs mode: [u32 seq][u8 flags: bit0 = key][u8 0][u8 0][u8 0][u64 ts_us][H.264 Annex B ...]
+native mode:    [u32 seq][u8 flags: bit1 = i420][3 x u8 0][u64 ts_us][u32 width][u32 height][Y][U][V]
+```
+
+The UI acks nothing itself; Rust acks a frame when it hands it to the channel.
+
+### Host (this computer is being controlled)
+| Command | Args | Returns |
+|---|---|---|
+| `incoming_get` | `{ requestId }` | `{ requestId; viewerName; viewerOs; viewerDeviceId: string \| null; sas: string; permissions: Permissions }` |
+| `incoming_respond` | `{ requestId; accept: boolean; permissions?: Permissions }` | - |
+| `host_session_update` | `{ sessionId; permissions: Permissions }` | - |
+| `host_session_disconnect` | `{ sessionId }` | - |
+| `host_chat` | `{ sessionId; text: string }` | - |
+
+## Events (Rust -> all windows, `listen(name)`)
+
+| Event | Payload |
+|---|---|
+| `app-state` | `AppState` (whenever anything in it changes) |
+| `incoming-request` | `{ requestId }` (Rust also opens the `incoming-<requestId>` window and focuses it) |
+| `incoming-cancelled` | `{ requestId }` (viewer gave up; the prompt window closes itself) |
+| `host-chat` | `{ sessionId; from: 'me' \| 'peer'; text; ts }` |
+| `host-file` | `{ sessionId; transfer: FileTransfer }` |
+
+## Updates
+
+The UI uses `@tauri-apps/plugin-updater` directly: check on launch and every 6 hours; when `autoUpdate` is on and
+no session is active, download and install silently and relaunch; otherwise show "Update to x.y.z" in the header.
