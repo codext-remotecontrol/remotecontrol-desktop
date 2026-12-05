@@ -93,6 +93,20 @@ export async function verifyEd25519(key: Uint8Array, sig: Uint8Array, msg: strin
 export const authMessage = (id: string, nonce: string): string => `rc-relay-auth-v1:${id}:${nonce}`;
 export const acceptMessage = (id: string, sid: string): string => `rc-relay-accept-v1:${id}:${sid}`;
 
+/** IPv6 clients are rate-limited per /64, the smallest block one subscriber usually gets. */
+export function rateKey(ip: string): string {
+  if (!ip.includes(":")) return ip;
+  const v6 = ip.toLowerCase();
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(v6);
+  if (mapped) return mapped[1]!;
+  const halves = v6.split("::");
+  if (halves.length > 2) return v6;
+  const left = halves[0] ? halves[0].split(":") : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  const groups = halves.length === 2 ? [...left, ...Array<string>(Math.max(0, 8 - left.length - right.length)).fill("0"), ...right] : left;
+  return `${groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(":")}::/64`;
+}
+
 // Cheap 32-bit FNV-1a, used to keep client IPs out of socket attachments.
 export function ipHash(ip: string): number {
   let h = 0x811c9dc5;

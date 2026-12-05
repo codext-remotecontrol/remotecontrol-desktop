@@ -11,6 +11,7 @@ import {
   errorSocket,
   ipHash,
   isSid,
+  rateKey,
   randomB64,
   randomHex,
   textTooLarge,
@@ -126,7 +127,7 @@ export class Relay extends DurableObject<RelayEnv> {
 
     const att = host.deserializeAttachment() as Extract<Att, { ok: true }>;
     const now = Date.now();
-    const ip = ipHash(headers.get("x-rc-ip") ?? "");
+    const ip = ipHash(rateKey(headers.get("x-rc-ip") ?? ""));
     const rl = att.rl.filter(([t]) => t > now - RATE_WINDOW_MS);
     if (rl.length >= RATE_PER_ID || rl.filter(([, h]) => h === ip).length >= RATE_PER_IP) {
       att.rl = rl;
@@ -235,6 +236,10 @@ export class Relay extends DurableObject<RelayEnv> {
   }
 
   private async auth(ws: WebSocket, att: Extract<Att, { ok: false }>, text: string): Promise<void> {
+    if (isPing(text)) {
+      ws.send(PONG);
+      return;
+    }
     let m: Record<string, unknown> | null = null;
     try {
       const v: unknown = JSON.parse(text);
@@ -242,15 +247,12 @@ export class Relay extends DurableObject<RelayEnv> {
     } catch {
       // malformed
     }
-    if (m?.t === "ping") {
-      ws.send(PONG);
-      return;
-    }
-    if (m?.t !== "auth" || typeof m.key !== "string" || typeof m.sig !== "string") {
+    const fields = ["key", "sig", "name", "os", "ver"] as const;
+    if (m?.t !== "auth" || !fields.every((f) => typeof m[f] === "string")) {
       return kill(ws, Close.BAD_AUTH, "bad_auth", true);
     }
-    const key = b64decode(m.key);
-    const sig = b64decode(m.sig);
+    const key = b64decode(m.key as string);
+    const sig = b64decode(m.sig as string);
     if (!key || !sig || !(await verifyEd25519(key, sig, authMessage(att.id, att.nonce)))) {
       return kill(ws, Close.BAD_AUTH, "bad_auth", true);
     }

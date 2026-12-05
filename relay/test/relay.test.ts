@@ -1,6 +1,7 @@
 import { env, exports } from "cloudflare:workers";
 import { evictDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import { rateKey } from "../src/util";
 import {
   BASE,
   Client,
@@ -122,6 +123,10 @@ describe("host control socket", () => {
       async (nonce) => {
         const m = JSON.parse(await key.authMsg(id, nonce)) as Record<string, string>;
         return JSON.stringify({ ...m, sig: "%%%" });
+      },
+      async (nonce) => {
+        const m = JSON.parse(await key.authMsg(id, nonce)) as Record<string, string>;
+        return JSON.stringify({ t: "auth", key: m.key, sig: m.sig });
       },
     ];
     for (const make of cases) {
@@ -380,11 +385,32 @@ describe("sessions", () => {
       viewers.push(v);
     }
     await (await open(`/v1/connect?id=${id}&name=V&os=linux`, "203.0.113.99")).expectError("rate_limited", 4008);
+    // IPv6 clients count per /64.
+    const id6 = randomId();
+    const host6 = await hostOnline(id6, key);
+    for (let i = 0; i < 10; i++) {
+      const v = await open(`/v1/connect?id=${id6}&name=V&os=linux`, `2001:db8:1:2::${i.toString(16)}`);
+      expect((await v.json()).t).toBe("waiting");
+      viewers.push(v);
+    }
+    await (await open(`/v1/connect?id=${id6}&name=V&os=linux`, "2001:db8:1:2:ffff::1")).expectError("rate_limited", 4008);
+    host6.close();
     // Rate limits survive eviction of the Durable Object.
     await evictDurableObject(stub(id));
     await (await open(`/v1/connect?id=${id}&name=V&os=linux`, "203.0.113.98")).expectError("rate_limited", 4008);
     for (const v of viewers) v.close();
     host.close();
+  });
+});
+
+describe("rate keys", () => {
+  it("groups IPv6 by /64", () => {
+    expect(rateKey("203.0.113.7")).toBe("203.0.113.7");
+    expect(rateKey("2001:db8:1:2:3:4:5:6")).toBe("2001:db8:1:2::/64");
+    expect(rateKey("2001:0db8:0001:0002::9")).toBe("2001:db8:1:2::/64");
+    expect(rateKey("2001:db8::1")).toBe("2001:db8:0:0::/64");
+    expect(rateKey("::ffff:203.0.113.7")).toBe("203.0.113.7");
+    expect(rateKey("::1")).toBe("0:0:0:0::/64");
   });
 });
 
