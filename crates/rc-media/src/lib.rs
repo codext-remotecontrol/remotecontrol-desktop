@@ -155,6 +155,18 @@ pub trait CursorTracker: Send {
     fn image(&mut self, id: u64) -> Result<Option<CursorImage>>;
 }
 
+// --------------------------------------------------------------------------------------------------- audio
+
+/// Captured system sound is 48 kHz stereo.
+pub const AUDIO_SAMPLE_RATE: u32 = 48_000;
+pub const AUDIO_CHANNELS: u16 = 2;
+
+pub trait AudioCapturer: Send {
+    /// Waits up to `timeout` for captured sound and appends it to `out` as interleaved stereo f32 samples
+    /// ([`AUDIO_SAMPLE_RATE`]). Returns the number of stereo frames appended (0 on timeout).
+    fn read(&mut self, out: &mut Vec<f32>, timeout: Duration) -> Result<usize>;
+}
+
 // --------------------------------------------------------------------------------------------- permissions
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,6 +243,18 @@ pub fn open_injector() -> Result<Box<dyn InputInjector>> {
 
 pub fn open_cursor_tracker() -> Result<Box<dyn CursorTracker>> {
     platform::open_cursor_tracker()
+}
+
+/// Captures the system sound (what this computer plays, without our own output). macOS only so far.
+pub fn open_audio_capturer() -> Result<Box<dyn AudioCapturer>> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::open_audio_capturer()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err(MediaError::Unsupported("audio capture"))
+    }
 }
 
 pub fn permission(kind: PermissionKind) -> PermissionState {

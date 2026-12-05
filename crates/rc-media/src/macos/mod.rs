@@ -2,6 +2,7 @@
 //!
 //! Everything here works from any thread; nothing needs the main thread or a running NSApplication.
 
+mod audio;
 mod capture;
 mod cursor;
 mod input;
@@ -24,6 +25,7 @@ use objc2_foundation::{NSNumber, NSString};
 
 use crate::*;
 
+pub use audio::SckAudio;
 pub use capture::SckCapturer;
 pub use cursor::{MacCursor, current_cursor_image, cursor_seed};
 pub use input::MacInjector;
@@ -172,6 +174,10 @@ pub fn open_encoder(cfg: &EncoderConfig) -> Result<Box<dyn VideoEncoder>> {
     {
         Ok(Box::new(VtEncoder::new(cfg)?))
     }
+}
+
+pub fn open_audio_capturer() -> Result<Box<dyn AudioCapturer>> {
+    Ok(Box::new(SckAudio::new()?))
 }
 
 pub fn open_injector() -> Result<Box<dyn InputInjector>> {

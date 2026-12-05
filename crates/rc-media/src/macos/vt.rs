@@ -534,6 +534,20 @@ mod tests {
         }
     }
 
+    /// Leaves a GitHub Actions annotation (bypasses the test output capture) saying which encoder CI really tested.
+    #[test]
+    fn report_encoder_on_ci() {
+        if std::env::var_os("GITHUB_ACTIONS").is_none() {
+            return;
+        }
+        let msg = match VtEncoder::new(&cfg(1280, 720, 4_000_000)) {
+            Ok(e) => format!("VideoToolbox available ({} profile), hardware tests ran", e.profile()),
+            Err(e) => format!("VideoToolbox not usable on this runner ({e}); hardware tests skipped"),
+        };
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout(), "::notice title=rc-media encoder::{msg}");
+    }
+
     #[test]
     fn roundtrip_through_openh264_decoder() {
         let (w, h) = (1280, 720);

@@ -39,7 +39,7 @@ pub(crate) struct PixelBuffer(pub CFRetained<CVPixelBuffer>);
 // SAFETY: CVPixelBuffer is a reference-counted CF object without thread affinity.
 unsafe impl Send for PixelBuffer {}
 
-struct SendBox<T>(T);
+pub(super) struct SendBox<T>(pub T);
 // SAFETY: only used to move objects out of completion handlers; the ObjC objects involved are thread-safe.
 unsafe impl<T> Send for SendBox<T> {}
 
@@ -56,8 +56,17 @@ struct Shared {
     cond: Condvar,
 }
 
-impl Shared {
-    fn on_sample(&self, sample: &CMSampleBuffer) {
+/// Receives what an SCStream delivers (on the stream's dispatch queue).
+pub(super) trait StreamSink: Send + Sync {
+    fn on_sample(&self, sample: &CMSampleBuffer, kind: SCStreamOutputType);
+    fn on_stop(&self, error: String);
+}
+
+impl StreamSink for Shared {
+    fn on_sample(&self, sample: &CMSampleBuffer, kind: SCStreamOutputType) {
+        if kind != SCStreamOutputType::Screen {
+            return;
+        }
         let status = frame_status(sample);
         let mut slot = self.slot.lock();
         match status {
@@ -98,45 +107,43 @@ fn frame_status(sample: &CMSampleBuffer) -> Option<(SCFrameStatus, Option<usize>
     })
 }
 
-struct OutputIvars {
-    shared: Arc<Shared>,
+pub(super) struct OutputIvars {
+    sink: Arc<dyn StreamSink>,
 }
 
 define_class!(
     #[unsafe(super(NSObject))]
     #[name = "RCMediaStreamOutput"]
     #[ivars = OutputIvars]
-    struct StreamOutput;
+    pub(super) struct StreamOutput;
 
     unsafe impl NSObjectProtocol for StreamOutput {}
 
     unsafe impl SCStreamOutput for StreamOutput {
         #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
         fn did_output(&self, _stream: &SCStream, sample: &CMSampleBuffer, kind: SCStreamOutputType) {
-            if kind == SCStreamOutputType::Screen {
-                self.ivars().shared.on_sample(sample);
-            }
+            self.ivars().sink.on_sample(sample, kind);
         }
     }
 
     unsafe impl SCStreamDelegate for StreamOutput {
         #[unsafe(method(stream:didStopWithError:))]
         fn did_stop(&self, _stream: &SCStream, error: &NSError) {
-            self.ivars().shared.on_stop(error.localizedDescription().to_string());
+            self.ivars().sink.on_stop(error.localizedDescription().to_string());
         }
     }
 );
 
 impl StreamOutput {
-    fn new(shared: Arc<Shared>) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(OutputIvars { shared });
+    pub(super) fn new(sink: Arc<dyn StreamSink>) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(OutputIvars { sink });
         unsafe { msg_send![super(this), init] }
     }
 }
 
 const SCK_USER_DECLINED: isize = -3801;
 
-fn sck_error(error: *mut NSError, what: &str) -> MediaError {
+pub(super) fn sck_error(error: *mut NSError, what: &str) -> MediaError {
     match unsafe { error.as_ref() } {
         Some(e) if e.code() == SCK_USER_DECLINED => MediaError::Permission("screen recording"),
         Some(e) => MediaError::Other(anyhow::anyhow!("{what}: {} ({})", e.localizedDescription(), e.code())),
@@ -144,7 +151,7 @@ fn sck_error(error: *mut NSError, what: &str) -> MediaError {
     }
 }
 
-fn shareable_content() -> Result<Retained<SCShareableContent>> {
+pub(super) fn shareable_content() -> Result<Retained<SCShareableContent>> {
     let (tx, rx) = mpsc::sync_channel(1);
     let handler = RcBlock::new(move |content: *mut SCShareableContent, error: *mut NSError| {
         let res = match unsafe { Retained::retain(content) } {
@@ -161,7 +168,7 @@ fn shareable_content() -> Result<Retained<SCShareableContent>> {
 }
 
 /// Runs an SCStream start/stop call and waits for its completion handler.
-fn wait_completion(what: &str, call: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>)) -> Result<()> {
+pub(super) fn wait_completion(what: &str, call: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>)) -> Result<()> {
     let (tx, rx) = mpsc::sync_channel(1);
     let what_owned = what.to_string();
     let handler = RcBlock::new(move |error: *mut NSError| {
