@@ -46,7 +46,12 @@ pub struct Permissions {
 
 impl Default for Permissions {
     fn default() -> Self {
-        Self { control: true, clipboard: true, files: true, audio: true }
+        Self {
+            control: true,
+            clipboard: true,
+            files: true,
+            audio: true,
+        }
     }
 }
 
@@ -292,7 +297,9 @@ pub struct SettingsPatch {
     pub auto_update: Option<bool>,
 }
 
-fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<Option<T>>, D::Error> {
     Option::<T>::deserialize(d).map(Some)
 }
 
@@ -552,7 +559,11 @@ pub struct VideoConfig {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
 pub enum SessionEvent {
     Status {
         status: SessionStatus,
@@ -643,9 +654,15 @@ pub struct SessionSnapshot {
     pub status: SessionStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sas: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "tagged_host")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "tagged_host"
+    )]
     pub host: Option<HostEvent>,
-    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "tagged_video")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "tagged_video"
+    )]
     pub video: Option<VideoConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<CloseCode>,
@@ -691,7 +708,11 @@ pub fn safe_display_name(name: &str) -> String {
     if collapsed.chars().count() > 64 {
         out.push('\u{2026}');
     }
-    if out.is_empty() { "Unknown".to_string() } else { out }
+    if out.is_empty() {
+        "Unknown".to_string()
+    } else {
+        out
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -724,7 +745,10 @@ pub struct HostFileEvent {
 }
 
 pub fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -744,13 +768,34 @@ mod tests {
     #[test]
     fn enums_use_contract_strings() {
         assert_eq!(serde_json::to_value(Os::Macos).unwrap(), json!("macos"));
-        assert_eq!(serde_json::to_value(PermissionState::NotNeeded).unwrap(), json!("not-needed"));
-        assert_eq!(serde_json::to_value(AuthMode::OneTimePassword).unwrap(), json!("one-time-password"));
-        assert_eq!(serde_json::to_value(AcceptIncoming::PasswordOnly).unwrap(), json!("password-only"));
-        assert_eq!(serde_json::to_value(CloseCode::HostKeyChanged).unwrap(), json!("host-key-changed"));
-        assert_eq!(serde_json::to_value(SessionStatus::AwaitingApproval).unwrap(), json!("awaiting-approval"));
-        assert_eq!(serde_json::to_value(PermissionKind::ScreenRecording).unwrap(), json!("screenRecording"));
-        assert_eq!(serde_json::to_value(DecodeMode::Webcodecs).unwrap(), json!("webcodecs"));
+        assert_eq!(
+            serde_json::to_value(PermissionState::NotNeeded).unwrap(),
+            json!("not-needed")
+        );
+        assert_eq!(
+            serde_json::to_value(AuthMode::OneTimePassword).unwrap(),
+            json!("one-time-password")
+        );
+        assert_eq!(
+            serde_json::to_value(AcceptIncoming::PasswordOnly).unwrap(),
+            json!("password-only")
+        );
+        assert_eq!(
+            serde_json::to_value(CloseCode::HostKeyChanged).unwrap(),
+            json!("host-key-changed")
+        );
+        assert_eq!(
+            serde_json::to_value(SessionStatus::AwaitingApproval).unwrap(),
+            json!("awaiting-approval")
+        );
+        assert_eq!(
+            serde_json::to_value(PermissionKind::ScreenRecording).unwrap(),
+            json!("screenRecording")
+        );
+        assert_eq!(
+            serde_json::to_value(DecodeMode::Webcodecs).unwrap(),
+            json!("webcodecs")
+        );
     }
 
     #[test]
@@ -764,23 +809,72 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(input[2], InputEvent::ReleaseAll);
-        let cmd: SessionCommand = serde_json::from_value(json!({ "t": "quality", "quality": "speed", "maxFps": 60 })).unwrap();
-        assert_eq!(cmd, SessionCommand::Quality { quality: Quality::Speed, max_fps: 60 });
-        let cmd: SessionCommand = serde_json::from_value(json!({ "t": "fetch-file", "path": "/a", "saveDir": "/b" })).unwrap();
-        assert_eq!(cmd, SessionCommand::FetchFile { path: "/a".into(), save_dir: Some("/b".into()) });
-        let cmd: SessionCommand = serde_json::from_value(json!({ "t": "send-files", "paths": ["/x"] })).unwrap();
-        assert_eq!(cmd, SessionCommand::SendFiles { paths: vec!["/x".into()], dest_dir: None });
+        let cmd: SessionCommand =
+            serde_json::from_value(json!({ "t": "quality", "quality": "speed", "maxFps": 60 }))
+                .unwrap();
+        assert_eq!(
+            cmd,
+            SessionCommand::Quality {
+                quality: Quality::Speed,
+                max_fps: 60
+            }
+        );
+        let cmd: SessionCommand =
+            serde_json::from_value(json!({ "t": "fetch-file", "path": "/a", "saveDir": "/b" }))
+                .unwrap();
+        assert_eq!(
+            cmd,
+            SessionCommand::FetchFile {
+                path: "/a".into(),
+                save_dir: Some("/b".into())
+            }
+        );
+        let cmd: SessionCommand =
+            serde_json::from_value(json!({ "t": "send-files", "paths": ["/x"] })).unwrap();
+        assert_eq!(
+            cmd,
+            SessionCommand::SendFiles {
+                paths: vec!["/x".into()],
+                dest_dir: None
+            }
+        );
 
-        let ev = SessionEvent::CursorShape { id: 1, width: 2, height: 3, hot_x: 4, hot_y: 5, png: "data:".into() };
+        let ev = SessionEvent::CursorShape {
+            id: 1,
+            width: 2,
+            height: 3,
+            hot_x: 4,
+            hot_y: 5,
+            png: "data:".into(),
+        };
         assert_eq!(
             serde_json::to_value(ev).unwrap(),
             json!({ "type": "cursor-shape", "id": 1, "width": 2, "height": 3, "hotX": 4, "hotY": 5, "png": "data:" })
         );
-        let ev = SessionEvent::Status { status: SessionStatus::Closed, sas: None, reason: None, code: Some(CloseCode::ClosedByMe) };
-        assert_eq!(serde_json::to_value(ev).unwrap(), json!({ "type": "status", "status": "closed", "code": "closed-by-me" }));
-        let ev = SessionEvent::DirListing { req: 1, path: "/".into(), entries: vec![], error: None };
+        let ev = SessionEvent::Status {
+            status: SessionStatus::Closed,
+            sas: None,
+            reason: None,
+            code: Some(CloseCode::ClosedByMe),
+        };
+        assert_eq!(
+            serde_json::to_value(ev).unwrap(),
+            json!({ "type": "status", "status": "closed", "code": "closed-by-me" })
+        );
+        let ev = SessionEvent::DirListing {
+            req: 1,
+            path: "/".into(),
+            entries: vec![],
+            error: None,
+        };
         assert_eq!(serde_json::to_value(ev).unwrap()["error"], Value::Null);
-        let ev = SessionEvent::Stats { fps: 30.0, kbps: 1.0, rtt_ms: 9.0, path: PathKind::Lan, encoder: "x".into() };
+        let ev = SessionEvent::Stats {
+            fps: 30.0,
+            kbps: 1.0,
+            rtt_ms: 9.0,
+            path: PathKind::Lan,
+            encoder: "x".into(),
+        };
         assert_eq!(serde_json::to_value(ev).unwrap()["rttMs"], json!(9.0));
     }
 
@@ -796,7 +890,12 @@ mod tests {
             auth_mode: AuthMode::Approved,
             fingerprint: "AB12 CD34 EF56 7890".into(),
         };
-        let video = VideoConfig { display: 1, width: 1920, height: 1080, codec: VideoCodec::H264 };
+        let video = VideoConfig {
+            display: 1,
+            width: 1920,
+            height: 1080,
+            codec: VideoCodec::H264,
+        };
         let snap = SessionSnapshot {
             session_id: "s".into(),
             device_id: "123456789".into(),
@@ -811,10 +910,19 @@ mod tests {
         assert_eq!(v["host"]["type"], json!("host"));
         assert_eq!(v["host"]["activeDisplay"], json!(1));
         assert_eq!(v["host"]["authMode"], json!("approved"));
-        assert_eq!(v["video"], json!({ "type": "video-config", "display": 1, "width": 1920, "height": 1080, "codec": "h264" }));
+        assert_eq!(
+            v["video"],
+            json!({ "type": "video-config", "display": 1, "width": 1920, "height": 1080, "codec": "h264" })
+        );
         assert!(v.get("sas").is_none());
-        assert_eq!(serde_json::to_value(SessionEvent::Host(host)).unwrap(), v["host"]);
-        assert_eq!(serde_json::to_value(SessionEvent::VideoConfig(video)).unwrap(), v["video"]);
+        assert_eq!(
+            serde_json::to_value(SessionEvent::Host(host)).unwrap(),
+            v["host"]
+        );
+        assert_eq!(
+            serde_json::to_value(SessionEvent::VideoConfig(video)).unwrap(),
+            v["video"]
+        );
     }
 
     #[test]
@@ -832,6 +940,9 @@ mod tests {
         let v = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(v["relayUrl"], Value::Null);
         assert_eq!(v["acceptIncoming"], json!("ask"));
-        assert_eq!(v["defaultPermissions"], json!({ "control": true, "clipboard": true, "files": true, "audio": true }));
+        assert_eq!(
+            v["defaultPermissions"],
+            json!({ "control": true, "clipboard": true, "files": true, "audio": true })
+        );
     }
 }

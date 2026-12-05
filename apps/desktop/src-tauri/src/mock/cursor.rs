@@ -11,7 +11,15 @@ pub struct CursorImage {
     pub png_data_url: String,
 }
 
-const ARROW: [(f64, f64); 7] = [(0.0, 0.0), (0.0, 16.0), (4.0, 12.5), (7.0, 19.0), (9.6, 18.0), (6.6, 11.6), (11.6, 11.6)];
+const ARROW: [(f64, f64); 7] = [
+    (0.0, 0.0),
+    (0.0, 16.0),
+    (4.0, 12.5),
+    (7.0, 19.0),
+    (9.6, 18.0),
+    (6.6, 11.6),
+    (11.6, 11.6),
+];
 const MARGIN: f64 = 1.5;
 const SCALE: u32 = 2;
 
@@ -50,7 +58,10 @@ pub fn arrow() -> CursorImage {
         height: h,
         hot_x: MARGIN.round() as u32,
         hot_y: MARGIN.round() as u32,
-        png_data_url: format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png)),
+        png_data_url: format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(png)
+        ),
     }
 }
 
@@ -99,10 +110,18 @@ mod tests {
     #[test]
     fn arrow_png() {
         let c = arrow();
-        assert!(c.png_data_url.starts_with("data:image/png;base64,iVBORw0KGgo"));
-        let bytes = base64::engine::general_purpose::STANDARD.decode(&c.png_data_url[22..]).unwrap();
+        assert!(
+            c.png_data_url
+                .starts_with("data:image/png;base64,iVBORw0KGgo")
+        );
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&c.png_data_url[22..])
+            .unwrap();
         let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
         let reader = decoder.read_info().unwrap();
-        assert_eq!((reader.info().width, reader.info().height), (c.width * 2, c.height * 2));
+        assert_eq!(
+            (reader.info().width, reader.info().height),
+            (c.width * 2, c.height * 2)
+        );
     }
 }

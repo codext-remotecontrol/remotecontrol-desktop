@@ -29,7 +29,10 @@ impl BackendError {
     pub const LOCKED: &'static str = "locked";
 
     pub fn new(code: &str, message: impl Into<String>) -> Self {
-        Self { code: code.to_string(), message: message.into() }
+        Self {
+            code: code.to_string(),
+            message: message.into(),
+        }
     }
 
     pub fn invalid_id(message: impl Into<String>) -> Self {
@@ -69,8 +72,12 @@ impl std::error::Error for BackendError {}
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppEvent {
     AppState(Box<AppState>),
-    IncomingRequest { request_id: String },
-    IncomingCancelled { request_id: String },
+    IncomingRequest {
+        request_id: String,
+    },
+    IncomingCancelled {
+        request_id: String,
+    },
     HostChat(HostChatEvent),
     HostFile(HostFileEvent),
     /// Something prevented sharing this computer (missing permission, Wayland); shown in the overlay and as a
@@ -114,7 +121,10 @@ impl SessionSink {
 
 impl fmt::Debug for SessionSink {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SessionSink").field("events", &self.events.id()).field("video", &self.video.id()).finish()
+        f.debug_struct("SessionSink")
+            .field("events", &self.events.id())
+            .field("video", &self.video.id())
+            .finish()
     }
 }
 
@@ -135,16 +145,44 @@ pub trait Backend: Send + Sync + 'static {
     async fn presence(&self, ids: Vec<String>) -> BackendResult<HashMap<String, Presence>>;
 
     /// Starts a viewer session and returns its id; the shell opens the session window.
-    async fn connect(&self, id: String, password: Option<String>, remember: bool) -> BackendResult<String>;
-    async fn session_attach(&self, session_id: String, sink: SessionSink) -> BackendResult<SessionSnapshot>;
-    async fn session_input(&self, session_id: String, events: Vec<InputEvent>) -> BackendResult<()>;
-    async fn session_command(&self, session_id: String, command: SessionCommand) -> BackendResult<()>;
-    async fn session_retry_with_password(&self, session_id: String, password: String, remember: bool) -> BackendResult<()>;
+    async fn connect(
+        &self,
+        id: String,
+        password: Option<String>,
+        remember: bool,
+    ) -> BackendResult<String>;
+    async fn session_attach(
+        &self,
+        session_id: String,
+        sink: SessionSink,
+    ) -> BackendResult<SessionSnapshot>;
+    async fn session_input(&self, session_id: String, events: Vec<InputEvent>)
+    -> BackendResult<()>;
+    async fn session_command(
+        &self,
+        session_id: String,
+        command: SessionCommand,
+    ) -> BackendResult<()>;
+    async fn session_retry_with_password(
+        &self,
+        session_id: String,
+        password: String,
+        remember: bool,
+    ) -> BackendResult<()>;
     async fn accept_host_key_change(&self, session_id: String) -> BackendResult<()>;
 
     async fn incoming_get(&self, request_id: String) -> BackendResult<IncomingRequest>;
-    async fn incoming_respond(&self, request_id: String, accept: bool, permissions: Option<Permissions>) -> BackendResult<()>;
-    async fn host_session_update(&self, session_id: String, permissions: Permissions) -> BackendResult<()>;
+    async fn incoming_respond(
+        &self,
+        request_id: String,
+        accept: bool,
+        permissions: Option<Permissions>,
+    ) -> BackendResult<()>;
+    async fn host_session_update(
+        &self,
+        session_id: String,
+        permissions: Permissions,
+    ) -> BackendResult<()>;
     async fn host_session_disconnect(&self, session_id: String) -> BackendResult<()>;
     async fn host_chat(&self, session_id: String, text: String) -> BackendResult<()>;
 
@@ -153,6 +191,8 @@ pub trait Backend: Send + Sync + 'static {
 
     /// Developer hooks (simulations). Real backends usually leave this unsupported.
     async fn debug_action(&self, action: &str) -> BackendResult<()> {
-        Err(BackendError::unsupported(format!("Unknown debug action: {action}")))
+        Err(BackendError::unsupported(format!(
+            "Unknown debug action: {action}"
+        )))
     }
 }

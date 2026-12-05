@@ -14,7 +14,9 @@ use tokio::io::AsyncBufReadExt;
 
 fn arg(name: &str) -> Option<String> {
     let args: Vec<String> = std::env::args().collect();
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1).cloned())
 }
 
 #[tokio::main]
@@ -36,18 +38,37 @@ async fn main() {
     let cfg = HostConfig {
         relay_url: relay.clone(),
         device_name: opts.device_name.clone(),
-        accept_mode: if std::env::args().any(|a| a == "--ask") { AcceptMode::Ask } else { AcceptMode::PasswordOnly },
+        accept_mode: if std::env::args().any(|a| a == "--ask") {
+            AcceptMode::Ask
+        } else {
+            AcceptMode::PasswordOnly
+        },
         permanent_password: arg("--password"),
         direct: match arg("--offer").and_then(|a| a.parse().ok()) {
-            Some(ip) => DirectConfig { gather_interfaces: false, extra_addrs: vec![ip], ..Default::default() },
-            None => DirectConfig { enabled: !std::env::args().any(|a| a == "--no-direct"), ..Default::default() },
+            Some(ip) => DirectConfig {
+                gather_interfaces: false,
+                extra_addrs: vec![ip],
+                ..Default::default()
+            },
+            None => DirectConfig {
+                enabled: !std::env::args().any(|a| a == "--no-direct"),
+                ..Default::default()
+            },
         },
         downloads_dir: downloads,
         ..Default::default()
     };
-    let host = HostService::start(identity, platform, cfg, Arc::new(|e| println!("event: {e:?}")));
+    let host = HostService::start(
+        identity,
+        platform,
+        cfg,
+        Arc::new(|e| println!("event: {e:?}")),
+    );
     println!("ID: {}", rc_proto::id::format_id(&host.device_id()));
-    println!("One-time password: {}", host.one_time_password().unwrap_or_default());
+    println!(
+        "One-time password: {}",
+        host.one_time_password().unwrap_or_default()
+    );
     println!("Relay: {relay}");
 
     let recorded = handles.clone();

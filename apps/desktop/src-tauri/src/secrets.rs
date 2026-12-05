@@ -22,7 +22,11 @@ pub struct Secrets {
 
 impl Secrets {
     pub fn new(data_dir: &Path) -> Self {
-        Self { fallback_path: data_dir.join("secrets.json"), use_fallback: AtomicBool::new(false), lock: Mutex::new(()) }
+        Self {
+            fallback_path: data_dir.join("secrets.json"),
+            use_fallback: AtomicBool::new(false),
+            lock: Mutex::new(()),
+        }
     }
 
     pub fn get(&self, account: &str) -> Option<String> {
@@ -80,7 +84,10 @@ impl Secrets {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = self.fallback_path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec(map).map_err(std::io::Error::other)?)?;
+        std::fs::write(
+            &tmp,
+            serde_json::to_vec(map).map_err(std::io::Error::other)?,
+        )?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -92,5 +99,9 @@ impl Secrets {
 
 /// Only Linux may fall back to the file (no Secret Service daemon, locked collection without a prompt).
 fn fallback_allowed(e: &keyring::Error) -> bool {
-    cfg!(target_os = "linux") && matches!(e, keyring::Error::NoStorageAccess(_) | keyring::Error::PlatformFailure(_))
+    cfg!(target_os = "linux")
+        && matches!(
+            e,
+            keyring::Error::NoStorageAccess(_) | keyring::Error::PlatformFailure(_)
+        )
 }

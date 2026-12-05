@@ -48,16 +48,26 @@ pub fn show_main(app: &AppHandle) {
 }
 
 #[cfg(target_os = "macos")]
-fn overlay_title_bar(builder: WebviewWindowBuilder<'_, tauri::Wry, AppHandle>) -> WebviewWindowBuilder<'_, tauri::Wry, AppHandle> {
-    builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true)
+fn overlay_title_bar(
+    builder: WebviewWindowBuilder<'_, tauri::Wry, AppHandle>,
+) -> WebviewWindowBuilder<'_, tauri::Wry, AppHandle> {
+    builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn overlay_title_bar(builder: WebviewWindowBuilder<'_, tauri::Wry, AppHandle>) -> WebviewWindowBuilder<'_, tauri::Wry, AppHandle> {
+fn overlay_title_bar(
+    builder: WebviewWindowBuilder<'_, tauri::Wry, AppHandle>,
+) -> WebviewWindowBuilder<'_, tauri::Wry, AppHandle> {
     builder
 }
 
-pub fn open_session(app: &AppHandle, session_id: &str, device_id: &str) -> tauri::Result<WebviewWindow> {
+pub fn open_session(
+    app: &AppHandle,
+    session_id: &str,
+    device_id: &str,
+) -> tauri::Result<WebviewWindow> {
     let label = session_label(session_id);
     if let Some(window) = app.get_webview_window(&label) {
         let _ = window.set_focus();
@@ -77,11 +87,17 @@ pub fn open_session(app: &AppHandle, session_id: &str, device_id: &str) -> tauri
     let session_id = session_id.to_string();
     window.on_window_event(move |event| {
         if let WindowEvent::Destroyed = event {
-            let Some(backend) = backend(&handle) else { return };
+            let Some(backend) = backend(&handle) else {
+                return;
+            };
             let session_id = session_id.clone();
             tauri::async_runtime::spawn(async move {
-                let _ = backend.session_command(session_id.clone(), SessionCommand::Disconnect).await;
-                let _ = backend.session_command(session_id, SessionCommand::Disconnect).await;
+                let _ = backend
+                    .session_command(session_id.clone(), SessionCommand::Disconnect)
+                    .await;
+                let _ = backend
+                    .session_command(session_id, SessionCommand::Disconnect)
+                    .await;
             });
         }
     });
@@ -112,7 +128,9 @@ pub fn open_incoming(app: &AppHandle, request_id: &str) {
             let request_id = request_id.to_string();
             window.on_window_event(move |event| {
                 if let WindowEvent::Destroyed = event {
-                    let Some(backend) = backend(&handle) else { return };
+                    let Some(backend) = backend(&handle) else {
+                        return;
+                    };
                     let request_id = request_id.clone();
                     tauri::async_runtime::spawn(async move {
                         let _ = backend.incoming_respond(request_id, false, None).await;
@@ -159,7 +177,9 @@ pub fn show_host_error(app: &AppHandle) {
 
 pub fn sync_host_overlay(app: &AppHandle, show: bool) {
     HOST_SESSIONS_VISIBLE.store(show, Ordering::Relaxed);
-    let lingering = OVERLAY_LINGER.lock().is_some_and(|until| until > Instant::now());
+    let lingering = OVERLAY_LINGER
+        .lock()
+        .is_some_and(|until| until > Instant::now());
     let show = show || lingering;
     match (show, app.get_webview_window(HOST_OVERLAY)) {
         (true, None) => {
@@ -182,7 +202,8 @@ fn overlay_position(app: &AppHandle) -> (f64, f64) {
         Ok(Some(monitor)) => {
             let scale = monitor.scale_factor();
             let area = monitor.work_area();
-            let x = area.position.x as f64 / scale + (area.size.width as f64 / scale - OVERLAY_WIDTH) / 2.0;
+            let x = area.position.x as f64 / scale
+                + (area.size.width as f64 / scale - OVERLAY_WIDTH) / 2.0;
             let y = area.position.y as f64 / scale + 8.0;
             (x.max(0.0), y.max(0.0))
         }

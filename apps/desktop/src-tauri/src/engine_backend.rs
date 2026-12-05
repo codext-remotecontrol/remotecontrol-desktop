@@ -28,7 +28,12 @@ fn convert<A: Serialize, B: DeserializeOwned>(value: &A) -> BackendResult<B> {
 }
 
 fn engine_permissions(p: Permissions) -> engine::Permissions {
-    engine::Permissions { control: p.control, clipboard: p.clipboard, files: p.files, audio: p.audio }
+    engine::Permissions {
+        control: p.control,
+        clipboard: p.clipboard,
+        files: p.files,
+        audio: p.audio,
+    }
 }
 
 fn permission_state(kind: rc_media::PermissionKind) -> PermissionState {
@@ -64,7 +69,10 @@ fn write_json<T: Serialize>(path: &Path, value: &T) {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?)?;
+        std::fs::write(
+            &tmp,
+            serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?,
+        )?;
         restrict_to_owner(&tmp)?;
         std::fs::rename(&tmp, path)
     })();
@@ -88,7 +96,9 @@ pub fn restrict_to_owner(path: &Path) -> std::io::Result<()> {
 /// Removes the address book of the development mock (fake devices) if an older build left it behind.
 fn remove_legacy_mock_state(data_dir: &Path) {
     let path = data_dir.join(LEGACY_MOCK_FILE);
-    let Ok(raw) = std::fs::read_to_string(&path) else { return };
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return;
+    };
     if crate::mock::store::SEEDS.iter().any(|s| raw.contains(s.id)) {
         match std::fs::remove_file(&path) {
             Ok(()) => tracing::info!("removed the development address book {}", path.display()),
@@ -109,7 +119,10 @@ struct Viewer {
 
 enum Internal {
     Host(engine::HostEvent),
-    Viewer { session_id: String, event: engine::SessionEvent },
+    Viewer {
+        session_id: String,
+        event: engine::SessionEvent,
+    },
     State,
 }
 
@@ -138,14 +151,16 @@ impl EngineBackend {
     pub fn new(shell: Arc<dyn Shell>, data_dir: PathBuf) -> Result<Self, String> {
         std::fs::create_dir_all(&data_dir).map_err(|e| format!("{}: {e}", data_dir.display()))?;
         remove_legacy_mock_state(&data_dir);
-        let identity = engine::Identity::load_or_create(&data_dir).map_err(|e| format!("identity: {e}"))?;
+        let identity =
+            engine::Identity::load_or_create(&data_dir).map_err(|e| format!("identity: {e}"))?;
         let known_hosts = engine::KnownHosts::load(&data_dir);
         let secrets = Secrets::new(&data_dir);
         let mut settings: Settings = read_json(&data_dir.join(SETTINGS_FILE)).unwrap_or_default();
         if settings.device_name.trim().is_empty() {
             settings.device_name = rc_media::device_name();
         }
-        let mut devices: Vec<SavedDevice> = read_json(&data_dir.join(DEVICES_FILE)).unwrap_or_default();
+        let mut devices: Vec<SavedDevice> =
+            read_json(&data_dir.join(DEVICES_FILE)).unwrap_or_default();
         devices.retain(|d| rc_proto::id::normalize_id(&d.id).as_deref() == Some(d.id.as_str()));
 
         let (tx, rx) = mpsc::unbounded_channel();
@@ -165,7 +180,11 @@ impl EngineBackend {
             host,
             known_hosts,
             secrets,
-            st: Mutex::new(St { settings, devices, viewers: HashMap::new() }),
+            st: Mutex::new(St {
+                settings,
+                devices,
+                viewers: HashMap::new(),
+            }),
             tx,
         });
         inner.save_settings();
@@ -176,7 +195,10 @@ impl EngineBackend {
 
 fn host_config(settings: &Settings, permanent_password: Option<String>) -> engine::HostConfig {
     engine::HostConfig {
-        relay_url: settings.relay_url.clone().unwrap_or_else(|| rc_proto::DEFAULT_RELAY.to_string()),
+        relay_url: settings
+            .relay_url
+            .clone()
+            .unwrap_or_else(|| rc_proto::DEFAULT_RELAY.to_string()),
         device_name: settings.device_name.clone(),
         accept_mode: match settings.accept_incoming {
             AcceptIncoming::Ask => engine::AcceptMode::Ask,
@@ -186,7 +208,10 @@ fn host_config(settings: &Settings, permanent_password: Option<String>) -> engin
         one_time_password: settings.one_time_password,
         permanent_password,
         default_permissions: engine_permissions(settings.default_permissions),
-        direct: engine::DirectConfig { enabled: settings.direct_connections, ..Default::default() },
+        direct: engine::DirectConfig {
+            enabled: settings.direct_connections,
+            ..Default::default()
+        },
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         ..Default::default()
     }
@@ -201,7 +226,12 @@ async fn event_loop(inner: std::sync::Weak<Inner>, mut rx: mpsc::UnboundedReceiv
 
 impl Inner {
     fn relay_url(&self) -> String {
-        self.st.lock().settings.relay_url.clone().unwrap_or_else(|| rc_proto::DEFAULT_RELAY.to_string())
+        self.st
+            .lock()
+            .settings
+            .relay_url
+            .clone()
+            .unwrap_or_else(|| rc_proto::DEFAULT_RELAY.to_string())
     }
 
     fn save_settings(&self) {
@@ -241,7 +271,11 @@ impl Inner {
             .viewers
             .iter()
             .filter(|(_, v)| !v.session.is_ended())
-            .map(|(id, v)| ViewerSessionInfo { session_id: id.clone(), device_id: v.device_id.clone(), name: v.name.clone() })
+            .map(|(id, v)| ViewerSessionInfo {
+                session_id: id.clone(),
+                device_id: v.device_id.clone(),
+                name: v.name.clone(),
+            })
             .collect();
         AppState {
             device_id: hs.device_id,
@@ -261,7 +295,8 @@ impl Inner {
     }
 
     fn emit_state(&self) {
-        self.shell.emit(AppEvent::AppState(Box::new(self.app_state())));
+        self.shell
+            .emit(AppEvent::AppState(Box::new(self.app_state())));
     }
 
     fn handle(&self, ev: Internal) {
@@ -275,24 +310,50 @@ impl Inner {
     fn handle_host(&self, e: engine::HostEvent) {
         use engine::HostEvent as H;
         match e {
-            H::StateChanged | H::IdChanged { .. } | H::SessionStarted(_) | H::SessionChanged(_) | H::SessionEnded { .. } => {
-                self.emit_state()
+            H::StateChanged
+            | H::IdChanged { .. }
+            | H::SessionStarted(_)
+            | H::SessionChanged(_)
+            | H::SessionEnded { .. } => self.emit_state(),
+            H::IncomingRequest { request_id } => {
+                self.shell.emit(AppEvent::IncomingRequest { request_id })
             }
-            H::IncomingRequest { request_id } => self.shell.emit(AppEvent::IncomingRequest { request_id }),
-            H::IncomingCancelled { request_id } => self.shell.emit(AppEvent::IncomingCancelled { request_id }),
-            H::SessionError { session_id, message } => {
-                self.shell.emit(AppEvent::HostError(HostErrorEvent { session_id: Some(session_id), message }))
+            H::IncomingCancelled { request_id } => {
+                self.shell.emit(AppEvent::IncomingCancelled { request_id })
             }
-            H::Chat { session_id, from, text, ts } => {
+            H::SessionError {
+                session_id,
+                message,
+            } => self.shell.emit(AppEvent::HostError(HostErrorEvent {
+                session_id: Some(session_id),
+                message,
+            })),
+            H::Chat {
+                session_id,
+                from,
+                text,
+                ts,
+            } => {
                 let from = match from {
                     engine::ChatFrom::Me => ChatFrom::Me,
                     engine::ChatFrom::Peer => ChatFrom::Peer,
                 };
-                self.shell.emit(AppEvent::HostChat(HostChatEvent { session_id, from, text, ts }))
+                self.shell.emit(AppEvent::HostChat(HostChatEvent {
+                    session_id,
+                    from,
+                    text,
+                    ts,
+                }))
             }
-            H::File { session_id, transfer } => {
+            H::File {
+                session_id,
+                transfer,
+            } => {
                 if let Ok(transfer) = convert(&transfer) {
-                    self.shell.emit(AppEvent::HostFile(HostFileEvent { session_id, transfer }));
+                    self.shell.emit(AppEvent::HostFile(HostFileEvent {
+                        session_id,
+                        transfer,
+                    }));
                 }
             }
         }
@@ -312,7 +373,10 @@ impl Inner {
                 drop(st);
                 self.emit_state();
             }
-            engine::SessionEvent::Status { status: engine::SessionStatus::Connected, .. } => {
+            engine::SessionEvent::Status {
+                status: engine::SessionStatus::Connected,
+                ..
+            } => {
                 self.record_connected(session_id);
                 self.emit_state();
             }
@@ -325,7 +389,9 @@ impl Inner {
     fn record_connected(&self, session_id: &str) {
         let (device_id, name, os, remember) = {
             let mut st = self.st.lock();
-            let Some(v) = st.viewers.get_mut(session_id) else { return };
+            let Some(v) = st.viewers.get_mut(session_id) else {
+                return;
+            };
             v.recorded = true;
             (v.device_id.clone(), v.name.clone(), v.os, v.remember.take())
         };
@@ -376,18 +442,30 @@ impl Inner {
             .ok_or_else(|| BackendError::not_found("This session does not exist"))
     }
 
-    fn attach_internal(self: &Arc<Self>, session_id: &str) -> BackendResult<engine::SessionSnapshot> {
+    fn attach_internal(
+        self: &Arc<Self>,
+        session_id: &str,
+    ) -> BackendResult<engine::SessionSnapshot> {
         let (session, sink) = {
             let st = self.st.lock();
-            let v = st.viewers.get(session_id).ok_or_else(|| BackendError::not_found("This session does not exist"))?;
+            let v = st
+                .viewers
+                .get(session_id)
+                .ok_or_else(|| BackendError::not_found("This session does not exist"))?;
             (v.session.clone(), v.sink.clone())
         };
         let tx = self.tx.clone();
         let id = session_id.to_string();
         let event_sink = sink.clone();
         let events: engine::EventSink = Arc::new(move |e: engine::SessionEvent| {
-            if matches!(e, engine::SessionEvent::Status { .. } | engine::SessionEvent::Host(_)) {
-                let _ = tx.send(Internal::Viewer { session_id: id.clone(), event: e.clone() });
+            if matches!(
+                e,
+                engine::SessionEvent::Status { .. } | engine::SessionEvent::Host(_)
+            ) {
+                let _ = tx.send(Internal::Viewer {
+                    session_id: id.clone(),
+                    event: e.clone(),
+                });
             }
             let current = event_sink.lock().clone();
             if let Some(s) = current {
@@ -404,7 +482,10 @@ impl Inner {
     }
 
     fn apply_host_config(&self) {
-        let cfg = host_config(&self.st.lock().settings, self.secrets.get(secrets::PERMANENT_PASSWORD));
+        let cfg = host_config(
+            &self.st.lock().settings,
+            self.secrets.get(secrets::PERMANENT_PASSWORD),
+        );
         if self.host.config() != cfg {
             self.host.set_config(cfg);
         }
@@ -442,14 +523,18 @@ impl Backend for EngineBackend {
         if let Some(name) = &patch.device_name {
             let name = name.trim();
             if name.is_empty() || name.chars().count() > 64 {
-                return Err(BackendError::invalid_argument("The device name must have 1 to 64 characters"));
+                return Err(BackendError::invalid_argument(
+                    "The device name must have 1 to 64 characters",
+                ));
             }
         }
         if let Some(Some(url)) = &patch.relay_url
             && !url.trim().is_empty()
             && engine::relay::normalize_relay_url(url.trim()).is_err()
         {
-            return Err(BackendError::invalid_argument("This is not a valid relay address"));
+            return Err(BackendError::invalid_argument(
+                "This is not a valid relay address",
+            ));
         }
         let settings = {
             let mut st = self.inner.st.lock();
@@ -464,7 +549,9 @@ impl Backend for EngineBackend {
 
     async fn refresh_one_time_password(&self) -> BackendResult<String> {
         if !self.inner.st.lock().settings.one_time_password {
-            return Err(BackendError::invalid_argument("The one-time password is turned off"));
+            return Err(BackendError::invalid_argument(
+                "The one-time password is turned off",
+            ));
         }
         let otp = self.inner.host.refresh_one_time_password();
         self.inner.emit_state();
@@ -479,7 +566,11 @@ impl Backend for EngineBackend {
             return Err(BackendError::invalid_argument("Use at least 6 characters"));
         }
         match &password {
-            Some(p) => self.inner.secrets.set(secrets::PERMANENT_PASSWORD, p).map_err(BackendError::internal)?,
+            Some(p) => self
+                .inner
+                .secrets
+                .set(secrets::PERMANENT_PASSWORD, p)
+                .map_err(BackendError::internal)?,
             None => self.inner.secrets.delete(secrets::PERMANENT_PASSWORD),
         }
         self.inner.host.set_permanent_password(password);
@@ -489,7 +580,11 @@ impl Backend for EngineBackend {
 
     async fn test_relay(&self, url: String) -> BackendResult<RelayTest> {
         let check = engine::relay::check(url.trim()).await;
-        Ok(RelayTest { ok: check.ok, latency_ms: check.latency_ms, error: check.error })
+        Ok(RelayTest {
+            ok: check.ok,
+            latency_ms: check.latency_ms,
+            error: check.error,
+        })
     }
 
     async fn request_permission(&self, kind: PermissionKind) -> BackendResult<()> {
@@ -509,11 +604,15 @@ impl Backend for EngineBackend {
     }
 
     async fn save_device(&self, request: SaveDeviceRequest) -> BackendResult<SavedDevice> {
-        let id = rc_proto::id::normalize_id(&request.id).ok_or_else(|| BackendError::invalid_id("This ID is not valid"))?;
+        let id = rc_proto::id::normalize_id(&request.id)
+            .ok_or_else(|| BackendError::invalid_id("This ID is not valid"))?;
         let account = secrets::device_account(&id);
         let has_password = match &request.password {
             Some(Some(pw)) if !pw.is_empty() => {
-                self.inner.secrets.set(&account, pw).map_err(BackendError::internal)?;
+                self.inner
+                    .secrets
+                    .set(&account, pw)
+                    .map_err(BackendError::internal)?;
                 Some(true)
             }
             Some(_) => {
@@ -540,7 +639,11 @@ impl Backend for EngineBackend {
                 }
             };
             let d = &mut st.devices[idx];
-            if let Some(name) = request.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) {
+            if let Some(name) = request
+                .name
+                .map(|n| n.trim().to_string())
+                .filter(|n| !n.is_empty())
+            {
                 d.name = name.chars().take(64).collect();
             }
             if let Some(h) = has_password {
@@ -572,18 +675,38 @@ impl Backend for EngineBackend {
     }
 
     async fn presence(&self, ids: Vec<String>) -> BackendResult<HashMap<String, Presence>> {
-        let ids: Vec<String> = ids.into_iter().filter_map(|i| rc_proto::id::normalize_id(&i)).collect();
+        let ids: Vec<String> = ids
+            .into_iter()
+            .filter_map(|i| rc_proto::id::normalize_id(&i))
+            .collect();
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
         let found = engine::relay::presence(&self.inner.relay_url(), &ids)
             .await
             .map_err(|e| BackendError::offline(e.to_string()))?;
-        Ok(found.into_iter().map(|(k, v)| (k, Presence { online: v.online, last_seen: v.last_seen })).collect())
+        Ok(found
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    k,
+                    Presence {
+                        online: v.online,
+                        last_seen: v.last_seen,
+                    },
+                )
+            })
+            .collect())
     }
 
-    async fn connect(&self, id: String, password: Option<String>, remember: bool) -> BackendResult<String> {
-        let id = rc_proto::id::normalize_id(&id).ok_or_else(|| BackendError::invalid_id("This ID is not valid"))?;
+    async fn connect(
+        &self,
+        id: String,
+        password: Option<String>,
+        remember: bool,
+    ) -> BackendResult<String> {
+        let id = rc_proto::id::normalize_id(&id)
+            .ok_or_else(|| BackendError::invalid_id("This ID is not valid"))?;
         let own = self.inner.host.device_id();
         if id == own {
             return Err(BackendError::invalid_id("This is the ID of this computer"));
@@ -594,10 +717,15 @@ impl Backend for EngineBackend {
         let password = password.filter(|p| !p.is_empty());
         let (settings, saved) = {
             let st = self.inner.st.lock();
-            (st.settings.clone(), st.devices.iter().find(|d| d.id == id).cloned())
+            (
+                st.settings.clone(),
+                st.devices.iter().find(|d| d.id == id).cloned(),
+            )
         };
         let stored = match (&password, &saved) {
-            (None, Some(d)) if d.has_password => self.inner.secrets.get(&secrets::device_account(&id)),
+            (None, Some(d)) if d.has_password => {
+                self.inner.secrets.get(&secrets::device_account(&id))
+            }
             _ => None,
         };
         let mut opts = engine::ViewerOptions::new(&self.inner.relay_url(), &id);
@@ -610,7 +738,9 @@ impl Backend for EngineBackend {
         opts.quality = convert(&settings.default_quality)?;
         let session = engine::ViewerSession::connect(opts, engine::Platform::system());
         let session_id = session.session_id().to_string();
-        let name = saved.map(|d| d.name).unwrap_or_else(|| rc_proto::id::format_id(&id));
+        let name = saved
+            .map(|d| d.name)
+            .unwrap_or_else(|| rc_proto::id::format_id(&id));
         self.inner.st.lock().viewers.insert(
             session_id.clone(),
             Viewer {
@@ -628,10 +758,17 @@ impl Backend for EngineBackend {
         Ok(session_id)
     }
 
-    async fn session_attach(&self, session_id: String, sink: SessionSink) -> BackendResult<SessionSnapshot> {
+    async fn session_attach(
+        &self,
+        session_id: String,
+        sink: SessionSink,
+    ) -> BackendResult<SessionSnapshot> {
         {
             let st = self.inner.st.lock();
-            let v = st.viewers.get(&session_id).ok_or_else(|| BackendError::not_found("This session does not exist"))?;
+            let v = st
+                .viewers
+                .get(&session_id)
+                .ok_or_else(|| BackendError::not_found("This session does not exist"))?;
             *v.sink.lock() = Some(sink);
         }
         let snapshot = self.inner.attach_internal(&session_id)?;
@@ -650,16 +787,25 @@ impl Backend for EngineBackend {
         })
     }
 
-    async fn session_input(&self, session_id: String, events: Vec<InputEvent>) -> BackendResult<()> {
+    async fn session_input(
+        &self,
+        session_id: String,
+        events: Vec<InputEvent>,
+    ) -> BackendResult<()> {
         let events: Vec<engine::InputEvent> = convert(&events)?;
         self.inner.viewer(&session_id)?.input(events);
         Ok(())
     }
 
-    async fn session_command(&self, session_id: String, command: SessionCommand) -> BackendResult<()> {
+    async fn session_command(
+        &self,
+        session_id: String,
+        command: SessionCommand,
+    ) -> BackendResult<()> {
         let session = self.inner.viewer(&session_id)?;
         if matches!(command, SessionCommand::Disconnect) {
-            let closed = session.is_ended() || session.snapshot().status == engine::SessionStatus::Closed;
+            let closed =
+                session.is_ended() || session.snapshot().status == engine::SessionStatus::Closed;
             if closed {
                 let removed = self.inner.st.lock().viewers.remove(&session_id);
                 if let Some(v) = removed {
@@ -676,7 +822,12 @@ impl Backend for EngineBackend {
         Ok(())
     }
 
-    async fn session_retry_with_password(&self, session_id: String, password: String, remember: bool) -> BackendResult<()> {
+    async fn session_retry_with_password(
+        &self,
+        session_id: String,
+        password: String,
+        remember: bool,
+    ) -> BackendResult<()> {
         let session = self.inner.viewer(&session_id)?;
         if let Some(v) = self.inner.st.lock().viewers.get_mut(&session_id) {
             v.remember = remember.then(|| password.clone());
@@ -702,16 +853,35 @@ impl Backend for EngineBackend {
         Ok(req)
     }
 
-    async fn incoming_respond(&self, request_id: String, accept: bool, permissions: Option<Permissions>) -> BackendResult<()> {
-        if self.inner.host.respond(&request_id, accept, permissions.map(engine_permissions)) {
+    async fn incoming_respond(
+        &self,
+        request_id: String,
+        accept: bool,
+        permissions: Option<Permissions>,
+    ) -> BackendResult<()> {
+        if self
+            .inner
+            .host
+            .respond(&request_id, accept, permissions.map(engine_permissions))
+        {
             Ok(())
         } else {
-            Err(BackendError::not_found("This request is no longer available"))
+            Err(BackendError::not_found(
+                "This request is no longer available",
+            ))
         }
     }
 
-    async fn host_session_update(&self, session_id: String, permissions: Permissions) -> BackendResult<()> {
-        if self.inner.host.set_permissions(&session_id, engine_permissions(permissions)) {
+    async fn host_session_update(
+        &self,
+        session_id: String,
+        permissions: Permissions,
+    ) -> BackendResult<()> {
+        if self
+            .inner
+            .host
+            .set_permissions(&session_id, engine_permissions(permissions))
+        {
             Ok(())
         } else {
             Err(BackendError::not_found("This session has ended"))
@@ -739,8 +909,14 @@ impl Backend for EngineBackend {
     }
 
     async fn shutdown(&self) {
-        let viewers: Vec<engine::ViewerSession> =
-            self.inner.st.lock().viewers.drain().map(|(_, v)| v.session).collect();
+        let viewers: Vec<engine::ViewerSession> = self
+            .inner
+            .st
+            .lock()
+            .viewers
+            .drain()
+            .map(|(_, v)| v.session)
+            .collect();
         for v in &viewers {
             v.disconnect();
         }
