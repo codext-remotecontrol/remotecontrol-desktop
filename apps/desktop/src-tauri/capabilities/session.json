@@ -16,6 +16,7 @@
     "window-state:default",
     "allow-get-settings",
     "allow-list-devices",
+    "allow-connect",
     "allow-session-attach",
     "allow-session-input",
     "allow-session-command",
