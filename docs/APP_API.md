@@ -147,10 +147,11 @@ type SessionEvent =
   | { type: 'status'; status: SessionStatus; sas?: string; reason?: string; code?: CloseCode }
   | { type: 'host'; name: string; os: Os; hostname: string; displays: DisplayInfo[]; activeDisplay: number; permissions: Permissions; authMode: AuthMode; fingerprint: string }
   | { type: 'video-config'; display: number; width: number; height: number; codec: 'h264' }
+  | { type: 'audio-config'; sampleRate: number; channels: number; codec: 'opus' }  // host has audio; packets arrive on the video channel
   | { type: 'cursor-pos'; x: number; y: number; visible: boolean }
   | { type: 'cursor-shape'; id: number; width: number; height: number; hotX: number; hotY: number; png: string } // png = data: URL
   | { type: 'cursor-ref'; id: number }
-  | { type: 'stats'; fps: number; kbps: number; rttMs: number; path: PathKind; encoder: string }
+  | { type: 'stats'; fps: number; kbps: number; rttMs: number /* decimal */; path: PathKind; encoder: string }
   | { type: 'permissions'; permissions: Permissions }
   | { type: 'chat'; from: 'me' | 'peer'; text: string; ts: number }
   | { type: 'clipboard'; direction: 'sent' | 'received'; kind: 'text' | 'image' }
@@ -161,7 +162,7 @@ type SessionEvent =
 type CloseCode = 'offline' | 'wrong-password' | 'locked-out' | 'denied' | 'password-required' | 'host-key-changed'
   | 'timeout' | 'version' | 'network' | 'peer-left' | 'closed-by-host' | 'closed-by-me'
 
-type SessionSnapshot = { sessionId: string; deviceId: string; status: SessionStatus; sas?: string; host?: Extract<SessionEvent, { type: 'host' }>; video?: Extract<SessionEvent, { type: 'video-config' }> }
+type SessionSnapshot = { sessionId: string; deviceId: string; status: SessionStatus; sas?: string; code?: CloseCode; reason?: string; host?: Extract<SessionEvent, { type: 'host' }>; video?: Extract<SessionEvent, { type: 'video-config' }> }
 ```
 
 Video channel (binary, little endian):
@@ -169,7 +170,12 @@ Video channel (binary, little endian):
 ```
 webcodecs mode: [u32 seq][u8 flags: bit0 = key][u8 0][u8 0][u8 0][u64 ts_us][H.264 Annex B ...]
 native mode:    [u32 seq][u8 flags: bit1 = i420][3 x u8 0][u64 ts_us][u32 width][u32 height][Y][U][V]
+audio:          [u32 seq][u8 flags: bit2 = opus][3 x u8 0][u64 ts_us][one Opus packet, 20 ms, 48 kHz]
 ```
+
+Audio is sent only while the viewer enabled it (`{t:'audio', enabled:true}`) and the host granted the audio permission.
+The UI decodes Opus with WebCodecs `AudioDecoder` and plays it with ~60 ms of jitter buffer; when `AudioDecoder` is
+missing it shows audio as unavailable.
 
 The UI acks nothing itself; Rust acks a frame when it hands it to the channel.
 
@@ -191,6 +197,7 @@ The UI acks nothing itself; Rust acks a frame when it hands it to the channel.
 | `incoming-cancelled` | `{ requestId }` (viewer gave up; the prompt window closes itself) |
 | `host-chat` | `{ sessionId; from: 'me' \| 'peer'; text; ts }` |
 | `host-file` | `{ sessionId; transfer: FileTransfer }` |
+| `host-error` | `{ sessionId: string \| null; message: string }` (e.g. screen can't be shared: missing permission, Wayland). The host overlay and a system notification show it. |
 
 ## Updates
 
