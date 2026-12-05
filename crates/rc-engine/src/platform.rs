@@ -124,7 +124,9 @@ impl Platform {
                     frame: 0,
                 }) as Box<dyn VideoEncoder>)
             }),
-            open_decoder: Arc::new(|| Ok(Box::new(SyntheticDecoder) as Box<dyn VideoDecoder>)),
+            open_decoder: Arc::new(|| {
+                Ok(Box::new(SyntheticDecoder::default()) as Box<dyn VideoDecoder>)
+            }),
             open_injector: Arc::new(move || {
                 Ok(Box::new(injector.clone()) as Box<dyn InputInjector>)
             }),
@@ -283,7 +285,10 @@ pub struct SyntheticFrameInfo {
 }
 
 pub fn synthetic_frame_info(annex_b: &[u8]) -> Option<SyntheticFrameInfo> {
-    if annex_b.len() < 33 || annex_b[..4] != [0, 0, 0, 1] {
+    if annex_b.len() != 33
+        || !matches!(annex_b.get(4), Some(0x65 | 0x41))
+        || annex_b[..4] != [0, 0, 0, 1]
+    {
         return None;
     }
     let u32_at = |i: usize| u32::from_le_bytes(annex_b[i..i + 4].try_into().unwrap());
@@ -298,13 +303,20 @@ pub fn synthetic_frame_info(annex_b: &[u8]) -> Option<SyntheticFrameInfo> {
     })
 }
 
-/// Turns a synthetic frame into a grey I420 picture of its size.
-struct SyntheticDecoder;
+/// Turns a synthetic frame into a grey I420 picture of its size. Real H.264 (from a host with a real screen) goes
+/// to the software decoder.
+#[derive(Default)]
+struct SyntheticDecoder {
+    real: Option<Box<dyn VideoDecoder>>,
+}
 
 impl VideoDecoder for SyntheticDecoder {
     fn decode(&mut self, annex_b: &[u8]) -> MResult<Option<DecodedFrame>> {
         let Some(info) = synthetic_frame_info(annex_b) else {
-            return Err(MediaError::Other(anyhow::anyhow!("not a synthetic frame")));
+            if self.real.is_none() {
+                self.real = Some(rc_media::open_decoder()?);
+            }
+            return self.real.as_mut().expect("opened above").decode(annex_b);
         };
         let (w, h) = (info.width.min(8192), info.height.min(8192));
         let luma = (w * h) as usize;

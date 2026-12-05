@@ -267,15 +267,20 @@ async fn connect(a: ConnectArgs) -> ExitCode {
     let frames = Arc::new(AtomicU64::new(0));
     let bytes = Arc::new(AtomicU64::new(0));
     let first = Arc::new(OnceLock::<Instant>::new());
+    let decoded = Arc::new(parking_lot::Mutex::new(None::<(u32, u32)>));
     let (ftx, mut frame_rx) = mpsc::unbounded_channel::<()>();
     {
         let frames = frames.clone();
         let bytes = bytes.clone();
         let first = first.clone();
+        let decoded = decoded.clone();
         session.attach(
             Arc::new(move |e| drop(etx.send(e))),
             Arc::new(move |buf: Vec<u8>| {
                 let _ = first.set(Instant::now());
+                if let Some(size) = video::parse_header(&buf).and_then(|h| h.size) {
+                    *decoded.lock() = Some(size);
+                }
                 frames.fetch_add(1, Ordering::Relaxed);
                 bytes.fetch_add(buf.len() as u64, Ordering::Relaxed);
                 let _ = ftx.send(());
@@ -285,6 +290,7 @@ async fn connect(a: ConnectArgs) -> ExitCode {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(a.timeout);
     let mut stats: Option<(f32, u32, f32, PathKind, String)> = None;
     let mut done_at: Option<Instant> = None;
+    let mut video_size = None;
     let code = loop {
         if let Some(t) = done_at {
             let have_rtt = stats.as_ref().is_some_and(|s| s.2 > 0.0);
@@ -317,6 +323,7 @@ async fn connect(a: ConnectArgs) -> ExitCode {
                     eprintln!("host: {} ({:?}), {} display(s), fingerprint {}", h.name, h.os, h.displays.len(), h.fingerprint)
                 }
                 Some(SessionEvent::Stats { fps, kbps, rtt_ms, path, encoder }) => stats = Some((fps, kbps, rtt_ms, path, encoder)),
+                Some(SessionEvent::VideoConfig(c)) => video_size = Some((c.width, c.height)),
                 Some(_) => {}
                 None => break 2,
             }
@@ -330,16 +337,29 @@ async fn connect(a: ConnectArgs) -> ExitCode {
             .unwrap_or_default()
             .as_secs_f64()
             .max(0.001);
-        let kbps = bytes.load(Ordering::Relaxed) as f64 * 8.0 / 1000.0 / secs;
-        let (rtt, path, encoder) = match &stats {
-            Some(s) => (s.2, s.3, s.4.clone()),
-            None => (0.0, PathKind::Relay, String::new()),
+        let (kbps, rtt, path, encoder) = match &stats {
+            Some(s) => (s.1, s.2, s.3, s.4.clone()),
+            None => (
+                (bytes.load(Ordering::Relaxed) as f64 * 8.0 / 1000.0 / secs) as u32,
+                0.0,
+                PathKind::Relay,
+                String::new(),
+            ),
         };
-        println!(
-            "frames={n} fps={:.1} kbps={kbps:.0} rtt_ms={rtt:.2} path={} encoder={encoder}",
+        let size = |s: Option<(u32, u32)>| {
+            s.map(|(w, h)| format!("{w}x{h}"))
+                .unwrap_or_else(|| "?".into())
+        };
+        let mut line = format!(
+            "frames={n} fps={:.1} kbps={kbps} rtt_ms={rtt:.2} path={} encoder={encoder} video={}",
             n as f64 / secs,
-            serde_path(path)
+            serde_path(path),
+            size(video_size),
         );
+        if a.native {
+            line.push_str(&format!(" decoded={}", size(*decoded.lock())));
+        }
+        println!("{line}");
     }
     session.disconnect();
     let _ = tokio::time::timeout(Duration::from_secs(3), session.wait_ended()).await;
