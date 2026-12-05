@@ -164,24 +164,27 @@ async fn viewer_reconnects_after_network_failure() {
 
     relay.kill_sessions();
     wait_status(&mut v, SessionStatus::Reconnecting).await;
-    wait_status(&mut v, SessionStatus::Connected).await;
-    let ended = next_matching(&mut host.events, T, "old session ended", |e| match e {
-        HostEvent::SessionEnded { session_id, reason } => {
-            Some((session_id.clone(), reason.clone()))
-        }
-        _ => None,
-    })
-    .await;
-    assert_eq!(ended.0, first);
-    assert_ne!(ended.1, "closed-by-viewer");
-    let second = next_matching(&mut host.events, T, "new session", |e| match e {
-        HostEvent::SessionStarted(s) => Some(s.session_id.clone()),
-        _ => None,
-    })
-    .await;
-    assert_ne!(first, second);
-    // video flows again with a key frame first
+    // the old link is gone: whatever video is queued came from the old session
     while v.video.try_recv().is_ok() {}
+    wait_status(&mut v, SessionStatus::Connected).await;
+    // The host sees the old session end and the new one start, in either order.
+    let (mut ended, mut second) = (None, None);
+    let deadline = tokio::time::Instant::now() + T;
+    while ended.is_none() || second.is_none() {
+        let e = tokio::time::timeout_at(deadline, host.events.recv())
+            .await
+            .unwrap_or_else(|_| panic!("ended {ended:?}, new session {second:?}"))
+            .expect("host events");
+        match e {
+            HostEvent::SessionEnded { session_id, reason } if session_id == first => {
+                ended = Some(reason)
+            }
+            HostEvent::SessionStarted(s) if s.session_id != first => second = Some(s.session_id),
+            _ => {}
+        }
+    }
+    assert_ne!(ended.as_deref(), Some("closed-by-viewer"));
+    // video flows again with a key frame first
     let f = next_frame(&mut v).await;
     assert!(video::parse_header(&f).unwrap().key);
     assert_eq!(v.session.snapshot().status, SessionStatus::Connected);
