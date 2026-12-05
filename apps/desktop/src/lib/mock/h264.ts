@@ -349,7 +349,13 @@ export class H264TestEncoder {
     this.frameNum = (frameNum + 1) % (1 << LOG2_MAX_FRAME_NUM)
     if (key) this.idrPicId = (this.idrPicId + 1) % 65536
     if (prev === null) {
-      this.prev = { width: frame.width, height: frame.height, y: frame.y.slice(), u: frame.u.slice(), v: frame.v.slice() }
+      this.prev = {
+        width: frame.width,
+        height: frame.height,
+        y: frame.y.slice(),
+        u: frame.u.slice(),
+        v: frame.v.slice(),
+      }
     } else {
       prev.y.set(frame.y)
       prev.u.set(frame.u)

@@ -1,7 +1,17 @@
 import type { ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 
-export function Group({ title, footer, children, className }: { title?: ReactNode; footer?: ReactNode; children: ReactNode; className?: string }) {
+export function Group({
+  title,
+  footer,
+  children,
+  className,
+}: {
+  title?: ReactNode
+  footer?: ReactNode
+  children: ReactNode
+  className?: string
+}) {
   return (
     <div className={cn('mb-5', className)}>
       {title && <h3 className="px-1 pb-1.5 text-xs font-semibold text-muted-foreground">{title}</h3>}
@@ -27,7 +37,13 @@ export function Row({
   stacked?: boolean
 }) {
   return (
-    <div className={cn('flex gap-4 px-3.5 py-2.5', stacked ? 'flex-col items-stretch gap-2' : 'min-h-[44px] items-center', className)}>
+    <div
+      className={cn(
+        'flex gap-4 px-3.5 py-2.5',
+        stacked ? 'flex-col items-stretch gap-2' : 'min-h-[44px] items-center',
+        className,
+      )}
+    >
       <div className="min-w-0 flex-1">
         <label htmlFor={htmlFor} className="block text-sm">
           {label}

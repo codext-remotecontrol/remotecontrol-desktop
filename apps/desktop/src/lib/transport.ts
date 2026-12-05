@@ -20,7 +20,7 @@ async function tauriTransport(): Promise<Transport> {
     isTauri: true,
     invoke: (cmd, args) => core.invoke(cmd, args),
     listen: async (name, cb) => event.listen(name, (e) => cb(e.payload as never)),
-    channel: <T,>(onmessage: (m: T) => void) => {
+    channel: <T>(onmessage: (m: T) => void) => {
       const ch = new core.Channel<T>()
       ch.onmessage = onmessage
       return ch

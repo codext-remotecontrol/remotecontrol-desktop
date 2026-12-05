@@ -27,7 +27,9 @@ const KEYFRAME_THROTTLE_MS = 400
 const MAX_QUEUE = 60
 
 export function webCodecsAvailable(): boolean {
-  return typeof window !== 'undefined' && 'VideoDecoder' in window && 'EncodedVideoChunk' in window
+  if (typeof window === 'undefined') return false
+  if (new URLSearchParams(window.location.search).get('decode') === 'native') return false
+  return 'VideoDecoder' in window && 'EncodedVideoChunk' in window
 }
 
 export class VideoPipeline {
@@ -76,12 +78,11 @@ export class VideoPipeline {
   }
 
   attachCanvas(canvas: HTMLCanvasElement | null) {
-    if (canvas === this.canvas) return
+    if (!canvas || canvas === this.canvas) return
     this.gl?.destroy()
     this.gl = null
     this.ctx2d = null
     this.canvas = canvas
-    if (!canvas) return
     if (this.mode === 'native') {
       try {
         this.gl = new I420Renderer(canvas)

@@ -6,21 +6,119 @@ type AnyCanvas = HTMLCanvasElement | OffscreenCanvas
 export type DirtyRect = { x: number; y: number; w: number; h: number }
 
 const CODE: [string, string][][] = [
-  [['kw', 'pub async fn '], ['fn', 'connect'], ['p', '(&self, id: &'], ['ty', 'str'], ['p', ') -> '], ['ty', 'Result'], ['p', '<'], ['ty', 'Session'], ['p', '> {']],
-  [['p', '    let '], ['id', 'id'], ['p', ' = '], ['fn', 'normalize_id'], ['p', '(id).'], ['fn', 'ok_or'], ['p', '('], ['ty', 'Error'], ['p', '::InvalidId)?;']],
-  [['p', '    let '], ['id', 'relay'], ['p', ' = self.relay.'], ['fn', 'open'], ['p', '(&id).'], ['kw', 'await'], ['p', '?;']],
-  [['p', '    let '], ['id', 'hello'], ['p', ' = '], ['ty', 'ViewerHandshake'], ['p', '::'], ['fn', 'start'], ['p', '(self.info(), None);']],
+  [
+    ['kw', 'pub async fn '],
+    ['fn', 'connect'],
+    ['p', '(&self, id: &'],
+    ['ty', 'str'],
+    ['p', ') -> '],
+    ['ty', 'Result'],
+    ['p', '<'],
+    ['ty', 'Session'],
+    ['p', '> {'],
+  ],
+  [
+    ['p', '    let '],
+    ['id', 'id'],
+    ['p', ' = '],
+    ['fn', 'normalize_id'],
+    ['p', '(id).'],
+    ['fn', 'ok_or'],
+    ['p', '('],
+    ['ty', 'Error'],
+    ['p', '::InvalidId)?;'],
+  ],
+  [
+    ['p', '    let '],
+    ['id', 'relay'],
+    ['p', ' = self.relay.'],
+    ['fn', 'open'],
+    ['p', '(&id).'],
+    ['kw', 'await'],
+    ['p', '?;'],
+  ],
+  [
+    ['p', '    let '],
+    ['id', 'hello'],
+    ['p', ' = '],
+    ['ty', 'ViewerHandshake'],
+    ['p', '::'],
+    ['fn', 'start'],
+    ['p', '(self.info(), None);'],
+  ],
   [['cm', '    // Try LAN and Tailscale first, keep the relay as fallback']],
-  [['p', '    let '], ['id', 'path'], ['p', ' = '], ['fn', 'race_direct'], ['p', '(&relay, '], ['num', '1500'], ['p', ').'], ['kw', 'await'], ['p', ';']],
-  [['p', '    '], ['kw', 'match '], ['id', 'path'], ['p', ' {']],
-  [['p', '        '], ['ty', 'Some'], ['p', '(link) => '], ['fn', 'tracing::info!'], ['p', '('], ['str', '"direct {}"'], ['p', ', link.kind),']],
-  [['p', '        '], ['ty', 'None'], ['p', ' => '], ['fn', 'tracing::info!'], ['p', '('], ['str', '"relay"'], ['p', '),']],
+  [
+    ['p', '    let '],
+    ['id', 'path'],
+    ['p', ' = '],
+    ['fn', 'race_direct'],
+    ['p', '(&relay, '],
+    ['num', '1500'],
+    ['p', ').'],
+    ['kw', 'await'],
+    ['p', ';'],
+  ],
+  [
+    ['p', '    '],
+    ['kw', 'match '],
+    ['id', 'path'],
+    ['p', ' {'],
+  ],
+  [
+    ['p', '        '],
+    ['ty', 'Some'],
+    ['p', '(link) => '],
+    ['fn', 'tracing::info!'],
+    ['p', '('],
+    ['str', '"direct {}"'],
+    ['p', ', link.kind),'],
+  ],
+  [
+    ['p', '        '],
+    ['ty', 'None'],
+    ['p', ' => '],
+    ['fn', 'tracing::info!'],
+    ['p', '('],
+    ['str', '"relay"'],
+    ['p', '),'],
+  ],
   [['p', '    }']],
-  [['p', '    '], ['ty', 'Ok'], ['p', '('], ['ty', 'Session'], ['p', '::'], ['fn', 'new'], ['p', '(id, relay, path))']],
+  [
+    ['p', '    '],
+    ['ty', 'Ok'],
+    ['p', '('],
+    ['ty', 'Session'],
+    ['p', '::'],
+    ['fn', 'new'],
+    ['p', '(id, relay, path))'],
+  ],
   [['p', '}']],
   [['p', '']],
-  [['kw', 'fn '], ['fn', 'frame_budget'], ['p', '(fps: '], ['ty', 'u32'], ['p', ') -> '], ['ty', 'Duration'], ['p', ' {']],
-  [['p', '    '], ['ty', 'Duration'], ['p', '::'], ['fn', 'from_micros'], ['p', '('], ['num', '1_000_000'], ['p', ' / fps.'], ['fn', 'max'], ['p', '('], ['num', '1'], ['p', ') '], ['kw', 'as '], ['ty', 'u64'], ['p', ')']],
+  [
+    ['kw', 'fn '],
+    ['fn', 'frame_budget'],
+    ['p', '(fps: '],
+    ['ty', 'u32'],
+    ['p', ') -> '],
+    ['ty', 'Duration'],
+    ['p', ' {'],
+  ],
+  [
+    ['p', '    '],
+    ['ty', 'Duration'],
+    ['p', '::'],
+    ['fn', 'from_micros'],
+    ['p', '('],
+    ['num', '1_000_000'],
+    ['p', ' / fps.'],
+    ['fn', 'max'],
+    ['p', '('],
+    ['num', '1'],
+    ['p', ') '],
+    ['kw', 'as '],
+    ['ty', 'u64'],
+    ['p', ')'],
+  ],
   [['p', '}']],
 ]
 
@@ -198,16 +296,16 @@ export class DesktopScene {
   }
 
   private get chartRect() {
-    return { x: this.p(990), y: this.p(150), w: this.p(400), h: this.p(270) }
+    return { x: this.p(990), y: this.p(190), w: this.p(400), h: this.p(230) }
   }
 
   private drawBackWindow() {
     const { ctx } = this
     const r = this.chartRect
     const x = r.x - this.p(20)
-    const y = r.y - this.p(40)
+    const y = r.y - this.p(80)
     const w = r.w + this.p(40)
-    const h = this.p(560)
+    const h = this.p(540)
     const bar = this.windowFrame(x, y, w, h, false, 'Activity')
     ctx.font = `600 ${this.p(13)}px -apple-system, "Segoe UI", Inter, sans-serif`
     ctx.fillStyle = '#1d1d1f'
@@ -384,17 +482,69 @@ export class DesktopScene {
       ctx.strokeStyle = 'rgba(255,255,255,0.4)'
       ctx.lineWidth = 1
       ctx.stroke()
-      const apps = ['#0a84ff', '#30d158', '#ff9f0a', '#ff375f', '#5e5ce6', '#64d2ff', '#1f1f24', '#ffd60a']
+      const apps = ['#0a84ff', '#30d158', '#ff9f0a', '#ff375f', '#5e5ce6', '#64d2ff', '#2c2c30', '#ffd60a']
       const size = this.p(48)
       const gap = (dockW - apps.length * size) / (apps.length + 1)
       apps.forEach((c, i) => {
         const ax = dx + gap + i * (size + gap)
-        rr(ctx, ax, dy + (dockH - size) / 2, size, size, this.p(11))
+        const ay = dy + (dockH - size) / 2
+        rr(ctx, ax, ay, size, size, this.p(11))
         ctx.fillStyle = c
         ctx.fill()
-        ctx.fillStyle = 'rgba(255,255,255,0.85)'
-        rr(ctx, ax + size * 0.3, dy + (dockH - size) / 2 + size * 0.3, size * 0.4, size * 0.4, this.p(4))
-        ctx.fill()
+        ctx.fillStyle = 'rgba(255,255,255,0.92)'
+        ctx.strokeStyle = 'rgba(255,255,255,0.92)'
+        ctx.lineWidth = this.p(3)
+        const cx = ax + size / 2
+        const cy = ay + size / 2
+        const u = size / 6
+        ctx.beginPath()
+        switch (i % 8) {
+          case 0:
+            ctx.arc(cx, cy, u * 1.6, 0, Math.PI * 2)
+            ctx.stroke()
+            ctx.beginPath()
+            ctx.moveTo(cx - u * 0.6, cy + u * 0.6)
+            ctx.lineTo(cx + u * 0.9, cy - u * 0.9)
+            ctx.stroke()
+            break
+          case 1:
+            rr(ctx, cx - u * 1.7, cy - u * 1.2, u * 3.4, u * 2.4, u * 0.5)
+            ctx.stroke()
+            break
+          case 2:
+            ctx.moveTo(cx - u * 1.6, cy + u * 1.2)
+            ctx.lineTo(cx, cy - u * 1.5)
+            ctx.lineTo(cx + u * 1.6, cy + u * 1.2)
+            ctx.closePath()
+            ctx.fill()
+            break
+          case 3:
+            ctx.arc(cx, cy, u * 1.5, 0, Math.PI * 2)
+            ctx.fill()
+            break
+          case 4:
+            for (let k = -1; k <= 1; k++) ctx.fillRect(cx - u * 1.6, cy + k * u * 1.1 - u * 0.3, u * 3.2, u * 0.6)
+            break
+          case 5:
+            ctx.moveTo(cx - u * 1.6, cy)
+            ctx.quadraticCurveTo(cx, cy - u * 2.4, cx + u * 1.6, cy)
+            ctx.quadraticCurveTo(cx, cy + u * 2.4, cx - u * 1.6, cy)
+            ctx.fill()
+            break
+          case 6:
+            ctx.font = `600 ${Math.round(u * 2)}px ui-monospace, Menlo, monospace`
+            ctx.textAlign = 'center'
+            ctx.textBaseline = 'middle'
+            ctx.fillText('>_', cx, cy)
+            ctx.textAlign = 'left'
+            break
+          default:
+            rr(ctx, cx - u * 1.4, cy - u * 1.6, u * 2.8, u * 3.2, u * 0.4)
+            ctx.fill()
+            ctx.fillStyle = c
+            ctx.fillRect(cx - u * 0.9, cy - u * 0.8, u * 1.8, u * 0.35)
+            ctx.fillRect(cx - u * 0.9, cy, u * 1.8, u * 0.35)
+        }
       })
     }
   }

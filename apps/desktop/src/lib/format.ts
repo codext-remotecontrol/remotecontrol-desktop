@@ -9,7 +9,11 @@ export function formatRelative(ts: number, locale: Locale, now = Date.now()): st
   if (abs < 22 * 3600) return rtf.format(Math.round(diff / 3600), 'hour')
   if (abs < 6 * 86400) return rtf.format(Math.round(diff / 86400), 'day')
   if (abs < 30 * 86400) return rtf.format(Math.round(diff / (7 * 86400)), 'week')
-  return new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', year: abs > 300 * 86400 ? 'numeric' : undefined }).format(ts)
+  return new Intl.DateTimeFormat(locale, {
+    day: 'numeric',
+    month: 'short',
+    year: abs > 300 * 86400 ? 'numeric' : undefined,
+  }).format(ts)
 }
 
 export function formatBytes(n: number, locale: Locale): string {

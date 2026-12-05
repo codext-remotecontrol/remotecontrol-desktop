@@ -5,6 +5,7 @@ import type {
   DirEntry,
   FileTransfer,
   HostEvent,
+  Os,
   Permissions,
   Quality,
   SessionEvent,
@@ -29,6 +30,8 @@ export type SessionState = {
   closeCode?: CloseCode
   reason?: string
   host?: HostEvent
+  savedName?: string
+  savedOs?: Os | null
   video?: VideoConfigEvent
   stats?: StatsEvent
   local?: PipelineStats
@@ -74,6 +77,7 @@ export const useSession = create<SessionState>(() => ({
 }))
 
 export function applySnapshot(s: SessionSnapshot) {
+  const prev = useSession.getState()
   useSession.setState({
     sessionId: s.sessionId,
     deviceId: s.deviceId,
@@ -82,7 +86,7 @@ export function applySnapshot(s: SessionSnapshot) {
     host: s.host,
     video: s.video,
     permissions: s.host?.permissions,
-    everConnected: s.status === 'connected',
+    everConnected: prev.everConnected || s.status === 'connected',
   })
 }
 

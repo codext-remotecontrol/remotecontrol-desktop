@@ -1,5 +1,17 @@
 import { useState, type ReactNode } from 'react'
-import { Ban, Clock, CloudOff, KeyRound, LogOut, PlugZap, ShieldAlert, TimerOff, Unplug, UserX, WifiOff } from 'lucide-react'
+import {
+  Ban,
+  Clock,
+  CloudOff,
+  KeyRound,
+  LogOut,
+  PlugZap,
+  ShieldAlert,
+  TimerOff,
+  Unplug,
+  UserX,
+  WifiOff,
+} from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -63,8 +75,10 @@ function OverlayCard({ actions, t }: { actions: OverlayActions; t: TFn }) {
   const host = useSession((s) => s.host)
   const deviceId = useSession((s) => s.deviceId)
   const everConnected = useSession((s) => s.everConnected)
-  const name = host?.name ?? (deviceId ? formatId(deviceId) : '')
-  const os = host?.os
+  const savedName = useSession((s) => s.savedName)
+  const savedOs = useSession((s) => s.savedOs)
+  const name = host?.name ?? savedName ?? (deviceId ? formatId(deviceId) : '')
+  const os = host?.os ?? savedOs ?? undefined
 
   if (status === 'connected') {
     return (
@@ -107,7 +121,10 @@ function OverlayCard({ actions, t }: { actions: OverlayActions; t: TFn }) {
         </div>
         <div className="mx-auto mt-4 flex w-fit items-center gap-2 rounded-full bg-white/8 px-3 py-1 text-xs text-white/60">
           <span className="relative inline-flex size-1.5">
-            <span className="absolute inset-0 rounded-full bg-[#ffd60a]" style={{ animation: 'rc-pulse-ring 1.6s ease-out infinite' }} />
+            <span
+              className="absolute inset-0 rounded-full bg-[#ffd60a]"
+              style={{ animation: 'rc-pulse-ring 1.6s ease-out infinite' }}
+            />
             <span className="relative size-1.5 rounded-full bg-[#ffd60a]" />
           </span>
           {name}
@@ -146,7 +163,11 @@ function OverlayCard({ actions, t }: { actions: OverlayActions; t: TFn }) {
           <Button variant="secondary" onClick={actions.closeWindow} autoFocus>
             {t('common.cancel')}
           </Button>
-          <Button variant="outline" className="bg-transparent text-[#ff9f0a] shadow-[0_0_0_1px_rgb(255_159_10/0.45)] hover:bg-[#ff9f0a]/10" onClick={actions.trustNewKey}>
+          <Button
+            variant="outline"
+            className="bg-transparent text-[#ff9f0a] shadow-[0_0_0_1px_rgb(255_159_10/0.45)] hover:bg-[#ff9f0a]/10"
+            onClick={actions.trustNewKey}
+          >
             {t('session.trustNewKey')}
           </Button>
         </Actions>
@@ -248,15 +269,30 @@ function Actions({ children }: { children: ReactNode }) {
 }
 
 function IconTile({ children, tone }: { children: ReactNode; tone: 'error' | 'warning' | 'neutral' }) {
-  const color = tone === 'error' ? 'text-[#ff6961] bg-[#ff453a]/14' : tone === 'warning' ? 'text-[#ffb340] bg-[#ff9f0a]/14' : 'text-white/80 bg-white/10'
-  return <div className={`mb-4 inline-flex size-12 items-center justify-center rounded-[14px] [&_svg]:size-6 ${color}`}>{children}</div>
+  const color =
+    tone === 'error'
+      ? 'text-[#ff6961] bg-[#ff453a]/14'
+      : tone === 'warning'
+        ? 'text-[#ffb340] bg-[#ff9f0a]/14'
+        : 'text-white/80 bg-white/10'
+  return (
+    <div className={`mb-4 inline-flex size-12 items-center justify-center rounded-[14px] [&_svg]:size-6 ${color}`}>
+      {children}
+    </div>
+  )
 }
 
 function Pulse({ os }: { os: Parameters<typeof DeviceTile>[0]['os'] }) {
   return (
     <div className="relative mb-5 inline-flex size-16 items-center justify-center">
-      <span className="absolute inset-0 rounded-[20px] border border-white/25" style={{ animation: 'rc-pulse-ring 2s cubic-bezier(0.2,0.6,0.3,1) infinite' }} />
-      <span className="absolute inset-0 rounded-[20px] border border-white/20" style={{ animation: 'rc-pulse-ring 2s cubic-bezier(0.2,0.6,0.3,1) 0.66s infinite' }} />
+      <span
+        className="absolute inset-0 rounded-[20px] border border-white/25"
+        style={{ animation: 'rc-pulse-ring 2s cubic-bezier(0.2,0.6,0.3,1) infinite' }}
+      />
+      <span
+        className="absolute inset-0 rounded-[20px] border border-white/20"
+        style={{ animation: 'rc-pulse-ring 2s cubic-bezier(0.2,0.6,0.3,1) 0.66s infinite' }}
+      />
       <DeviceTile os={os} size="xl" className="bg-white/10 text-white" />
     </div>
   )

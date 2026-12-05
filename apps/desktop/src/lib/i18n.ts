@@ -15,6 +15,7 @@ const en = {
   'header.updating': 'Updating…',
   'header.settings': 'Settings',
 
+  'main.loadError': 'RemoteControl could not start',
   'main.thisComputer': 'This computer',
   'main.yourId': 'Your ID',
   'main.copyId': 'Copy ID',
@@ -89,7 +90,7 @@ const en = {
   'perm.accessibility': 'Accessibility',
   'perm.accessibilityWhy': 'So others can use your mouse and keyboard.',
   'perm.request': 'Allow…',
-  'perm.openSettings': 'Open Settings',
+  'perm.openSettings': 'Open System Settings',
   'perm.granted': 'Allowed',
   'perm.later': 'Not now',
 
@@ -132,7 +133,8 @@ const en = {
   'security.permanentIsSet': 'Set',
   'security.permanentNotSet': 'Not set',
   'security.permanentTitle': 'Permanent password',
-  'security.permanentBody': 'Anyone with this password can connect without your approval. Use it only for your own computers.',
+  'security.permanentBody':
+    'Anyone with this password can connect without your approval. Use it only for your own computers.',
   'security.newPassword': 'New password',
   'security.confirmPassword': 'Confirm password',
   'security.mismatch': 'The passwords do not match.',
@@ -260,6 +262,7 @@ const en = {
   'stats.encoder': 'Encoder',
   'stats.decoder': 'Decoder',
   'stats.decode': 'Decode time',
+  'stats.drawn': 'drawn',
   'stats.resolution': 'Resolution',
   'stats.decoderHw': 'WebCodecs',
   'stats.decoderNative': 'Native',
@@ -362,6 +365,7 @@ const de: Record<MessageKey, string> = {
   'header.updating': 'Wird aktualisiert …',
   'header.settings': 'Einstellungen',
 
+  'main.loadError': 'RemoteControl konnte nicht starten',
   'main.thisComputer': 'Dieser Computer',
   'main.yourId': 'Ihre ID',
   'main.copyId': 'ID kopieren',
@@ -436,7 +440,7 @@ const de: Record<MessageKey, string> = {
   'perm.accessibility': 'Bedienungshilfen',
   'perm.accessibilityWhy': 'Damit andere Maus und Tastatur verwenden können.',
   'perm.request': 'Erlauben …',
-  'perm.openSettings': 'Einstellungen öffnen',
+  'perm.openSettings': 'Systemeinstellungen öffnen',
   'perm.granted': 'Erlaubt',
   'perm.later': 'Später',
 
@@ -468,7 +472,8 @@ const de: Record<MessageKey, string> = {
   'security.accept.off': 'Aus',
   'security.acceptHint.ask':
     'Personen ohne Passwort senden eine Anfrage, die Sie nach dem Vergleich eines Codes bestätigen.',
-  'security.acceptHint.password-only': 'Nur Personen mit Ihrem Einmal- oder dauerhaften Passwort können sich verbinden.',
+  'security.acceptHint.password-only':
+    'Nur Personen mit Ihrem Einmal- oder dauerhaften Passwort können sich verbinden.',
   'security.acceptHint.off': 'Niemand kann sich mit diesem Computer verbinden.',
   'security.otp': 'Einmalpasswort',
   'security.otpHint': 'Für eine Sitzung weitergeben, danach ein neues anfordern.',
@@ -610,6 +615,7 @@ const de: Record<MessageKey, string> = {
   'stats.encoder': 'Encoder',
   'stats.decoder': 'Decoder',
   'stats.decode': 'Dekodierzeit',
+  'stats.drawn': 'gezeichnet',
   'stats.resolution': 'Auflösung',
   'stats.decoderHw': 'WebCodecs',
   'stats.decoderNative': 'Nativ',

@@ -10,7 +10,7 @@ export const NAL_AUD = 9
 export function splitAnnexB(buf: Uint8Array): Nal[] {
   const starts: { at: number; len: number }[] = []
   const n = buf.length
-  for (let i = 0; i + 2 < n; ) {
+  for (let i = 0; i + 2 < n;) {
     if (buf[i + 2] > 1) {
       i += 3
       continue

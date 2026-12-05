@@ -33,7 +33,7 @@ export function SidePanel({
           animate={{ x: 0, opacity: 1 }}
           exit={{ x: 24, opacity: 0 }}
           transition={{ type: 'spring', stiffness: 460, damping: 38 }}
-          className="absolute top-2.5 right-2.5 bottom-2.5 z-30 flex w-[320px] flex-col overflow-hidden rounded-[18px] text-white material-dark"
+          className="absolute top-[62px] right-2.5 bottom-2.5 z-30 flex w-[320px] flex-col overflow-hidden rounded-[18px] text-white material-dark"
           onKeyDown={(e) => {
             if (e.key === 'Escape') {
               e.stopPropagation()
@@ -136,7 +136,8 @@ function TransferRow({ tr, name, onCancel }: { tr: FileTransfer; name: string; o
   const pct = tr.size > 0 ? Math.min(100, (tr.transferred / tr.size) * 100) : tr.status === 'done' ? 100 : 0
   const active = tr.status === 'active' || tr.status === 'waiting'
   let detail: ReactNode
-  if (tr.status === 'active') detail = t('files.of', { done: formatBytes(tr.transferred, locale), total: formatBytes(tr.size, locale) })
+  if (tr.status === 'active')
+    detail = t('files.of', { done: formatBytes(tr.transferred, locale), total: formatBytes(tr.size, locale) })
   else if (tr.status === 'waiting') detail = t('files.waiting')
   else if (tr.status === 'done') detail = `${formatBytes(tr.size, locale)} · ${t('files.done')}`
   else if (tr.status === 'failed') detail = tr.error ? `${t('files.failed')}: ${tr.error}` : t('files.failed')
@@ -146,7 +147,11 @@ function TransferRow({ tr, name, onCancel }: { tr: FileTransfer; name: string; o
       <span
         className={cn(
           'inline-flex size-8 shrink-0 items-center justify-center rounded-[9px]',
-          tr.status === 'failed' ? 'bg-[#ff453a]/15 text-[#ff6961]' : tr.status === 'done' ? 'bg-[#30d158]/15 text-[#6ee391]' : 'bg-white/8 text-white/75',
+          tr.status === 'failed'
+            ? 'bg-[#ff453a]/15 text-[#ff6961]'
+            : tr.status === 'done'
+              ? 'bg-[#30d158]/15 text-[#6ee391]'
+              : 'bg-white/8 text-white/75',
         )}
       >
         {tr.direction === 'upload' ? <ArrowUp className="size-4" /> : <ArrowDown className="size-4" />}
@@ -157,8 +162,17 @@ function TransferRow({ tr, name, onCancel }: { tr: FileTransfer; name: string; o
           {tr.direction === 'upload' ? t('files.upload', { name }) : t('files.download', { name })} · {detail}
         </div>
         {active && (
-          <div className="mt-1.5 h-[3px] overflow-hidden rounded-full bg-white/10" role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}>
-            <div className="h-full rounded-full bg-[#2b8cff] transition-[width] duration-200" style={{ width: `${pct}%` }} />
+          <div
+            className="mt-1.5 h-[3px] overflow-hidden rounded-full bg-white/10"
+            role="progressbar"
+            aria-valuenow={Math.round(pct)}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          >
+            <div
+              className="h-full rounded-full bg-[#2b8cff] transition-[width] duration-200"
+              style={{ width: `${pct}%` }}
+            />
           </div>
         )}
       </div>
@@ -215,12 +229,21 @@ function ChatPanel({ onClose, onSend }: { onClose: () => void; onSend: (text: st
               const prev = chat[i - 1]
               const grouped = prev && prev.from === m.from && m.ts - prev.ts < 60_000
               return (
-                <li key={i} className={cn('flex flex-col', m.from === 'me' ? 'items-end' : 'items-start', !grouped && i > 0 && 'mt-2')}>
+                <li
+                  key={i}
+                  className={cn(
+                    'flex flex-col',
+                    m.from === 'me' ? 'items-end' : 'items-start',
+                    !grouped && i > 0 && 'mt-2',
+                  )}
+                >
                   {!grouped && <span className="mb-1 px-1 text-[10px] text-white/35 tabular">{time(m.ts)}</span>}
                   <span
                     className={cn(
                       'max-w-[240px] rounded-[16px] px-3 py-1.5 text-[13px] leading-[18px] break-words whitespace-pre-wrap select-text',
-                      m.from === 'me' ? 'rounded-br-[6px] bg-[#2b8cff] text-white' : 'rounded-bl-[6px] bg-white/12 text-white',
+                      m.from === 'me'
+                        ? 'rounded-br-[6px] bg-[#2b8cff] text-white'
+                        : 'rounded-bl-[6px] bg-white/12 text-white',
                     )}
                   >
                     {m.text}

@@ -35,10 +35,21 @@ export function DeviceTile({
   size?: 'sm' | 'md' | 'lg' | 'xl'
   className?: string
 }) {
-  const box = { sm: 'size-7 rounded-[8px]', md: 'size-9 rounded-[10px]', lg: 'size-11 rounded-[12px]', xl: 'size-16 rounded-[18px]' }[size]
+  const box = {
+    sm: 'size-7 rounded-[8px]',
+    md: 'size-9 rounded-[10px]',
+    lg: 'size-11 rounded-[12px]',
+    xl: 'size-16 rounded-[18px]',
+  }[size]
   const icon = { sm: 'size-3.5', md: 'size-[18px]', lg: 'size-5', xl: 'size-7' }[size]
   return (
-    <span className={cn('relative inline-flex shrink-0 items-center justify-center bg-fill-strong text-foreground/80', box, className)}>
+    <span
+      className={cn(
+        'relative inline-flex shrink-0 items-center justify-center bg-fill-strong text-foreground/80',
+        box,
+        className,
+      )}
+    >
       <OsGlyph os={os} className={icon} />
       {online != null && (
         <span
@@ -65,7 +76,10 @@ export function StatusDot({ tone, className }: { tone: DotTone; className?: stri
   return (
     <span className={cn('relative inline-flex size-2 shrink-0', className)} aria-hidden>
       {tone === 'connecting' && (
-        <span className={cn('absolute inset-0 rounded-full', color)} style={{ animation: 'rc-pulse-ring 1.4s ease-out infinite' }} />
+        <span
+          className={cn('absolute inset-0 rounded-full', color)}
+          style={{ animation: 'rc-pulse-ring 1.4s ease-out infinite' }}
+        />
       )}
       <span className={cn('relative inline-flex size-2 rounded-full', color)} />
     </span>
@@ -90,7 +104,11 @@ export function IconButton({
   size = 'icon-sm',
   shortcut,
   ...props
-}: React.ComponentProps<typeof Button> & { label: string; side?: 'top' | 'bottom' | 'left' | 'right'; shortcut?: string }) {
+}: React.ComponentProps<typeof Button> & {
+  label: string
+  side?: 'top' | 'bottom' | 'left' | 'right'
+  shortcut?: string
+}) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -143,7 +161,13 @@ export function Spinner({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 16 16" className={cn('size-4 animate-spin', className)} aria-hidden>
       <circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" strokeOpacity="0.2" strokeWidth="1.75" />
-      <path d="M14.25 8A6.25 6.25 0 0 0 8 1.75" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+      <path
+        d="M14.25 8A6.25 6.25 0 0 0 8 1.75"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+      />
     </svg>
   )
 }
@@ -189,12 +213,24 @@ export function Segmented<T extends string>({
 }
 
 export function LogoMark({ className }: { className?: string }) {
+  const id = React.useId()
   return (
-    <svg viewBox="0 0 64 64" className={cn('size-5', className)} aria-hidden>
-      <rect x="2" y="2" width="60" height="60" rx="14" fill="var(--logo-bg, #0a6cf0)" />
-      <rect x="13" y="16" width="38" height="27" rx="5" fill="#fff" />
-      <path d="M30 25v24.5l5.6-5.4 3.7 8.4 4.3-1.9-3.7-8.3h7.9z" fill="var(--logo-bg, #0a6cf0)" stroke="var(--logo-bg, #0a6cf0)" strokeWidth="5" strokeLinejoin="round" />
-      <path d="M30 25v24.5l5.6-5.4 3.7 8.4 4.3-1.9-3.7-8.3h7.9z" fill="#fff" />
+    <svg viewBox="100 100 824 824" className={cn('size-5', className)} aria-hidden>
+      <defs>
+        <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#2E8CFF" />
+          <stop offset="1" stopColor="#0A5BDB" />
+        </linearGradient>
+      </defs>
+      <rect x="100" y="100" width="824" height="824" rx="186" fill={`url(#${id})`} />
+      <rect x="226" y="246" width="572" height="408" rx="70" fill="#fff" />
+      <path
+        d="M420 320 V716 L518 623 L584 768 L656 736 L590 593 H726 Z"
+        fill="#0A62E6"
+        stroke="#fff"
+        strokeWidth="34"
+        strokeLinejoin="round"
+      />
     </svg>
   )
 }

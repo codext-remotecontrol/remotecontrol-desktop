@@ -41,7 +41,10 @@ export function Header({ onOpenSettings }: { onOpenSettings: () => void }) {
             {phase === 'available' ? t('header.update', { version }) : t('header.updating')}
             {phase === 'downloading' && progress != null && (
               <span className="absolute inset-x-0 bottom-0 h-[2px] bg-primary/20">
-                <span className="block h-full bg-primary transition-[width]" style={{ width: `${Math.round(progress * 100)}%` }} />
+                <span
+                  className="block h-full bg-primary transition-[width]"
+                  style={{ width: `${Math.round(progress * 100)}%` }}
+                />
               </span>
             )}
           </motion.button>

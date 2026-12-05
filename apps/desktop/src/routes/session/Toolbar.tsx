@@ -28,6 +28,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Kbd, Segmented } from '@/components/common'
 import { formatBitrate } from '@/lib/format'
+import { formatId } from '@/lib/id'
 import { releaseComboLabel } from '@/lib/input/keys'
 import type { ScaleMode } from '@/lib/input/coords'
 import { isMac } from '@/lib/platform'
@@ -131,7 +132,17 @@ export function Toolbar({ actions, fullscreen }: { actions: ToolbarActions; full
 
 type MenuProps = { onOpenChange: (o: boolean) => void }
 
-function ToolbarContent({ actions, fullscreen, menuProps, t }: { actions: ToolbarActions; fullscreen: boolean; menuProps: MenuProps; t: TFn }) {
+function ToolbarContent({
+  actions,
+  fullscreen,
+  menuProps,
+  t,
+}: {
+  actions: ToolbarActions
+  fullscreen: boolean
+  menuProps: MenuProps
+  t: TFn
+}) {
   const host = useSession((s) => s.host)
   const deviceId = useSession((s) => s.deviceId)
   const video = useSession((s) => s.video)
@@ -143,9 +154,12 @@ function ToolbarContent({ actions, fullscreen, menuProps, t }: { actions: Toolba
   const permissions = useSession((s) => s.permissions)
   const unread = useSession((s) => s.unread)
   const panel = useSession((s) => s.panel)
-  const activeTransfers = useSession((s) => Object.values(s.transfers).filter((x) => x.status === 'active' || x.status === 'waiting').length)
+  const activeTransfers = useSession(
+    (s) => Object.values(s.transfers).filter((x) => x.status === 'active' || x.status === 'waiting').length,
+  )
   const connected = useSession((s) => s.status === 'connected')
-  const name = host?.name ?? deviceId
+  const savedName = useSession((s) => s.savedName)
+  const name = host?.name ?? savedName ?? formatId(deviceId)
   const displays = host?.displays ?? []
   const noControl = permissions ? !permissions.control : false
 
@@ -171,7 +185,10 @@ function ToolbarContent({ actions, fullscreen, menuProps, t }: { actions: Toolba
         </Tip>
         <DropdownMenuContent align="start" className="min-w-[240px]">
           <DropdownMenuLabel className="text-xs text-muted-foreground">{t('tb.displays')}</DropdownMenuLabel>
-          <DropdownMenuRadioGroup value={String(video?.display ?? host?.activeDisplay ?? '')} onValueChange={(v) => actions.selectDisplay(Number(v))}>
+          <DropdownMenuRadioGroup
+            value={String(video?.display ?? host?.activeDisplay ?? '')}
+            onValueChange={(v) => actions.selectDisplay(Number(v))}
+          >
             {displays.map((d) => (
               <DropdownMenuRadioItem key={d.id} value={String(d.id)} className="py-1.5">
                 <div className="flex flex-col">
@@ -240,7 +257,13 @@ function ToolbarContent({ actions, fullscreen, menuProps, t }: { actions: Toolba
       </Popover>
       <Sep />
       <Tip label={noControl ? t('tb.noControl', { name }) : t('tb.viewOnly')}>
-        <TbButton aria-label={t('tb.viewOnly')} aria-pressed={viewOnly || noControl} pressed={viewOnly || noControl} onClick={actions.toggleViewOnly} disabled={noControl}>
+        <TbButton
+          aria-label={t('tb.viewOnly')}
+          aria-pressed={viewOnly || noControl}
+          pressed={viewOnly || noControl}
+          onClick={actions.toggleViewOnly}
+          disabled={noControl}
+        >
           <Eye />
         </TbButton>
       </Tip>
@@ -258,13 +281,23 @@ function ToolbarContent({ actions, fullscreen, menuProps, t }: { actions: Toolba
       <KeyboardPopover actions={actions} menuProps={menuProps} name={name} hostOs={host?.os} t={t} />
       <Sep />
       <Tip label={t('tb.files')}>
-        <TbButton aria-label={t('tb.files')} pressed={panel === 'files'} aria-pressed={panel === 'files'} onClick={() => actions.togglePanel('files')}>
+        <TbButton
+          aria-label={t('tb.files')}
+          pressed={panel === 'files'}
+          aria-pressed={panel === 'files'}
+          onClick={() => actions.togglePanel('files')}
+        >
           <FolderUp />
           <Badge n={activeTransfers} />
         </TbButton>
       </Tip>
       <Tip label={t('tb.chat')}>
-        <TbButton aria-label={unread ? `${t('tb.chat')}, ${t('chat.unread', { n: unread })}` : t('tb.chat')} pressed={panel === 'chat'} aria-pressed={panel === 'chat'} onClick={() => actions.togglePanel('chat')}>
+        <TbButton
+          aria-label={unread ? `${t('tb.chat')}, ${t('chat.unread', { n: unread })}` : t('tb.chat')}
+          pressed={panel === 'chat'}
+          aria-pressed={panel === 'chat'}
+          onClick={() => actions.togglePanel('chat')}
+        >
           <MessageCircle />
           <Badge n={unread} />
         </TbButton>
@@ -272,7 +305,10 @@ function ToolbarContent({ actions, fullscreen, menuProps, t }: { actions: Toolba
       <Sep />
       <StatsChip menuProps={menuProps} t={t} />
       <Tip label={fullscreen ? t('tb.exitFullscreen') : t('tb.fullscreen')}>
-        <TbButton aria-label={fullscreen ? t('tb.exitFullscreen') : t('tb.fullscreen')} onClick={actions.toggleFullscreen}>
+        <TbButton
+          aria-label={fullscreen ? t('tb.exitFullscreen') : t('tb.fullscreen')}
+          onClick={actions.toggleFullscreen}
+        >
           {fullscreen ? <Minimize /> : <Maximize />}
         </TbButton>
       </Tip>
@@ -337,7 +373,9 @@ function KeyboardPopover({
             .split('\u0000')
             .flatMap((part, i) => (i === 0 ? [part] : [<Kbd key={i}>{releaseComboLabel(isMac)}</Kbd>, part]))}
         </p>
-        <p className="mt-1 text-xs leading-[16px] text-muted-foreground">{t('kb.system', { examples: systemExamples })}</p>
+        <p className="mt-1 text-xs leading-[16px] text-muted-foreground">
+          {t('kb.system', { examples: systemExamples })}
+        </p>
         <div className="mt-3 text-xs font-semibold text-muted-foreground">{t('kb.send', { name })}</div>
         <div className="mt-1.5 flex flex-wrap gap-1.5">
           {combos.map((c) => (
@@ -372,15 +410,20 @@ function StatsChip({ menuProps, t }: { menuProps: MenuProps; t: TFn }) {
   const locale = useApp((s) => s.locale)
   const connected = useSession((s) => s.status === 'connected')
   if (!connected || !stats) return null
-  const fps = local && local.fps > 0 ? local.fps : stats.fps
+  const fps = stats.fps
   const rows: [string, ReactNode][] = [
     [t('stats.latency'), `${stats.rttMs} ms`],
-    [t('stats.fps'), `${fps} fps`],
+    [t('stats.fps'), local && local.fps > 0 ? `${fps} fps · ${local.fps} ${t('stats.drawn')}` : `${fps} fps`],
     [t('stats.bitrate'), formatBitrate(stats.kbps, locale)],
     [t('stats.resolution'), video ? `${video.width} × ${video.height}` : '-'],
     [t('stats.path'), t(`path.${stats.path}`)],
     [t('stats.encoder'), stats.encoder],
-    [t('stats.decoder'), local ? `${t(local.mode === 'webcodecs' ? 'stats.decoderHw' : 'stats.decoderNative')}${local.codec ? ` · ${local.codec}` : ''}` : '-'],
+    [
+      t('stats.decoder'),
+      local
+        ? `${t(local.mode === 'webcodecs' ? 'stats.decoderHw' : 'stats.decoderNative')}${local.codec ? ` · ${local.codec}` : ''}`
+        : '-',
+    ],
     [t('stats.decode'), local && local.decodeMs > 0 ? `${local.decodeMs.toFixed(1)} ms` : '-'],
     [t('stats.encryption'), t('stats.encryptionValue')],
   ]
@@ -396,7 +439,12 @@ function StatsChip({ menuProps, t }: { menuProps: MenuProps; t: TFn }) {
             <span className="tabular">{fps} fps</span>
             <span className="text-white/35">·</span>
             <span className="tabular">{stats.rttMs} ms</span>
-            <span className={cn('rounded-[5px] px-1.5 py-px text-[10px] font-semibold tracking-[0.02em] uppercase', PATH_TONE[stats.path])}>
+            <span
+              className={cn(
+                'rounded-[5px] px-1.5 py-px text-[10px] font-semibold tracking-[0.02em] uppercase',
+                PATH_TONE[stats.path],
+              )}
+            >
               {t(`path.${stats.path}`)}
             </span>
           </button>
@@ -465,4 +513,3 @@ function Badge({ n }: { n: number }) {
 function Sep() {
   return <span className="mx-1 h-4 w-px bg-white/14" aria-hidden />
 }
-

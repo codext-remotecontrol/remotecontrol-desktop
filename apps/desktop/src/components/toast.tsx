@@ -10,7 +10,10 @@ let nextId = 1
 export function toast(text: string, tone: Toast['tone'] = 'default') {
   const id = nextId++
   useToasts.setState((s) => ({ items: [...s.items.filter((t) => t.text !== text), { id, text, tone }].slice(-3) }))
-  setTimeout(() => useToasts.setState((s) => ({ items: s.items.filter((t) => t.id !== id) })), tone === 'error' ? 4500 : 1800)
+  setTimeout(
+    () => useToasts.setState((s) => ({ items: s.items.filter((t) => t.id !== id) })),
+    tone === 'error' ? 4500 : 1800,
+  )
 }
 
 export function Toaster({ className }: { className?: string }) {

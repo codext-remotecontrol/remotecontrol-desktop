@@ -3,7 +3,7 @@ import { Clipboard, FolderUp, MousePointer2, Volume2 } from 'lucide-react'
 import { motion } from 'motion/react'
 import { Button } from '@/components/ui/button'
 import { DeviceTile, Spinner } from '@/components/common'
-import { api, listen } from '@/lib/api'
+import { api, lateUnlisten, listen } from '@/lib/api'
 import { formatId } from '@/lib/id'
 import { closeWindow, isMac, setWindowTitle } from '@/lib/platform'
 import { isTauri } from '@/lib/transport'
@@ -38,15 +38,16 @@ export default function IncomingPrompt({ requestId }: { requestId: string }) {
         setTimeout(() => alive && setArmed(true), ARM_DELAY_MS)
       })
       .catch(() => alive && setGone('missing'))
-    let off: (() => void) | undefined
-    void listen('incoming-cancelled', (p) => {
-      if (p.requestId !== requestId) return
-      setGone('withdrawn')
-      setTimeout(() => void closeWindow(), 1400)
-    }).then((fn) => (off = fn))
+    const off = lateUnlisten(
+      listen('incoming-cancelled', (p) => {
+        if (p.requestId !== requestId) return
+        setGone('withdrawn')
+        setTimeout(() => void closeWindow(), 1400)
+      }),
+    )
     return () => {
       alive = false
-      off?.()
+      off()
     }
   }, [requestId])
 
@@ -72,7 +73,12 @@ export default function IncomingPrompt({ requestId }: { requestId: string }) {
     return () => window.removeEventListener('keydown', onKey)
   })
 
-  const toggles: { key: keyof Permissions; icon: typeof Clipboard; label: 'perms.controlShort' | 'perms.clipboardShort' | 'perms.filesShort' | 'perms.audioShort'; full: 'perms.control' | 'perms.clipboard' | 'perms.files' | 'perms.audio' }[] = [
+  const toggles: {
+    key: keyof Permissions
+    icon: typeof Clipboard
+    label: 'perms.controlShort' | 'perms.clipboardShort' | 'perms.filesShort' | 'perms.audioShort'
+    full: 'perms.control' | 'perms.clipboard' | 'perms.files' | 'perms.audio'
+  }[] = [
     { key: 'control', icon: MousePointer2, label: 'perms.controlShort', full: 'perms.control' },
     { key: 'clipboard', icon: Clipboard, label: 'perms.clipboardShort', full: 'perms.clipboard' },
     { key: 'files', icon: FolderUp, label: 'perms.filesShort', full: 'perms.files' },
@@ -84,7 +90,9 @@ export default function IncomingPrompt({ requestId }: { requestId: string }) {
       <div data-tauri-drag-region className={cn('shrink-0', isMac && isTauri ? 'h-8' : 'h-3')} />
       {gone ? (
         <div className="flex flex-1 flex-col items-center justify-center px-8 pb-8 text-center">
-          <p className="text-sm font-semibold">{t(gone === 'withdrawn' ? 'incoming.withdrawn' : 'incoming.notFound')}</p>
+          <p className="text-sm font-semibold">
+            {t(gone === 'withdrawn' ? 'incoming.withdrawn' : 'incoming.notFound')}
+          </p>
           {gone === 'missing' && (
             <Button className="mt-4" variant="secondary" onClick={() => void closeWindow()}>
               {t('common.close')}
@@ -110,7 +118,9 @@ export default function IncomingPrompt({ requestId }: { requestId: string }) {
             <DeviceTile os={req.viewerOs} size="lg" />
             <div className="min-w-0">
               <h1 className="truncate text-[15px] leading-5 font-semibold">{req.viewerName}</h1>
-              <p className="text-[13px] leading-[18px] text-muted-foreground">{t(perms.control ? 'incoming.wants' : 'incoming.wantsView')}</p>
+              <p className="text-[13px] leading-[18px] text-muted-foreground">
+                {t(perms.control ? 'incoming.wants' : 'incoming.wantsView')}
+              </p>
               {req.viewerDeviceId && (
                 <p className="mt-px text-xs text-tertiary tabular">
                   ID {formatId(req.viewerDeviceId)} · {t(`os.${req.viewerOs}`)}
@@ -145,7 +155,9 @@ export default function IncomingPrompt({ requestId }: { requestId: string }) {
                     onClick={() => setPerms({ ...perms, [key]: !on })}
                     className={cn(
                       'flex h-[54px] flex-col items-center justify-center gap-1 rounded-[10px] text-[11px] font-medium outline-none transition-colors duration-150 focus-visible:ring-[3px] focus-visible:ring-ring/60',
-                      on ? 'bg-primary/12 text-primary dark:bg-primary/20' : 'bg-fill text-muted-foreground line-through decoration-1 hover:bg-fill-strong',
+                      on
+                        ? 'bg-primary/12 text-primary dark:bg-primary/20'
+                        : 'bg-fill text-muted-foreground line-through decoration-1 hover:bg-fill-strong',
                     )}
                   >
                     <Icon className="size-4" strokeWidth={1.9} />
@@ -156,10 +168,21 @@ export default function IncomingPrompt({ requestId }: { requestId: string }) {
             </div>
           </fieldset>
           <div className="mt-auto flex items-center justify-end gap-2 pt-4">
-            <Button type="button" variant="secondary" onClick={() => void respond(false)} disabled={busy} className="min-w-[96px]">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => void respond(false)}
+              disabled={busy}
+              className="min-w-[96px]"
+            >
               {t('incoming.decline')}
             </Button>
-            <Button ref={acceptRef} type="submit" disabled={busy || !armed} className="relative min-w-[96px] overflow-hidden">
+            <Button
+              ref={acceptRef}
+              type="submit"
+              disabled={busy || !armed}
+              className="relative min-w-[96px] overflow-hidden"
+            >
               {t('incoming.accept')}
               {!armed && (
                 <motion.span

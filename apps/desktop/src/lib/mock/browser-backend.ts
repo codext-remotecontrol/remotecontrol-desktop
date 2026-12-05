@@ -34,17 +34,26 @@ const flags = (() => {
   const hashQuery = window.location.hash.split('?')[1]
   const fromHash = new URLSearchParams(hashQuery ?? '')
   const raw = [search.get('mock'), fromHash.get('mock')].filter(Boolean).join(',')
-  const set = new Set(raw.split(',').map((s) => s.trim()).filter(Boolean))
+  const set = new Set(
+    raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  )
   const get = (k: string) => search.get(k) ?? fromHash.get(k)
   return { has: (k: string) => set.has(k), get }
 })()
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const rand = (a: number, b: number) => a + Math.random() * (b - a)
-const randomDigits = (n: number) => Array.from({ length: n }, (_, i) => (i === 0 ? 1 + Math.floor(Math.random() * 9) : Math.floor(Math.random() * 10))).join('')
+const randomDigits = (n: number) =>
+  Array.from({ length: n }, (_, i) =>
+    i === 0 ? 1 + Math.floor(Math.random() * 9) : Math.floor(Math.random() * 10),
+  ).join('')
 const hex = (n: number) => Array.from({ length: n }, () => Math.floor(Math.random() * 16).toString(16)).join('')
 const OTP_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789'
-const otp = () => Array.from({ length: 6 }, () => OTP_ALPHABET[Math.floor(Math.random() * OTP_ALPHABET.length)]).join('')
+const otp = () =>
+  Array.from({ length: 6 }, () => OTP_ALPHABET[Math.floor(Math.random() * OTP_ALPHABET.length)]).join('')
 const sas = () => String(Math.floor(Math.random() * 1_000_000)).padStart(6, '0')
 
 function err(code: string, message: string) {
@@ -55,11 +64,51 @@ const now = Date.now()
 const HOUR = 3600_000
 
 const SEED_DEVICES: SavedDevice[] = [
-  { id: '318204576', name: 'Studio iMac', os: 'macos', lastConnected: now - 2 * HOUR, hasPassword: true, fingerprint: '7F3A 91C2 0B4E D815', pinned: true },
-  { id: '527913648', name: 'Office PC', os: 'windows', lastConnected: now - 26 * HOUR, hasPassword: false, fingerprint: 'A0C4 5E19 77B2 3D60', pinned: false },
-  { id: '640172935', name: 'Build Server', os: 'linux', lastConnected: now - 4 * 24 * HOUR, hasPassword: true, fingerprint: '19DE 0A77 C3F1 5B28', pinned: false },
-  { id: '771045280', name: "Mom's Laptop", os: 'windows', lastConnected: now - 12 * 24 * HOUR, hasPassword: false, fingerprint: null, pinned: false },
-  { id: '905318267', name: 'Design MacBook', os: 'macos', lastConnected: null, hasPassword: false, fingerprint: null, pinned: false },
+  {
+    id: '318204576',
+    name: 'Studio iMac',
+    os: 'macos',
+    lastConnected: now - 2 * HOUR,
+    hasPassword: true,
+    fingerprint: '7F3A 91C2 0B4E D815',
+    pinned: true,
+  },
+  {
+    id: '527913648',
+    name: 'Office PC',
+    os: 'windows',
+    lastConnected: now - 26 * HOUR,
+    hasPassword: false,
+    fingerprint: 'A0C4 5E19 77B2 3D60',
+    pinned: false,
+  },
+  {
+    id: '640172935',
+    name: 'Build Server',
+    os: 'linux',
+    lastConnected: now - 4 * 24 * HOUR,
+    hasPassword: true,
+    fingerprint: '19DE 0A77 C3F1 5B28',
+    pinned: false,
+  },
+  {
+    id: '771045280',
+    name: "Mom's Laptop",
+    os: 'windows',
+    lastConnected: now - 12 * 24 * HOUR,
+    hasPassword: false,
+    fingerprint: null,
+    pinned: false,
+  },
+  {
+    id: '905318267',
+    name: 'Design MacBook',
+    os: 'macos',
+    lastConnected: null,
+    hasPassword: false,
+    fingerprint: null,
+    pinned: false,
+  },
 ]
 
 const defaultPermissions: Permissions = { control: true, clipboard: true, files: true, audio: true }
@@ -182,7 +231,14 @@ class MockSession {
     this.videoCh = video
     this.forceKey = true
     if (this.status === 'connected') this.replayConnected()
-    return { sessionId: this.id, deviceId: this.deviceId, status: this.status, sas: this.sas, host: this.host, video: this.video }
+    return {
+      sessionId: this.id,
+      deviceId: this.deviceId,
+      status: this.status,
+      sas: this.sas,
+      host: this.host,
+      video: this.video,
+    }
   }
 
   private emit(e: SessionEvent) {
@@ -209,27 +265,45 @@ class MockSession {
     this.setStatus('connecting')
     if (this.freeze === 'connecting') return
     if (this.freeze === 'awaiting') {
-      this.later(300, guard(() => this.setStatus('awaiting-approval', { sas: '482913' })))
+      this.later(
+        300,
+        guard(() => this.setStatus('awaiting-approval', { sas: '482913' })),
+      )
       return
     }
     if (this.freeze === 'connected') {
-      this.later(200, guard(() => this.connected('approved')))
+      this.later(
+        200,
+        guard(() => this.connected('approved')),
+      )
       return
     }
     if (this.freeze) {
       const code = this.freeze
-      this.later(300, guard(() => this.setStatus('closed', { code })))
+      this.later(
+        300,
+        guard(() => this.setStatus('closed', { code })),
+      )
       return
     }
     const last = this.deviceId[this.deviceId.length - 1]
-    this.later(600, guard(() => {
-      if (last === '0') {
-        this.later(200, guard(() => this.setStatus('closed', { code: 'offline' })))
-        return
-      }
-      this.setStatus('handshaking')
-      this.later(400, guard(() => this.afterHandshake(last, guard)))
-    }))
+    this.later(
+      600,
+      guard(() => {
+        if (last === '0') {
+          this.later(
+            200,
+            guard(() => this.setStatus('closed', { code: 'offline' })),
+          )
+          return
+        }
+        this.setStatus('handshaking')
+        this.later(
+          400,
+          guard(() => this.afterHandshake(last, guard)),
+        )
+      }),
+    )
   }
 
   private afterHandshake(last: string, guard: (fn: () => void) => () => void) {
@@ -245,18 +319,42 @@ class MockSession {
     if (last === '2' && !this.keyAccepted) return this.setStatus('closed', { code: 'host-key-changed' })
     if (last === '3') {
       this.setStatus('awaiting-approval', { sas: sas() })
-      this.later(4000, guard(() => this.setStatus('closed', { code: 'denied' })))
+      this.later(
+        4000,
+        guard(() => this.setStatus('closed', { code: 'denied' })),
+      )
       return
     }
     if (this.password) return this.connected('one-time-password')
     this.setStatus('awaiting-approval', { sas: sas() })
-    this.later(2500, guard(() => this.connected('approved')))
+    this.later(
+      2500,
+      guard(() => this.connected('approved')),
+    )
   }
 
   private displays(): DisplayInfo[] {
     return [
-      { id: 1, name: this.os === 'windows' ? 'DELL U2723QE' : 'Studio Display', width: 2560, height: 1440, scale: 2, x: 0, y: 0, primary: true },
-      { id: 2, name: this.os === 'windows' ? 'Generic PnP Monitor' : 'LG UltraFine', width: 1920, height: 1080, scale: 1, x: 2560, y: 0, primary: false },
+      {
+        id: 1,
+        name: this.os === 'windows' ? 'DELL U2723QE' : 'Studio Display',
+        width: 2560,
+        height: 1440,
+        scale: 2,
+        x: 0,
+        y: 0,
+        primary: true,
+      },
+      {
+        id: 2,
+        name: this.os === 'windows' ? 'Generic PnP Monitor' : 'LG UltraFine',
+        width: 1920,
+        height: 1080,
+        scale: 1,
+        x: 2560,
+        y: 0,
+        primary: false,
+      },
     ]
   }
 
@@ -325,7 +423,15 @@ class MockSession {
         const f = s.takeI420(this.forceKey)
         if (f) {
           this.forceKey = false
-          const pkt = buildI420Packet(this.seq++, Math.round((performance.now() - this.startedAt) * 1000), f.width, f.height, f.y, f.u, f.v)
+          const pkt = buildI420Packet(
+            this.seq++,
+            Math.round((performance.now() - this.startedAt) * 1000),
+            f.width,
+            f.height,
+            f.y,
+            f.u,
+            f.v,
+          )
           this.videoCh?.onmessage(pkt.buffer as ArrayBuffer)
           frames++
           bytes += pkt.byteLength / 20
@@ -334,7 +440,12 @@ class MockSession {
         const out = s.encode(this.forceKey)
         if (out) {
           this.forceKey = false
-          const pkt = buildH264Packet(this.seq++, out.key, Math.round((performance.now() - this.startedAt) * 1000), out.data)
+          const pkt = buildH264Packet(
+            this.seq++,
+            out.key,
+            Math.round((performance.now() - this.startedAt) * 1000),
+            out.data,
+          )
           this.videoCh?.onmessage(pkt.buffer as ArrayBuffer)
           frames++
           bytes += out.key ? pkt.byteLength / 40 : pkt.byteLength / 8
@@ -348,9 +459,21 @@ class MockSession {
       if (t - lastStats >= 1000) {
         const base = this.quality === 'speed' ? 60 : this.quality === 'quality' ? 30 : 48
         const fps = Math.min(this.maxFps, Math.round(base + rand(-3, 2)))
-        const kbps = Math.round(Math.max(bytes * 8 / 1000, 0) + (this.quality === 'quality' ? 9800 : this.quality === 'speed' ? 3200 : 6400) + rand(-400, 400))
+        const kbps = Math.round(
+          Math.max((bytes * 8) / 1000, 0) +
+            (this.quality === 'quality' ? 9800 : this.quality === 'speed' ? 3200 : 6400) +
+            rand(-400, 400),
+        )
         const rtt = this.path === 'relay' ? Math.round(rand(19, 27)) : Math.round(rand(3, 6))
-        this.emit({ type: 'stats', fps, kbps, rttMs: rtt, path: this.path, encoder: this.os === 'windows' ? 'Media Foundation H.264' : this.os === 'macos' ? 'VideoToolbox H.264' : 'OpenH264' })
+        this.emit({
+          type: 'stats',
+          fps,
+          kbps,
+          rttMs: rtt,
+          path: this.path,
+          encoder:
+            this.os === 'windows' ? 'Media Foundation H.264' : this.os === 'macos' ? 'VideoToolbox H.264' : 'OpenH264',
+        })
         lastStats = t
         frames = 0
         bytes = 0
@@ -401,13 +524,11 @@ class MockSession {
         this.forceKey = true
         break
       case 'clipboard-sync':
-        if (c.enabled) this.later(2000, () => this.emit({ type: 'clipboard', direction: 'received', kind: 'text' }))
+        if (c.enabled) this.later(12_000, () => this.emit({ type: 'clipboard', direction: 'received', kind: 'text' }))
         break
       case 'chat':
         this.emit({ type: 'chat', from: 'me', text: c.text, ts: Date.now() })
-        this.later(1500, () =>
-          this.emit({ type: 'chat', from: 'peer', text: replyTo(c.text), ts: Date.now() }),
-        )
+        this.later(1500, () => this.emit({ type: 'chat', from: 'peer', text: replyTo(c.text), ts: Date.now() }))
         break
       case 'list-dir': {
         const path = c.path === '' ? '/Users/anna' : c.path.replace(/\/+$/, '')
@@ -425,7 +546,9 @@ class MockSession {
       }
       case 'fetch-file': {
         const name = c.path.split('/').pop() ?? 'file'
-        const entry = Object.values(HOME).flat().find((e) => e.name === name)
+        const entry = Object.values(HOME)
+          .flat()
+          .find((e) => e.name === name)
         this.runTransfer(name, entry?.size ?? 1_000_000, 'download', `~/Downloads/${name}`)
         break
       }
@@ -570,12 +693,15 @@ export class MockBackend {
       viewerSessions: [],
     }
     const offline = flags.has('offline')
-    setTimeout(() => {
-      this.state.relay = offline
-        ? { ...this.state.relay, status: 'offline', error: 'No internet connection' }
-        : { ...this.state.relay, status: 'online', error: undefined }
-      this.publish()
-    }, flags.has('instant') ? 0 : 900)
+    setTimeout(
+      () => {
+        this.state.relay = offline
+          ? { ...this.state.relay, status: 'offline', error: 'No internet connection' }
+          : { ...this.state.relay, status: 'online', error: undefined }
+        this.publish()
+      },
+      flags.has('instant') ? 0 : 900,
+    )
     if (flags.has('host')) setTimeout(() => this.addHostSession(), 50)
   }
 
@@ -606,12 +732,26 @@ export class MockBackend {
       const m = /^demo(?:-([a-z-]+))?$/.exec(id)
       if (m) {
         const scenario = m[1] ?? 'connected'
-        const freeze: Freeze = scenario === 'awaiting' ? 'awaiting' : scenario === 'connecting' ? 'connecting' : scenario === 'connected' ? 'connected' : (scenario as CloseCode)
+        const freeze: Freeze =
+          scenario === 'awaiting'
+            ? 'awaiting'
+            : scenario === 'connecting'
+              ? 'connecting'
+              : scenario === 'connected'
+                ? 'connected'
+                : (scenario as CloseCode)
         const os = (flags.get('hostos') as Os | null) ?? 'macos'
         s = new MockSession(id, '318204576', 'Studio iMac', os, undefined, this, freeze)
       } else {
         const deviceId = normalizeId(id.split('-')[0]) ?? '318204576'
-        s = new MockSession(id, deviceId, nameForId(deviceId, this.devices), osForId(deviceId, this.devices), undefined, this)
+        s = new MockSession(
+          id,
+          deviceId,
+          nameForId(deviceId, this.devices),
+          osForId(deviceId, this.devices),
+          undefined,
+          this,
+        )
       }
       this.sessions.set(id, s)
       s.start()
@@ -636,7 +776,16 @@ export class MockBackend {
       h.path = 'lan'
       this.publish()
     }, 3000)
-    setTimeout(() => this.bus.emit('host-chat', { sessionId: h.sessionId, from: 'peer', text: "Hi! I'm connected now.", ts: Date.now() }), 2000)
+    setTimeout(
+      () =>
+        this.bus.emit('host-chat', {
+          sessionId: h.sessionId,
+          from: 'peer',
+          text: "Hi! I'm connected now.",
+          ts: Date.now(),
+        }),
+      2000,
+    )
     return h
   }
 
@@ -653,7 +802,11 @@ export class MockBackend {
         if (patch.deviceName !== undefined) this.state.deviceName = patch.deviceName
         if (patch.oneTimePassword !== undefined) this.state.oneTimePassword = patch.oneTimePassword ? otp() : null
         if (patch.relayUrl !== undefined) {
-          this.state.relay = { url: patch.relayUrl ?? 'wss://rc-relay.codext.de', custom: !!patch.relayUrl, status: 'connecting' }
+          this.state.relay = {
+            url: patch.relayUrl ?? 'wss://rc-relay.codext.de',
+            custom: !!patch.relayUrl,
+            status: 'connecting',
+          }
           this.publish()
           setTimeout(() => {
             this.state.relay = { ...this.state.relay, status: 'online' }
@@ -698,7 +851,15 @@ export class MockBackend {
         if (!id) throw err('invalid-id', 'Invalid ID')
         let d = this.devices.find((x) => x.id === id)
         if (!d) {
-          d = { id, name: formatId(id), os: null, lastConnected: null, hasPassword: false, fingerprint: null, pinned: false }
+          d = {
+            id,
+            name: formatId(id),
+            os: null,
+            lastConnected: null,
+            hasPassword: false,
+            fingerprint: null,
+            pinned: false,
+          }
           this.devices.push(d)
         }
         if (typeof a.name === 'string' && a.name.trim()) d.name = a.name.trim()
@@ -724,12 +885,27 @@ export class MockBackend {
         const sid = `${id}-${hex(6)}`
         let d = this.devices.find((x) => x.id === id)
         if (!d) {
-          d = { id, name: formatId(id), os: null, lastConnected: Date.now(), hasPassword: false, fingerprint: null, pinned: false }
+          d = {
+            id,
+            name: formatId(id),
+            os: null,
+            lastConnected: Date.now(),
+            hasPassword: false,
+            fingerprint: null,
+            pinned: false,
+          }
           this.devices.push(d)
         }
         d.lastConnected = Date.now()
         if (a.remember && a.password) d.hasPassword = true
-        const s = new MockSession(sid, id, nameForId(id, this.devices), osForId(id, this.devices), (a.password as string) || undefined, this)
+        const s = new MockSession(
+          sid,
+          id,
+          nameForId(id, this.devices),
+          osForId(id, this.devices),
+          (a.password as string) || undefined,
+          this,
+        )
         this.sessions.set(sid, s)
         s.start()
         window.location.hash = `#/session/${sid}`
@@ -798,7 +974,11 @@ export class MockBackend {
       case 'host_chat': {
         const sid = String(a.sessionId)
         this.bus.emit('host-chat', { sessionId: sid, from: 'me', text: String(a.text), ts: Date.now() })
-        setTimeout(() => this.bus.emit('host-chat', { sessionId: sid, from: 'peer', text: replyTo(String(a.text)), ts: Date.now() }), 2000)
+        setTimeout(
+          () =>
+            this.bus.emit('host-chat', { sessionId: sid, from: 'peer', text: replyTo(String(a.text)), ts: Date.now() }),
+          2000,
+        )
         return null
       }
       case 'debug_action':
@@ -856,8 +1036,8 @@ export function createMockTransport(): Transport {
   ;(window as unknown as { __rcMock: MockBackend }).__rcMock = backend
   return {
     isTauri: false,
-    invoke: async <T,>(cmd: string, args?: Record<string, unknown>) => (await backend.handle(cmd, args ?? {})) as T,
+    invoke: async <T>(cmd: string, args?: Record<string, unknown>) => (await backend.handle(cmd, args ?? {})) as T,
     listen: async (name, cb) => backend.bus.on(name, cb as Listener),
-    channel: <T,>(onmessage: (m: T) => void) => ({ onmessage }),
+    channel: <T>(onmessage: (m: T) => void) => ({ onmessage }),
   }
 }

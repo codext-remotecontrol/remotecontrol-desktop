@@ -19,7 +19,12 @@ describe('SPS', () => {
   })
 
   it('reads the picture size including cropping', () => {
-    expect(parseSps(SPS_1080_BASELINE)).toMatchObject({ width: 1920, height: 1080, codedWidth: 1920, codedHeight: 1088 })
+    expect(parseSps(SPS_1080_BASELINE)).toMatchObject({
+      width: 1920,
+      height: 1080,
+      codedWidth: 1920,
+      codedHeight: 1088,
+    })
     expect(parseSps(SPS_720_HIGH)).toMatchObject({ width: 1280, height: 720 })
     expect(parseSps(SPS_768_MAIN)).toMatchObject({ width: 1366, height: 768, codedWidth: 1376 })
     expect(parseSps(SPS_360_HIGH444)).toMatchObject({ width: 640, height: 360 })
@@ -86,5 +91,20 @@ describe('video channel header', () => {
     expect(() => parseVideoPacket(new Uint8Array(10))).toThrow(PacketError)
     const pkt = buildI420Packet(1, 0, 4, 4, new Uint8Array(16), new Uint8Array(4), new Uint8Array(4))
     expect(() => parseVideoPacket(pkt.subarray(0, pkt.length - 1))).toThrow(PacketError)
+  })
+})
+
+describe('BT.601 limited range conversion', () => {
+  it('maps the nominal range to full RGB', async () => {
+    const { yuvToRgb } = await import('./gl-renderer')
+    expect(yuvToRgb(16, 128, 128)).toEqual([0, 0, 0])
+    expect(yuvToRgb(235, 128, 128)).toEqual([255, 255, 255])
+    const [r, g, b] = yuvToRgb(81, 90, 240)
+    expect(r).toBeGreaterThan(250)
+    expect(g).toBeLessThan(5)
+    expect(b).toBeLessThan(5)
+    const blue = yuvToRgb(41, 240, 110)
+    expect(blue[2]).toBeGreaterThan(250)
+    expect(blue[0]).toBeLessThan(5)
   })
 })

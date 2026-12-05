@@ -17,7 +17,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -212,7 +219,9 @@ export function Devices() {
                     device={d}
                     presence={presence[d.id]}
                     subtitle={
-                      d.lastConnected ? t('devices.lastConnected', { time: formatRelative(d.lastConnected, locale) }) : t('devices.never')
+                      d.lastConnected
+                        ? t('devices.lastConnected', { time: formatRelative(d.lastConnected, locale) })
+                        : t('devices.never')
                     }
                     onConnect={() => void connect(d)}
                     onAction={(action) => {
@@ -344,7 +353,9 @@ function DeviceRow({
             <div className="flex items-center gap-1.5">
               <span className="truncate text-sm font-medium">{device.name}</span>
               {device.pinned && <Pin className="size-3 shrink-0 text-tertiary" aria-label={t('devices.pinned')} />}
-              {device.hasPassword && <KeyRound className="size-3 shrink-0 text-tertiary" aria-label={t('devices.savedPassword')} />}
+              {device.hasPassword && (
+                <KeyRound className="size-3 shrink-0 text-tertiary" aria-label={t('devices.savedPassword')} />
+              )}
             </div>
             <div className="truncate text-xs text-muted-foreground">
               <span className="tabular">{formatId(device.id)}</span>
@@ -377,7 +388,9 @@ function DeviceRow({
           </div>
         </div>
       </ContextMenuTrigger>
-      <ContextMenuContent className="min-w-[210px]">{items(ContextMenuItem as MenuItemComponent, ContextMenuSeparator)}</ContextMenuContent>
+      <ContextMenuContent className="min-w-[210px]">
+        {items(ContextMenuItem as MenuItemComponent, ContextMenuSeparator)}
+      </ContextMenuContent>
     </ContextMenu>
   )
 }
@@ -388,7 +401,10 @@ function DeviceSkeleton() {
       {[0, 1, 2].map((i) => (
         <div key={i} className="flex h-[52px] items-center gap-3 px-2.5">
           <span className="size-9 rounded-[10px] bg-fill-strong" />
-          <div className="flex-1 space-y-1.5" style={{ animation: 'rc-breathe 1.6s ease-in-out infinite', animationDelay: `${i * 120}ms` }}>
+          <div
+            className="flex-1 space-y-1.5"
+            style={{ animation: 'rc-breathe 1.6s ease-in-out infinite', animationDelay: `${i * 120}ms` }}
+          >
             <div className="h-3 w-32 rounded bg-fill-strong" />
             <div className="h-2.5 w-48 rounded bg-fill-strong" />
           </div>
@@ -427,7 +443,13 @@ function RenameDialog({
             <DialogTitle>{t('devices.renameTitle')}</DialogTitle>
             <DialogDescription className="tabular">{device ? formatId(device.id) : ''}</DialogDescription>
           </DialogHeader>
-          <Input aria-label={t('devices.renameLabel')} value={name} onChange={(e) => setName(e.target.value)} maxLength={64} autoFocus />
+          <Input
+            aria-label={t('devices.renameLabel')}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            maxLength={64}
+            autoFocus
+          />
           <DialogFooter>
             <Button type="button" variant="secondary" onClick={onClose}>
               {t('common.cancel')}
@@ -471,7 +493,13 @@ function PasswordDialog({
             <DialogTitle>{t('devices.passwordTitle', { name: device?.name ?? '' })}</DialogTitle>
             <DialogDescription>{t('devices.passwordBody')}</DialogDescription>
           </DialogHeader>
-          <Input type="password" aria-label={t('connect.password')} value={pw} onChange={(e) => setPw(e.target.value)} autoFocus />
+          <Input
+            type="password"
+            aria-label={t('connect.password')}
+            value={pw}
+            onChange={(e) => setPw(e.target.value)}
+            autoFocus
+          />
           <DialogFooter>
             <Button type="button" variant="secondary" onClick={onClose}>
               {t('common.cancel')}

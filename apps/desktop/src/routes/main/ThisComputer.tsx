@@ -34,7 +34,7 @@ function groupOtp(p: string) {
   return p.length > 4 ? `${p.slice(0, Math.ceil(p.length / 2))} ${p.slice(Math.ceil(p.length / 2))}` : p
 }
 
-export function ThisComputer() {
+export function ThisComputer({ showHint = true }: { showHint?: boolean }) {
   const t = useT()
   const state = useApp((s) => s.state)
   const settings = useApp((s) => s.settings)
@@ -90,14 +90,28 @@ export function ThisComputer() {
                 className="selectable min-w-0 font-mono text-[20px] leading-[30px] font-medium tracking-[0.04em]"
                 aria-label={revealed ? `${t('main.otp')} ${otp.split('').join(' ')}` : t('main.otp')}
               >
-                {revealed ? groupOtp(otp) : <span className="tracking-[0.12em] text-muted-foreground">{'•'.repeat(3)} {'•'.repeat(3)}</span>}
+                {revealed ? (
+                  groupOtp(otp)
+                ) : (
+                  <span className="tracking-[0.12em] text-muted-foreground">
+                    {'•'.repeat(3)} {'•'.repeat(3)}
+                  </span>
+                )}
               </div>
               <div className="-mr-1 flex items-center">
-                <IconButton label={t(revealed ? 'main.otpHide' : 'main.otpShow')} onClick={toggleReveal} aria-pressed={revealed}>
+                <IconButton
+                  label={t(revealed ? 'main.otpHide' : 'main.otpShow')}
+                  onClick={toggleReveal}
+                  aria-pressed={revealed}
+                >
                   {revealed ? <EyeOff /> : <Eye />}
                 </IconButton>
                 <IconButton label={t('main.otpRefresh')} onClick={() => void refresh()}>
-                  <motion.span animate={{ rotate: spin * 360 }} transition={{ type: 'spring', stiffness: 160, damping: 18 }} className="inline-flex">
+                  <motion.span
+                    animate={{ rotate: spin * 360 }}
+                    transition={{ type: 'spring', stiffness: 160, damping: 18 }}
+                    className="inline-flex"
+                  >
                     <RefreshCw />
                   </motion.span>
                 </IconButton>
@@ -119,10 +133,12 @@ export function ThisComputer() {
           </div>
         </div>
       </div>
-      <p className="px-1 pt-2 text-xs leading-[16px] text-muted-foreground">
-        {hint(state, settings, t)}
-        {settings?.directConnections && !off ? ` ${t('main.directOn')}` : ''}
-      </p>
+      {showHint && (
+        <p className="px-1 pt-2 text-xs leading-[16px] text-muted-foreground">
+          {hint(state, settings, t)}
+          {settings?.directConnections && !off ? ` ${t('main.directOn')}` : ''}
+        </p>
+      )}
     </section>
   )
 }
@@ -141,9 +157,15 @@ function ThisComputerSkeleton() {
       <div className="mb-1.5 h-3 w-24 rounded bg-fill-strong" />
       <div className="space-y-4 rounded-[12px] bg-card p-4 hairline">
         <div className="h-3 w-16 rounded bg-fill-strong" />
-        <div className="h-8 w-48 rounded-md bg-fill-strong" style={{ animation: 'rc-breathe 1.6s ease-in-out infinite' }} />
+        <div
+          className="h-8 w-48 rounded-md bg-fill-strong"
+          style={{ animation: 'rc-breathe 1.6s ease-in-out infinite' }}
+        />
         <div className="h-3 w-28 rounded bg-fill-strong" />
-        <div className="h-6 w-32 rounded-md bg-fill-strong" style={{ animation: 'rc-breathe 1.6s ease-in-out infinite' }} />
+        <div
+          className="h-6 w-32 rounded-md bg-fill-strong"
+          style={{ animation: 'rc-breathe 1.6s ease-in-out infinite' }}
+        />
       </div>
     </section>
   )

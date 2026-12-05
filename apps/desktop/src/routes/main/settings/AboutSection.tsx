@@ -36,7 +36,9 @@ export function AboutSection() {
             disabled={phase === 'checking' || phase === 'downloading' || phase === 'installing'}
           >
             {phase === 'checking' || phase === 'downloading' ? <Spinner className="size-3.5" /> : null}
-            {phase === 'downloading' ? `${Math.round((progress ?? 0) * 100)} %` : t(phase === 'checking' ? 'about.checking' : 'about.check')}
+            {phase === 'downloading'
+              ? `${Math.round((progress ?? 0) * 100)} %`
+              : t(phase === 'checking' ? 'about.checking' : 'about.check')}
           </Button>
         )}
       </div>

@@ -1,20 +1,21 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronUp, MessageCircle, Pause, Play, Send } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
-import { api, listen } from '@/lib/api'
+import { api, lateUnlisten, listen } from '@/lib/api'
 import { formatDuration } from '@/lib/format'
 import { forceDark } from '@/lib/prefs'
-import { setWindowSize, setWindowTitle } from '@/lib/platform'
+import { resizeCentered, setWindowTitle } from '@/lib/platform'
 import { useApp, useT } from '@/lib/store'
 import type { ChatMessage, HostSession } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
-const COLLAPSED = { width: 520, height: 64 }
-const EXPANDED = { width: 520, height: 400 }
+const NO_SESSIONS: HostSession[] = []
+const COLLAPSED = { width: 600, height: 64 }
+const EXPANDED = { width: 600, height: 420 }
 
 export default function HostOverlay() {
   const t = useT()
-  const sessions = useApp((s) => s.state?.hostSessions ?? [])
+  const sessions = useApp((s) => s.state?.hostSessions ?? NO_SESSIONS)
   const [now, setNow] = useState(Date.now())
   const [expanded, setExpanded] = useState(false)
   const [chat, setChat] = useState<Record<string, ChatMessage[]>>({})
@@ -37,20 +38,21 @@ export default function HostOverlay() {
   useEffect(() => {
     void setWindowTitle('RemoteControl')
     const id = setInterval(() => setNow(Date.now()), 1000)
-    let off: (() => void) | undefined
-    void listen('host-chat', (m) => {
-      setChat((c) => ({ ...c, [m.sessionId]: [...(c[m.sessionId] ?? []), { from: m.from, text: m.text, ts: m.ts }] }))
-      if (m.from === 'peer' && !expandedRef.current) setUnread((n) => n + 1)
-    }).then((fn) => (off = fn))
+    const off = lateUnlisten(
+      listen('host-chat', (m) => {
+        setChat((c) => ({ ...c, [m.sessionId]: [...(c[m.sessionId] ?? []), { from: m.from, text: m.text, ts: m.ts }] }))
+        if (m.from === 'peer' && !expandedRef.current) setUnread((n) => n + 1)
+      }),
+    )
     return () => {
       clearInterval(id)
-      off?.()
+      off()
     }
   }, [])
 
   useEffect(() => {
     const size = expanded ? EXPANDED : COLLAPSED
-    void setWindowSize(size.width, size.height)
+    void resizeCentered(size.width, size.height).catch(() => {})
     if (expanded) setUnread(0)
   }, [expanded])
 
@@ -85,16 +87,27 @@ export default function HostOverlay() {
       >
         <div data-tauri-drag-region="deep" className="flex min-w-0 items-center gap-2.5 pr-1.5">
           <span className="relative inline-flex size-2 shrink-0">
-            <span className="absolute inset-0 rounded-full bg-[#ff453a]" style={{ animation: 'rc-pulse-ring 1.8s ease-out infinite' }} />
+            <span
+              className="absolute inset-0 rounded-full bg-[#ff453a]"
+              style={{ animation: 'rc-pulse-ring 1.8s ease-out infinite' }}
+            />
             <span className="relative size-2 rounded-full bg-[#ff453a]" />
           </span>
           <span className="truncate text-[13px] font-medium">{label}</span>
           <span className="shrink-0 text-[13px] text-white/55 tabular">{elapsed}</span>
         </div>
         <PillButton label={anyControl ? t('overlay.pause') : t('overlay.resume')} onClick={togglePause}>
-          {anyControl ? <Pause className="size-3.5" fill="currentColor" /> : <Play className="size-3.5" fill="currentColor" />}
+          {anyControl ? (
+            <Pause className="size-3.5" fill="currentColor" />
+          ) : (
+            <Play className="size-3.5" fill="currentColor" />
+          )}
         </PillButton>
-        <PillButton label={expanded ? t('overlay.collapse') : t('overlay.chat')} onClick={() => setExpanded((v) => !v)} pressed={expanded}>
+        <PillButton
+          label={expanded ? t('overlay.collapse') : t('overlay.chat')}
+          onClick={() => setExpanded((v) => !v)}
+          pressed={expanded}
+        >
           {expanded ? <ChevronUp className="size-4" /> : <MessageCircle className="size-4" />}
           {unread > 0 && !expanded && (
             <span className="absolute -top-0.5 -right-0.5 inline-flex h-[14px] min-w-[14px] items-center justify-center rounded-full bg-[#2b8cff] px-1 text-[9px] font-bold tabular">
@@ -132,7 +145,9 @@ function OverlayChat({ session, messages }: { session: HostSession; messages: Ch
   const t = useT()
   const [text, setText] = useState('')
   const endRef = useRef<HTMLDivElement>(null)
-  useEffect(() => endRef.current?.scrollIntoView({ block: 'end' }), [messages.length])
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ block: 'end' })
+  }, [messages.length])
   return (
     <>
       <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
@@ -187,7 +202,17 @@ function OverlayChat({ session, messages }: { session: HostSession; messages: Ch
   )
 }
 
-function PillButton({ label, onClick, children, pressed }: { label: string; onClick: () => void; children: React.ReactNode; pressed?: boolean }) {
+function PillButton({
+  label,
+  onClick,
+  children,
+  pressed,
+}: {
+  label: string
+  onClick: () => void
+  children: React.ReactNode
+  pressed?: boolean
+}) {
   return (
     <button
       type="button"

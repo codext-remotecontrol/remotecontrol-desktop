@@ -58,6 +58,19 @@ export async function setWindowSize(width: number, height: number) {
   await (await win()).setSize(new LogicalSize(width, height))
 }
 
+export async function resizeCentered(width: number, height: number) {
+  if (!isTauri) return
+  const w = await win()
+  const { LogicalPosition, LogicalSize } = await import('@tauri-apps/api/dpi')
+  const scale = await w.scaleFactor()
+  const pos = (await w.outerPosition()).toLogical(scale)
+  const size = (await w.outerSize()).toLogical(scale)
+  if (Math.round(size.width) === width && Math.round(size.height) === height) return
+  const centerX = pos.x + size.width / 2
+  await w.setSize(new LogicalSize(width, height))
+  await w.setPosition(new LogicalPosition(Math.round(centerX - width / 2), Math.round(pos.y)))
+}
+
 export async function startDragging() {
   if (isTauri) await (await win()).startDragging()
 }
@@ -77,9 +90,7 @@ export async function onWindowFocus(cb: (focused: boolean) => void): Promise<() 
 }
 
 export type DropEvent =
-  | { type: 'enter' | 'over'; x: number; y: number }
-  | { type: 'leave' }
-  | { type: 'drop'; paths: string[] }
+  { type: 'enter' | 'over'; x: number; y: number } | { type: 'leave' } | { type: 'drop'; paths: string[] }
 
 export async function onFileDrop(cb: (e: DropEvent) => void): Promise<() => void> {
   if (isTauri) {

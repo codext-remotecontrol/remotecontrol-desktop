@@ -50,7 +50,13 @@ export class I420Renderer {
   private height = 0
 
   constructor(private readonly canvas: HTMLCanvasElement) {
-    const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, desynchronized: true, preserveDrawingBuffer: false })
+    const gl = canvas.getContext('webgl2', {
+      alpha: false,
+      antialias: false,
+      depth: false,
+      desynchronized: true,
+      preserveDrawingBuffer: false,
+    })
     if (!gl) throw new Error('WebGL2 is not available')
     this.gl = gl
     const prog = gl.createProgram()!
@@ -106,7 +112,7 @@ export class I420Renderer {
   }
 
   destroy() {
+    if (this.gl.isContextLost()) return
     this.textures.forEach((t) => this.gl.deleteTexture(t))
-    this.gl.getExtension('WEBGL_lose_context')?.loseContext()
   }
 }

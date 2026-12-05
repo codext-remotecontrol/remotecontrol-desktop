@@ -86,8 +86,7 @@ export const api = {
     }
   },
   sessionInput: (sessionId: string, events: InputEvent[]) => call<void>('session_input', { sessionId, events }),
-  sessionCommand: (sessionId: string, command: SessionCommand) =>
-    call<void>('session_command', { sessionId, command }),
+  sessionCommand: (sessionId: string, command: SessionCommand) => call<void>('session_command', { sessionId, command }),
   sessionRetryWithPassword: (sessionId: string, password: string, remember?: boolean) =>
     call<void>('session_retry_with_password', { sessionId, password, remember }),
   acceptHostKeyChange: (sessionId: string) => call<void>('accept_host_key_change', { sessionId }),
@@ -101,6 +100,19 @@ export const api = {
   hostChat: (sessionId: string, text: string) => call<void>('host_chat', { sessionId, text }),
 
   debugAction: (action: DebugAction) => call<void>('debug_action', { action }),
+}
+
+export function lateUnlisten(pending: Promise<() => void>): () => void {
+  let off: (() => void) | null = null
+  let cancelled = false
+  void pending.then((fn) => {
+    if (cancelled) fn()
+    else off = fn
+  })
+  return () => {
+    cancelled = true
+    off?.()
+  }
 }
 
 export async function listen<K extends keyof AppEvents>(

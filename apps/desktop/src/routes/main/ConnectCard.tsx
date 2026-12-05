@@ -103,7 +103,8 @@ export function ConnectCard() {
             }}
             className={cn(
               'h-11 min-w-0 flex-1 rounded-[9px] bg-fill px-3.5 font-display text-[22px] font-medium tracking-[0.01em] tabular outline-none transition-[box-shadow,background-color] duration-150 placeholder:text-tertiary/70 focus:bg-card focus:shadow-[0_0_0_1px_var(--primary),0_0_0_4px_var(--ring)]',
-              error && 'shadow-[0_0_0_1px_var(--destructive)] focus:shadow-[0_0_0_1px_var(--destructive),0_0_0_4px_color-mix(in_srgb,var(--destructive)_25%,transparent)]',
+              error &&
+                'shadow-[0_0_0_1px_var(--destructive)] focus:shadow-[0_0_0_1px_var(--destructive),0_0_0_4px_color-mix(in_srgb,var(--destructive)_25%,transparent)]',
             )}
           />
           <Button type="submit" size="xl" className="min-w-[116px]" disabled={busy}>

@@ -78,7 +78,9 @@ export function RemoteFiles({
     if (current && home === null && !current.error) setHome(current.path)
   }, [current, home])
 
-  const entries = current ? [...current.entries].sort((a, b) => (a.isDir !== b.isDir ? (a.isDir ? -1 : 1) : a.name.localeCompare(b.name))) : []
+  const entries = current
+    ? [...current.entries].sort((a, b) => (a.isDir !== b.isDir ? (a.isDir ? -1 : 1) : a.name.localeCompare(b.name)))
+    : []
 
   const activate = (e: DirEntry) => {
     if (!current) return
@@ -130,7 +132,10 @@ export function RemoteFiles({
               <ChevronLeft className="size-4" />
             </button>
             <DialogPrimitive.Title className="sr-only">{t('remote.title', { name })}</DialogPrimitive.Title>
-            <nav aria-label={t('remote.title', { name })} className="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden text-[13px]">
+            <nav
+              aria-label={t('remote.title', { name })}
+              className="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden text-[13px]"
+            >
               <button
                 type="button"
                 onClick={() => home && go(home)}
@@ -169,7 +174,13 @@ export function RemoteFiles({
             <span>{t('remote.modified')}</span>
             <span />
           </div>
-          <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto px-1.5 py-1" role="listbox" aria-label={t('remote.title', { name })} tabIndex={0}>
+          <div
+            ref={listRef}
+            className="min-h-0 flex-1 overflow-y-auto px-1.5 py-1"
+            role="listbox"
+            aria-label={t('remote.title', { name })}
+            tabIndex={0}
+          >
             {loading && (
               <div className="flex h-full items-center justify-center gap-2 text-xs text-white/50">
                 <Spinner className="size-3.5" />
@@ -204,11 +215,20 @@ export function RemoteFiles({
                     )}
                   >
                     <span className="flex min-w-0 items-center gap-2.5">
-                      <Icon className={cn('size-4 shrink-0', e.isDir ? (sel ? 'text-white' : 'text-[#64b5ff]') : sel ? 'text-white' : 'text-white/55')} />
+                      <Icon
+                        className={cn(
+                          'size-4 shrink-0',
+                          e.isDir ? (sel ? 'text-white' : 'text-[#64b5ff]') : sel ? 'text-white' : 'text-white/55',
+                        )}
+                      />
                       <span className="truncate">{e.name}</span>
                     </span>
-                    <span className={cn('text-right text-xs tabular', sel ? 'text-white/85' : 'text-white/45')}>{e.isDir ? '' : formatBytes(e.size, locale)}</span>
-                    <span className={cn('truncate text-xs', sel ? 'text-white/85' : 'text-white/45')}>{formatDateTime(e.modified, locale)}</span>
+                    <span className={cn('text-right text-xs tabular', sel ? 'text-white/85' : 'text-white/45')}>
+                      {e.isDir ? '' : formatBytes(e.size, locale)}
+                    </span>
+                    <span className={cn('truncate text-xs', sel ? 'text-white/85' : 'text-white/45')}>
+                      {formatDateTime(e.modified, locale)}
+                    </span>
                     <span className="flex justify-end">
                       {!e.isDir && (
                         <button
@@ -220,7 +240,9 @@ export function RemoteFiles({
                           }}
                           className={cn(
                             'inline-flex size-7 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-white/60',
-                            sel ? 'text-white hover:bg-white/20' : 'text-white/60 opacity-0 group-hover:opacity-100 hover:bg-white/10 hover:text-white focus-visible:opacity-100',
+                            sel
+                              ? 'text-white hover:bg-white/20'
+                              : 'text-white/60 opacity-0 group-hover:opacity-100 hover:bg-white/10 hover:text-white focus-visible:opacity-100',
                           )}
                         >
                           <Download className="size-3.5" />

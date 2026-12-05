@@ -1,10 +1,7 @@
 import { useSyncExternalStore } from 'react'
 
 export type Route =
-  | { name: 'main' }
-  | { name: 'session'; id: string }
-  | { name: 'incoming'; id: string }
-  | { name: 'host-overlay' }
+  { name: 'main' } | { name: 'session'; id: string } | { name: 'incoming'; id: string } | { name: 'host-overlay' }
 
 export function parseRoute(hash: string): Route {
   const path = hash.replace(/^#/, '').split('?')[0]
@@ -21,7 +18,11 @@ function subscribe(cb: () => void) {
 }
 
 export function useRoute(): Route {
-  const hash = useSyncExternalStore(subscribe, () => window.location.hash, () => '')
+  const hash = useSyncExternalStore(
+    subscribe,
+    () => window.location.hash,
+    () => '',
+  )
   return parseRoute(hash)
 }
 

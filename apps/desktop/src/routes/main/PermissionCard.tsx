@@ -16,13 +16,11 @@ export function usePermissionsNeeded(): boolean {
   return needs(perms.screenRecording) || needs(perms.accessibility)
 }
 
-export function PermissionCard() {
+export function PermissionCard({ visible, onDismiss }: { visible: boolean; onDismiss: () => void }) {
   const t = useT()
   const perms = useApp((s) => s.state?.permissions)
   const setState = useApp((s) => s.setState)
-  const [dismissed, setDismissed] = useState(() => sessionStorage.getItem('rc.permDismissed') === '1')
   const [pending, setPending] = useState<PermissionKind | null>(null)
-  const visible = !!perms && !dismissed && (needs(perms.screenRecording) || needs(perms.accessibility))
 
   useEffect(() => {
     if (!visible) return
@@ -82,13 +80,13 @@ export function PermissionCard() {
           {rows.map(({ kind, icon: Icon, title, why }) => {
             const granted = perms[kind] === 'granted' || perms[kind] === 'not-needed'
             return (
-              <div key={kind} className="flex items-center gap-3 border-t border-separator px-4 py-2.5">
+              <div key={kind} className="flex items-center gap-3 border-t border-separator px-4 py-2">
                 <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-[8px] bg-fill-strong">
                   <Icon className="size-4 text-foreground/75" strokeWidth={1.75} />
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="text-sm font-medium">{title}</div>
-                  <div className="text-xs text-muted-foreground">{why}</div>
+                  <div className="text-xs leading-[15px] text-muted-foreground">{why}</div>
                 </div>
                 {granted ? (
                   <span className="inline-flex items-center gap-1 text-xs font-medium text-success">
@@ -96,32 +94,26 @@ export function PermissionCard() {
                     {t('perm.granted')}
                   </span>
                 ) : (
-                  <div className="flex flex-col items-end gap-0.5">
-                    <Button size="sm" variant="tinted" onClick={() => void request(kind)} disabled={pending === kind}>
-                      {pending === kind ? <Spinner className="size-3.5" /> : null}
-                      {t('perm.request')}
-                    </Button>
-                    <button
-                      type="button"
-                      className="rounded px-1 text-[11px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/60"
-                      onClick={() => void api.openPermissionSettings(kind).catch(() => {})}
-                    >
-                      {t('perm.openSettings')}
-                    </button>
-                  </div>
+                  <Button size="sm" variant="tinted" onClick={() => void request(kind)} disabled={pending === kind}>
+                    {pending === kind ? <Spinner className="size-3.5" /> : null}
+                    {t('perm.request')}
+                  </Button>
                 )}
               </div>
             )
           })}
-          <div className="flex justify-end border-t border-separator px-3 py-1.5">
+          <div className="flex items-center justify-between border-t border-separator px-2.5 py-1.5">
             <Button
               variant="quiet"
               size="xs"
               onClick={() => {
-                sessionStorage.setItem('rc.permDismissed', '1')
-                setDismissed(true)
+                const missing = rows.find((r) => needs(perms[r.kind]))
+                if (missing) void api.openPermissionSettings(missing.kind).catch(() => {})
               }}
             >
+              {t('perm.openSettings')}
+            </Button>
+            <Button variant="quiet" size="xs" onClick={onDismiss}>
               {t('perm.later')}
             </Button>
           </div>

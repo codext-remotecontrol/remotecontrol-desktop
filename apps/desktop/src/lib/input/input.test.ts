@@ -9,7 +9,10 @@ import { cursorCssCandidates, remoteCursorIndependent } from './cursor'
 function manualBatcher() {
   const sent: InputEvent[][] = []
   const pending: (() => void)[] = []
-  const b = new InputBatcher((e) => sent.push(e), (cb) => pending.push(cb))
+  const b = new InputBatcher(
+    (e) => sent.push(e),
+    (cb) => pending.push(cb),
+  )
   const tick = () => pending.splice(0).forEach((cb) => cb())
   return { b, sent, tick, pending }
 }
@@ -139,9 +142,7 @@ describe('keys', () => {
   it('has an escape hatch per platform', () => {
     expect(keyAction(key({ code: 'Escape', metaKey: true, shiftKey: true }), true)).toBe('release-focus')
     expect(keyAction(key({ code: 'Escape', metaKey: true, shiftKey: true }), false)).toBe('send')
-    expect(keyAction(key({ code: 'Escape', ctrlKey: true, altKey: true, shiftKey: true }), false)).toBe(
-      'release-focus',
-    )
+    expect(keyAction(key({ code: 'Escape', ctrlKey: true, altKey: true, shiftKey: true }), false)).toBe('release-focus')
     expect(isReleaseCombo(key({ code: 'Escape', ctrlKey: true, shiftKey: true }), false)).toBe(false)
   })
 

@@ -113,13 +113,7 @@ export type SessionCommand =
   | { t: 'cancel-file'; id: number }
   | { t: 'disconnect' }
 
-export type SessionStatus =
-  | 'connecting'
-  | 'handshaking'
-  | 'awaiting-approval'
-  | 'connected'
-  | 'reconnecting'
-  | 'closed'
+export type SessionStatus = 'connecting' | 'handshaking' | 'awaiting-approval' | 'connected' | 'reconnecting' | 'closed'
 
 export type CloseCode =
   | 'offline'
@@ -212,9 +206,4 @@ export type AppEvents = {
   'host-file': HostFileEvent
 }
 
-export type DebugAction =
-  | 'incoming'
-  | 'relay-offline'
-  | 'relay-online'
-  | 'permissions-denied'
-  | 'host-session'
+export type DebugAction = 'incoming' | 'relay-offline' | 'relay-online' | 'permissions-denied' | 'host-session'

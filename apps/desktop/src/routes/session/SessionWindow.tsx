@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Upload } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { toast } from '@/components/toast'
-import { api } from '@/lib/api'
+import { api, lateUnlisten } from '@/lib/api'
 import { computeLayout, snapToDevicePixels, type Rect, type ScaleMode } from '@/lib/input/coords'
 import { InputController } from '@/lib/input/controller'
 import { cursorCssCandidates, remoteCursorIndependent } from '@/lib/input/cursor'
@@ -46,6 +46,8 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
   const cursorPos = useSession((s) => s.cursorPos)
   const firstFrame = useSession((s) => s.firstFrame)
   const settings = useApp((s) => s.settings)
+  const savedName = useSession((s) => s.savedName)
+  const everConnected = useSession((s) => s.everConnected)
 
   const command = useCallback(
     (c: SessionCommand) => {
@@ -83,19 +85,30 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
         setTimeout(() => controllerRef.current?.capture(), 50)
       }
     }
-    api
-      .sessionAttach(sessionId, onEvent, (buf) => pipeline.push(buf))
-      .then((snap) => {
-        if (!alive) return
-        applySnapshot(snap)
-        pipeline.start()
-      })
-      .catch((e) => {
-        toast(e instanceof Error ? e.message : String(e), 'error')
-        useSession.setState({ status: 'closed', closeCode: 'network' })
-      })
+    const attach = setTimeout(() => {
+      api
+        .sessionAttach(sessionId, onEvent, (buf) => alive && pipeline.push(buf))
+        .then((snap) => {
+          if (!alive) return
+          applySnapshot(snap)
+          pipeline.start()
+          api
+            .listDevices()
+            .then((list) => {
+              const d = list.find((x) => x.id === snap.deviceId)
+              if (alive && d) useSession.setState({ savedName: d.name, savedOs: d.os })
+            })
+            .catch(() => {})
+        })
+        .catch((e) => {
+          if (!alive) return
+          toast(e instanceof Error ? e.message : String(e), 'error')
+          useSession.setState({ status: 'closed', closeCode: 'network' })
+        })
+    }, 0)
     return () => {
       alive = false
+      clearTimeout(attach)
       pipeline.destroy()
       pipelineRef.current = null
     }
@@ -107,9 +120,10 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
   }, [])
 
   useEffect(() => {
-    const name = host?.name ?? formatId(useSession.getState().deviceId || '')
+    const st = useSession.getState()
+    const name = host?.name ?? st.savedName ?? formatId(st.deviceId || '')
     if (name) void setWindowTitle(`${name} - RemoteControl`)
-  }, [host?.name])
+  }, [host?.name, savedName])
 
   const appliedDefaults = useRef(false)
   useEffect(() => {
@@ -171,7 +185,13 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
     }
     const check = () => {
       const pos = useSession.getState().cursorPos
-      const independent = remoteCursorIndependent(pos, localPointer.current, performance.now(), video.width, video.height)
+      const independent = remoteCursorIndependent(
+        pos,
+        localPointer.current,
+        performance.now(),
+        video.width,
+        video.height,
+      )
       setShowRemoteCursor(viewOnly ? pos.visible : independent)
     }
     check()
@@ -204,23 +224,24 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
   }, [shape, displayScale, status, cursorPos.visible, viewOnly])
 
   useEffect(() => {
-    let off: (() => void) | undefined
-    void onFileDrop((e) => {
-      if (e.type === 'enter' || e.type === 'over') setDragging(true)
-      else if (e.type === 'leave') setDragging(false)
-      else if (e.type === 'drop') {
-        setDragging(false)
-        const st = useSession.getState()
-        if (st.status !== 'connected' || !e.paths.length) return
-        if (st.permissions && !st.permissions.files) {
-          toast(t('files.noPermission', { name: st.host?.name ?? '' }), 'error')
-          return
+    const off = lateUnlisten(
+      onFileDrop((e) => {
+        if (e.type === 'enter' || e.type === 'over') setDragging(true)
+        else if (e.type === 'leave') setDragging(false)
+        else if (e.type === 'drop') {
+          setDragging(false)
+          const st = useSession.getState()
+          if (st.status !== 'connected' || !e.paths.length) return
+          if (st.permissions && !st.permissions.files) {
+            toast(t('files.noPermission', { name: st.host?.name ?? '' }), 'error')
+            return
+          }
+          command({ t: 'send-files', paths: e.paths })
+          useSession.setState({ panel: 'files' })
         }
-        command({ t: 'send-files', paths: e.paths })
-        useSession.setState({ panel: 'files' })
-      }
-    }).then((fn) => (off = fn))
-    return () => off?.()
+      }),
+    )
+    return off
   }, [command])
 
   useEffect(() => {
@@ -279,7 +300,9 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
     reconnect: () => void reconnect(),
     closeWindow: () => void closeWindow(),
     retryWithPassword: (password, remember) =>
-      void api.sessionRetryWithPassword(sessionId, password, remember).catch((e) => toast(String(e?.message ?? e), 'error')),
+      void api
+        .sessionRetryWithPassword(sessionId, password, remember)
+        .catch((e) => toast(String(e?.message ?? e), 'error')),
     trustNewKey: () => void api.acceptHostKeyChange(sessionId).catch((e) => toast(String(e?.message ?? e), 'error')),
   }
 
@@ -296,7 +319,11 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
         <div
           style={
             scale === 'actual' && rect
-              ? { width: Math.max(container.width, rect.width), height: Math.max(container.height, rect.height), position: 'relative' }
+              ? {
+                  width: Math.max(container.width, rect.width),
+                  height: Math.max(container.height, rect.height),
+                  position: 'relative',
+                }
               : { position: 'absolute', inset: 0 }
           }
           data-tauri-drag-region
@@ -348,7 +375,7 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
         className="pointer-events-none fixed top-0 left-0 h-px w-px resize-none border-0 bg-transparent p-0 text-transparent opacity-0 caret-transparent outline-none"
       />
       <StatusOverlay actions={overlayActions} />
-      <Toolbar actions={toolbarActions} fullscreen={fullscreen} />
+      {everConnected && <Toolbar actions={toolbarActions} fullscreen={fullscreen} />}
       <SidePanel
         onClose={() => {
           useSession.setState({ panel: null })

@@ -3,7 +3,14 @@ import { Clipboard, FolderUp, MousePointer2, Volume2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -32,7 +39,11 @@ export function SecuritySection() {
   const [removeOpen, setRemoveOpen] = useState(false)
   if (!settings) return null
 
-  const perms: { key: keyof Permissions; icon: typeof Clipboard; label: 'perms.control' | 'perms.clipboard' | 'perms.files' | 'perms.audio' }[] = [
+  const perms: {
+    key: keyof Permissions
+    icon: typeof Clipboard
+    label: 'perms.control' | 'perms.clipboard' | 'perms.files' | 'perms.audio'
+  }[] = [
     { key: 'control', icon: MousePointer2, label: 'perms.control' },
     { key: 'clipboard', icon: Clipboard, label: 'perms.clipboard' },
     { key: 'files', icon: FolderUp, label: 'perms.files' },
@@ -117,7 +128,9 @@ export function SecuritySection() {
             <AlertDialogAction asChild>
               <Button
                 variant="destructive"
-                onClick={() => void api.setPermanentPassword(null).catch((e) => toast(String(e?.message ?? e), 'error'))}
+                onClick={() =>
+                  void api.setPermanentPassword(null).catch((e) => toast(String(e?.message ?? e), 'error'))
+                }
               >
                 {t('common.remove')}
               </Button>
@@ -179,17 +192,30 @@ function PermanentPasswordDialog({ open, onOpenChange }: { open: boolean; onOpen
             <DialogDescription>{t('security.permanentBody')}</DialogDescription>
           </DialogHeader>
           <div className="grid gap-2">
-            <Input type="password" placeholder={t('security.newPassword')} aria-label={t('security.newPassword')} value={pw} onChange={(e) => setPw(e.target.value)} autoFocus autoComplete="new-password" />
+            <Input
+              type="password"
+              placeholder={t('security.newPassword')}
+              aria-label={t('security.newPassword')}
+              value={pw}
+              onChange={(e) => setPw(e.target.value)}
+              autoFocus
+              autoComplete="new-password"
+            />
             <div className="flex items-center gap-2 px-0.5" aria-live="polite">
               <div className="flex flex-1 gap-1">
                 {[1, 2, 3, 4].map((i) => (
                   <span
                     key={i}
-                    className={cn('h-1 flex-1 rounded-full transition-colors duration-200', pw && STRENGTH_LEVEL[strength] >= i ? STRENGTH_COLOR[strength] : 'bg-fill-strong')}
+                    className={cn(
+                      'h-1 flex-1 rounded-full transition-colors duration-200',
+                      pw && STRENGTH_LEVEL[strength] >= i ? STRENGTH_COLOR[strength] : 'bg-fill-strong',
+                    )}
                   />
                 ))}
               </div>
-              <span className="w-[150px] text-right text-[11px] text-muted-foreground">{pw ? t(`strength.${strength}`) : ''}</span>
+              <span className="w-[150px] text-right text-[11px] text-muted-foreground">
+                {pw ? t(`strength.${strength}`) : ''}
+              </span>
             </div>
             <Input
               type="password"

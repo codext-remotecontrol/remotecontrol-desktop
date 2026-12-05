@@ -19,7 +19,9 @@ export function ConnectionSection() {
   const [mode, setMode] = useState<'codext' | 'custom'>(settings?.relayUrl ? 'custom' : 'codext')
   const [url, setUrl] = useState(settings?.relayUrl ?? '')
   const [test, setTest] = useState<RelayTestResult | 'testing' | null>(null)
-  useEffect(() => setTest(null), [url])
+  useEffect(() => {
+    setTest(null)
+  }, [url])
   if (!settings) return null
 
   const runTest = async () => {
@@ -46,9 +48,19 @@ export function ConnectionSection() {
     <>
       <Group title={t('conn.server')}>
         <div role="radiogroup" aria-label={t('conn.server')}>
-          <ServerOption checked={mode === 'codext'} onSelect={() => choose('codext')} title={t('conn.codext')} hint={t('conn.codextHint')} />
+          <ServerOption
+            checked={mode === 'codext'}
+            onSelect={() => choose('codext')}
+            title={t('conn.codext')}
+            hint={t('conn.codextHint')}
+          />
           <div className="border-t border-separator">
-            <ServerOption checked={mode === 'custom'} onSelect={() => choose('custom')} title={t('conn.custom')} hint={t('conn.customHint')} />
+            <ServerOption
+              checked={mode === 'custom'}
+              onSelect={() => choose('custom')}
+              title={t('conn.custom')}
+              hint={t('conn.customHint')}
+            />
             {mode === 'custom' && (
               <div className="px-3.5 pb-3 pl-[42px]">
                 <div className="flex gap-2">
@@ -62,7 +74,12 @@ export function ConnectionSection() {
                     className="flex-1 font-mono text-xs"
                     autoFocus={!settings.relayUrl}
                   />
-                  <Button size="default" variant="outline" onClick={() => void runTest()} disabled={!url.trim() || test === 'testing'}>
+                  <Button
+                    size="default"
+                    variant="outline"
+                    onClick={() => void runTest()}
+                    disabled={!url.trim() || test === 'testing'}
+                  >
                     {test === 'testing' ? <Spinner className="size-3.5" /> : null}
                     {t(test === 'testing' ? 'conn.testing' : 'conn.test')}
                   </Button>
@@ -70,9 +87,20 @@ export function ConnectionSection() {
                 <div className="flex min-h-[30px] items-center justify-between gap-2 pt-1.5" aria-live="polite">
                   <span className="text-xs">
                     {test && test !== 'testing' && (
-                      <span className={cn('inline-flex items-center gap-1 font-medium', test.ok ? 'text-success' : 'text-destructive')}>
-                        {test.ok ? <Check className="size-3.5" strokeWidth={2.5} /> : <CircleAlert className="size-3.5" />}
-                        {test.ok ? t('conn.testOk', { ms: test.latencyMs ?? 0 }) : t('conn.testFail', { error: test.error ?? '' })}
+                      <span
+                        className={cn(
+                          'inline-flex items-center gap-1 font-medium',
+                          test.ok ? 'text-success' : 'text-destructive',
+                        )}
+                      >
+                        {test.ok ? (
+                          <Check className="size-3.5" strokeWidth={2.5} />
+                        ) : (
+                          <CircleAlert className="size-3.5" />
+                        )}
+                        {test.ok
+                          ? t('conn.testOk', { ms: test.latencyMs ?? 0 })
+                          : t('conn.testFail', { error: test.error ?? '' })}
                       </span>
                     )}
                   </span>
@@ -123,7 +151,17 @@ export function ConnectionSection() {
   )
 }
 
-function ServerOption({ checked, onSelect, title, hint }: { checked: boolean; onSelect: () => void; title: string; hint: string }) {
+function ServerOption({
+  checked,
+  onSelect,
+  title,
+  hint,
+}: {
+  checked: boolean
+  onSelect: () => void
+  title: string
+  hint: string
+}) {
   return (
     <button
       type="button"
