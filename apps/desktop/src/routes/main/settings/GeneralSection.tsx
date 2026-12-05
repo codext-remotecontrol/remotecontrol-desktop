@@ -9,7 +9,7 @@ import { useSettings } from './useSetting'
 
 export function GeneralSection() {
   const t = useT()
-  const { settings, patch } = useSettings()
+  const { settings, patch, locked } = useSettings()
   const [name, setName] = useState(settings?.deviceName ?? '')
   useEffect(() => {
     if (settings) setName(settings.deviceName)
@@ -46,6 +46,7 @@ export function GeneralSection() {
       <Group>
         <Row label={t('general.launchAtLogin')} hint={t('general.launchAtLoginHint')}>
           <Switch
+            disabled={locked}
             checked={settings.launchAtLogin}
             onCheckedChange={(v) => void patch({ launchAtLogin: v })}
             aria-label={t('general.launchAtLogin')}
@@ -53,6 +54,7 @@ export function GeneralSection() {
         </Row>
         <Row label={t('general.autoUpdate')} hint={t('general.autoUpdateHint')}>
           <Switch
+            disabled={locked}
             checked={settings.autoUpdate}
             onCheckedChange={(v) => void patch({ autoUpdate: v })}
             aria-label={t('general.autoUpdate')}

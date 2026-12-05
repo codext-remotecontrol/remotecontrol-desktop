@@ -208,6 +208,19 @@ impl Default for Settings {
     }
 }
 
+impl SettingsPatch {
+    /// Fields that change who can connect or how; refused while a host session is active.
+    pub fn touches_security(&self) -> bool {
+        self.relay_url.is_some()
+            || self.accept_incoming.is_some()
+            || self.one_time_password.is_some()
+            || self.default_permissions.is_some()
+            || self.direct_connections.is_some()
+            || self.launch_at_login.is_some()
+            || self.auto_update.is_some()
+    }
+}
+
 impl Settings {
     pub fn apply(&mut self, patch: SettingsPatch) {
         if let Some(v) = patch.device_name {

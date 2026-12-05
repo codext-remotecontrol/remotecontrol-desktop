@@ -15,7 +15,7 @@ const isRelayUrl = (v: string) => /^wss?:\/\/[^\s/]+/i.test(v.trim())
 
 export function ConnectionSection() {
   const t = useT()
-  const { settings, patch } = useSettings()
+  const { settings, patch, locked } = useSettings()
   const [mode, setMode] = useState<'codext' | 'custom'>(settings?.relayUrl ? 'custom' : 'codext')
   const [url, setUrl] = useState(settings?.relayUrl ?? '')
   const [test, setTest] = useState<RelayTestResult | 'testing' | null>(null)
@@ -107,7 +107,11 @@ export function ConnectionSection() {
                   {inUse ? (
                     <span className="text-xs font-medium text-muted-foreground">{t('conn.inUse')}</span>
                   ) : (
-                    <Button size="sm" disabled={!isRelayUrl(url)} onClick={() => void patch({ relayUrl: url.trim() })}>
+                    <Button
+                      size="sm"
+                      disabled={locked || !isRelayUrl(url)}
+                      onClick={() => void patch({ relayUrl: url.trim() })}
+                    >
                       {t('conn.apply')}
                     </Button>
                   )}
@@ -120,6 +124,7 @@ export function ConnectionSection() {
       <Group>
         <Row label={t('conn.direct')} hint={t('conn.directHint')}>
           <Switch
+            disabled={locked}
             checked={settings.directConnections}
             onCheckedChange={(v) => void patch({ directConnections: v })}
             aria-label={t('conn.direct')}
@@ -156,7 +161,9 @@ function ServerOption({
   onSelect,
   title,
   hint,
+  disabled,
 }: {
+  disabled?: boolean
   checked: boolean
   onSelect: () => void
   title: string
@@ -167,6 +174,7 @@ function ServerOption({
       type="button"
       role="radio"
       aria-checked={checked}
+      disabled={disabled}
       onClick={onSelect}
       className="flex w-full items-start gap-3 px-3.5 py-2.5 text-left outline-none focus-visible:bg-accent"
     >

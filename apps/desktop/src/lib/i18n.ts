@@ -100,6 +100,7 @@ const en = {
   'settings.connection': 'Connection',
   'settings.about': 'About',
   'settings.saveError': 'Could not save the setting: {message}',
+  'settings.locked': 'Someone is connected to this computer. Security settings are locked until the session ends.',
 
   'general.deviceName': 'Device name',
   'general.deviceNameHint': 'Shown to people who connect to this computer.',
@@ -465,6 +466,8 @@ const de: Record<MessageKey, string> = {
   'settings.connection': 'Verbindung',
   'settings.about': 'Über',
   'settings.saveError': 'Die Einstellung konnte nicht gespeichert werden: {message}',
+  'settings.locked':
+    'Jemand ist mit diesem Computer verbunden. Sicherheitseinstellungen sind bis zum Ende der Sitzung gesperrt.',
 
   'general.deviceName': 'Gerätename',
   'general.deviceNameHint': 'Wird Personen angezeigt, die sich mit diesem Computer verbinden.',

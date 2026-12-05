@@ -26,6 +26,7 @@ impl BackendError {
     pub const INVALID_ARGUMENT: &'static str = "invalid-argument";
     pub const UNSUPPORTED: &'static str = "unsupported";
     pub const INTERNAL: &'static str = "internal";
+    pub const LOCKED: &'static str = "locked";
 
     pub fn new(code: &str, message: impl Into<String>) -> Self {
         Self { code: code.to_string(), message: message.into() }

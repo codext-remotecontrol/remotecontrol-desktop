@@ -33,7 +33,7 @@ import { useSettings } from './useSetting'
 
 export function SecuritySection() {
   const t = useT()
-  const { settings, patch } = useSettings()
+  const { settings, patch, locked } = useSettings()
   const permanentSet = useApp((s) => s.state?.permanentPasswordSet ?? false)
   const [pwOpen, setPwOpen] = useState(false)
   const [removeOpen, setRemoveOpen] = useState(false)
@@ -56,6 +56,7 @@ export function SecuritySection() {
         <Row label={t('security.incoming')}>
           <Segmented<AcceptIncoming>
             label={t('security.incoming')}
+            disabled={locked}
             value={settings.acceptIncoming}
             onChange={(v) => void patch({ acceptIncoming: v })}
             options={[
@@ -69,6 +70,7 @@ export function SecuritySection() {
       <Group>
         <Row label={t('security.otp')} hint={t('security.otpHint')}>
           <Switch
+            disabled={locked}
             checked={settings.oneTimePassword}
             onCheckedChange={(v) => void patch({ oneTimePassword: v })}
             aria-label={t('security.otp')}
@@ -86,11 +88,11 @@ export function SecuritySection() {
           }
         >
           {permanentSet && (
-            <Button size="sm" variant="quiet" onClick={() => setRemoveOpen(true)}>
+            <Button size="sm" variant="quiet" onClick={() => setRemoveOpen(true)} disabled={locked}>
               {t('security.permanentRemove')}
             </Button>
           )}
-          <Button size="sm" variant="outline" onClick={() => setPwOpen(true)}>
+          <Button size="sm" variant="outline" onClick={() => setPwOpen(true)} disabled={locked}>
             {t(permanentSet ? 'security.permanentChange' : 'security.permanentSet')}
           </Button>
         </Row>
@@ -107,6 +109,7 @@ export function SecuritySection() {
             }
           >
             <Switch
+              disabled={locked}
               checked={settings.defaultPermissions[key]}
               onCheckedChange={(v) => void patch({ defaultPermissions: { ...settings.defaultPermissions, [key]: v } })}
               aria-label={t(label)}

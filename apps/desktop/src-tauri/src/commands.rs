@@ -37,6 +37,9 @@ pub fn set_launch_at_login(app: &AppHandle, enabled: bool) -> std::result::Resul
 
 #[tauri::command]
 pub async fn update_settings(app: AppHandle, backend: Backends<'_>, patch: SettingsPatch) -> Result<Settings> {
+    if patch.touches_security() {
+        refuse_while_shared(&**backend).await?;
+    }
     let launch = match patch.launch_at_login {
         Some(enabled) => Some((enabled, backend.get_settings().await?.launch_at_login)),
         None => None,
@@ -60,6 +63,7 @@ pub async fn refresh_one_time_password(backend: Backends<'_>) -> Result<String> 
 
 #[tauri::command]
 pub async fn set_permanent_password(backend: Backends<'_>, password: Option<String>) -> Result<()> {
+    refuse_while_shared(&**backend).await?;
     backend.set_permanent_password(password).await
 }
 
@@ -216,4 +220,16 @@ pub fn ui_ready(app: AppHandle, window: tauri::WebviewWindow) {
 #[tauri::command]
 pub fn log_metric(name: String, ms: f64) {
     tracing::info!(%name, ms, "metric");
+}
+
+/// While someone controls this computer they could change how it accepts connections; those settings wait.
+async fn refuse_while_shared(backend: &dyn Backend) -> Result<()> {
+    if backend.app_state().await?.host_sessions.is_empty() {
+        Ok(())
+    } else {
+        Err(BackendError::new(
+            BackendError::LOCKED,
+            "Security settings can't be changed while someone is connected to this computer",
+        ))
+    }
 }

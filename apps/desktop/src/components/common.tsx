@@ -179,8 +179,10 @@ export function Segmented<T extends string>({
   label,
   className,
   size = 'md',
+  disabled,
 }: {
   value: T
+  disabled?: boolean
   onChange: (v: T) => void
   options: { value: T; label: React.ReactNode; title?: string }[]
   label: string
@@ -193,7 +195,11 @@ export function Segmented<T extends string>({
       value={value}
       onValueChange={(v) => v && onChange(v as T)}
       aria-label={label}
-      className={cn('inline-flex items-center rounded-[8px] bg-fill-strong p-[2px]', className)}
+      disabled={disabled}
+      className={cn(
+        'inline-flex items-center rounded-[8px] bg-fill-strong p-[2px] data-[disabled]:opacity-50',
+        className,
+      )}
     >
       {options.map((o) => (
         <ToggleGroupPrimitive.Item
