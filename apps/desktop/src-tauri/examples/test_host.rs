@@ -27,6 +27,16 @@ async fn main() {
         .try_init();
     let relay = arg("--relay").unwrap_or_else(|| rc_proto::DEFAULT_RELAY.to_string());
     let mut opts = SyntheticOptions::two_displays();
+    for (d, (name, w, h, x)) in opts
+        .displays
+        .iter_mut()
+        .zip([("Display 1", 1920, 1080, 0), ("Display 2", 1280, 800, 1920)])
+    {
+        d.name = name.into();
+        d.width = w;
+        d.height = h;
+        d.x = x;
+    }
     opts.device_name = arg("--name").unwrap_or_else(|| "Test Host".into());
     let (mut platform, handles) = Platform::synthetic_with(opts.clone());
     platform.open_encoder = Arc::new(rc_media::open_encoder);
