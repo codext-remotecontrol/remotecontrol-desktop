@@ -569,24 +569,18 @@ impl MfEncoder {
                 .map_err(|e| win_err("Lock", e))?;
             let dst = std::slice::from_raw_parts_mut(p, len);
             let (y, uv) = dst.split_at_mut(y_len);
-            let mut img = yuv::YuvBiPlanarImageMut {
-                y_plane: yuv::BufferStoreMut::Borrowed(y),
-                y_stride: w,
-                uv_plane: yuv::BufferStoreMut::Borrowed(uv),
-                uv_stride: w,
-                width: w,
-                height: h,
-            };
-            let conv = yuv::bgra_to_yuv_nv12(
-                &mut img,
+            let conv = crate::color::bgra_to_nv12(
                 frame.bgra,
-                frame.stride as u32,
-                yuv::YuvRange::Limited,
-                yuv::YuvStandardMatrix::Bt601,
-                yuv::YuvConversionMode::Balanced,
+                frame.stride,
+                w,
+                h,
+                y,
+                w as usize,
+                uv,
+                w as usize,
             );
             let _ = buf.Unlock();
-            conv.map_err(|e| MediaError::Other(anyhow::anyhow!("BGRA -> NV12: {e}")))?;
+            conv?;
             buf.SetCurrentLength(len as u32)
                 .map_err(|e| win_err("SetCurrentLength", e))?;
             let sample = MFCreateSample().map_err(|e| win_err("MFCreateSample", e))?;
