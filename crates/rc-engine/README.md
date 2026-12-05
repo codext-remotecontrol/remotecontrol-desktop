@@ -24,6 +24,7 @@ let host = HostService::start(identity, Platform::system(), host_config, Arc::ne
 let mut opts = ViewerOptions::new(&relay_url, &id);
 opts.password = password;
 opts.known_hosts = known_hosts.clone();
+opts.identity = Some(identity.clone());                        // signs the handshake: the host recognises us
 let session = ViewerSession::connect(opts, Platform::system());
 // `session_attach`: route events and video to the window's channels
 let snapshot = session.attach(
@@ -42,7 +43,7 @@ let snapshot = session.attach(
 | `update_settings` | `host.set_config(HostConfig)` (relay URL / name changes reconnect, `direct.enabled = false` closes the listener) |
 | `refresh_one_time_password` | `host.refresh_one_time_password()` |
 | `set_permanent_password` | `host.set_permanent_password(Option<String>)` |
-| `incoming_get` | `host.incoming(request_id)` -> `IncomingRequest` (viewer name/os/device id, SAS, default permissions) |
+| `incoming_get` | `host.incoming(request_id)` -> `IncomingRequest` (viewer name/os/claimed device id, key fingerprint, `known_device`, SAS, default permissions) |
 | `incoming_respond` | `host.respond(request_id, accept, Option<Permissions>)` |
 | `host_session_update` | `host.set_permissions(session_id, Permissions)` (live, sends `PermissionsChanged`) |
 | `host_session_disconnect` | `host.disconnect(session_id)` |
@@ -72,7 +73,13 @@ Behaviour:
   reconnect with jittered exponential backoff (1 s .. 30 s). `relay.status`: `connecting` while dialing, `online`,
   `offline` (with `error`) while waiting to retry, `error` for auth problems or when another instance took the id.
 * Each `incoming` opens `/v1/accept` and runs the handshake with password slots `[one-time, permanent]`.
-  5 wrong passwords within 10 min lock passwords out for 5 min (`LockedOut`). Approval requests show the SAS.
+  5 wrong passwords within 10 min lock passwords out for 5 min (`LockedOut`); attempts are reserved before the
+  handshake, so parallel guesses count. The one-time password is replaced as soon as it was used
+  (`StateChanged`). Approval requests show the SAS; one open request per viewer key and three in total (`Busy`),
+  and a viewer that was declined or not answered is refused for 60 s.
+* Viewers sign the handshake with their identity key. `HostSession` / `IncomingRequest` carry its fingerprint and
+  `known_device` (this claimed id + key was approved here before; stored in `known_viewers.json` next to
+  `identity.json`). Names are cleaned of control / bidi characters and cut to 64 characters.
 * Any number of concurrent sessions; each has its own capture pipeline, cursor, input and clipboard threads.
 
 ## Viewer side
@@ -88,8 +95,9 @@ Behaviour:
 | `session_retry_with_password` | `session.retry_with_password(pw)` (reconnects the same session) |
 | `accept_host_key_change` | `session.accept_host_key_change()` (pins the presented key, reconnects) |
 
-`ViewerOptions`: `relay_url`, `device_id`, `password`, `name`, `own_device_id`, `known_hosts`, `direct`,
-`decode_mode`, `clipboard_sync`, `quality`, `max_fps`, `downloads_dir`, `reconnect`.
+`ViewerOptions`: `relay_url`, `device_id`, `password`, `name`, `own_device_id`, `identity` (`None` = a throwaway key
+for this session), `known_hosts`, `direct`, `decode_mode`, `clipboard_sync`, `quality`, `max_fps`, `downloads_dir`,
+`reconnect`.
 
 * Status: `connecting` -> `handshaking` -> (`awaiting-approval` with `sas`) -> `connected`; `closed` carries a
   `CloseCode` (`offline`, `wrong-password`, `locked-out`, `denied`, `password-required`, `host-key-changed`,
@@ -122,16 +130,20 @@ TCP link:
   message only when the current link's writer has room (queue of one message), so counters follow wire order and a
   file transfer delays video by at most one 64 KiB chunk. Each link has its own reader and writer task; writes time
   out (dead links are detected).
-* **Direct path**: after `AuthOk` the host offers `Candidates` (its LAN, Tailscale and global IPv6 addresses on the
-  shared listener, port 21118 or random). The viewer dials all in parallel (1.5 s), the first connection that
-  answers sends `RCD1` + direct tag; the listener routes it by tag. Each side probes the link with a sealed
-  `Ping { nonce }` / `Pong`, then sends `SwitchPath` as its last message on the relay and continues on the direct
-  link. Receivers keep reading the relay until the peer's `SwitchPath` and buffer the direct link meanwhile, so
-  order is kept. Probe packets are opened with a separate per-link opener and never disturb the main counter.
+* **Direct path**: after `AuthOk` the host offers `Candidates` (its LAN and Tailscale addresses, never public
+  ones). The shared listener binds only those addresses (port 21118 or random) and closes when the last session
+  ends. The viewer dials all in parallel (1.5 s); the first connection proves its session with an HMAC
+  challenge-response keyed by the secret direct tag (`RCD2`, PROTOCOL.md); at most 32 unproven connections, 2 s
+  each. Each side probes the link with a sealed `Ping { nonce }` / `Pong` under a separate probe key, then sends
+  `SwitchPath` as its last message on the relay and continues on the direct link. Receivers keep reading the
+  relay until the peer's `SwitchPath` and buffer the direct link meanwhile, so order is kept. Packet counters are
+  gapless per link; a gap ends the session except right after a fallback.
 * **Fallback**: if the direct link closes, fails to write or is silent for 6 s, both sides continue on the relay
-  (`SwitchPath { to: None }`). The video window is reset with a key frame, file senders resend from the last
-  acknowledged offset, receivers repeat their position, and the host releases pressed keys. The relay stays open
-  for the whole session (keep-alive pings every 25 s).
+  (`SwitchPath { to: None }`). Control messages of the last 15 s (chat, input, file control) are sent again as
+  `Resent` and deduplicated by counter, so nothing is lost with the dead link. The video window is reset with a key
+  frame, file senders resend from the last acknowledged offset, receivers repeat their position. The viewer dials
+  the direct path again after 2 s, 5 s, 15 s, then every 60 s. The relay stays open for the whole session
+  (keep-alive pings every 25 s).
 * Ping/Pong every 2 s (RTT); a session silent for 15 s is closed.
 
 ## Clipboard
@@ -142,8 +154,9 @@ images up to 16 MiB on the bulk lane. Host: needs the clipboard permission; view
 
 ## Video pipeline (host)
 
-Dedicated capture + encode thread per session. At most 3 frames unacknowledged; while the window is full nothing
-is captured (encoded frames are never dropped). `Unchanged` screens send nothing; a key frame requested on a static
+Dedicated capture + encode thread per session. Adaptive in-flight window: `clamp(ceil(srtt * fps) + 1, 3, 12)`
+frames and at most `1.5 * delivery rate * base delay` bytes unacknowledged (PROTOCOL.md); while the window is full
+nothing is captured (encoded frames are never dropped). `Unchanged` screens send nothing; a key frame requested on a static
 screen reopens the capture to get a fresh picture. Key frames on session start, request, display switch, size
 change and path fallback. The encoded picture never exceeds 3840x2160 (the capture width is reduced for portrait
 and ultrawide displays). `Captured::Timeout` and `Captured::Unchanged` send nothing. `MediaError::Permission` /
@@ -162,14 +175,24 @@ that disappears falls back to display 0 (primary). AIMD bitrate from frame-ack d
 
 `FileOffer` -> `FileAccept` -> 64 KiB `FileChunk`s, at most 4 MiB unacknowledged, `FileAck` every 1 MiB and once more
 after the file is in place -> `FileEnd`. Data goes to a hidden `.name.<id>.rcpart` first and is renamed to a unique
-name (`name (1).ext`). Names are sanitized. Hosts accept, serve (`FetchFile`) and list (`ListDir`, `''` = home)
-only with the files permission.
+name (`name (1).ext`); nothing is ever overwritten. Names are sanitized. At most 4 transfers per direction, chunks
+above 64 KiB cancel the transfer. Hosts accept, serve (`FetchFile`) and list (`ListDir`, `''` = home) only with the
+files permission (checked on every file message) and only inside the home and downloads folders, after resolving
+links, without hidden entries or `Library` (macOS) / `AppData` (Windows).
+
+## Audio
+
+Host only, while the viewer enabled it (`SessionCommand::Audio`) and has the audio permission: system sound as
+Opus, 48 kHz stereo, 20 ms frames, about 96 kbit/s (`AudioConfig`, `AudioFrame`). The viewer emits `audio-config`
+and delivers each frame on the video channel (flags bit 2). Capture is macOS only for now; Windows and Linux report
+no audio.
 
 ## Tests
 
 `cargo test -p rc-engine` runs unit tests plus end-to-end tests with synthetic media over a small in-test relay
-(`tests/common/relay.rs`, PROTOCOL.md section 1): `auth`, `video_input`, `files_chat`, `paths`, `lifecycle`,
-`measure` (prints frame rate and capture-to-viewer latency with `--nocapture`). `with_rc_relay` runs the main
+(`tests/common/relay.rs`, PROTOCOL.md section 1): `auth`, `sign_in`, `video_input`, `files_chat`, `paths`,
+`lifecycle`, `audio`, `flow` (150 ms RTT and a 4 Mbit/s uplink via a shaped relay), `measure` (prints frame rate
+and capture-to-viewer latency with `--nocapture`). `with_rc_relay` runs the main
 scenarios against the real relay server (`crates/rc-relay`) in-process. `cargo test -p rc-cli` runs the `rc-cli`
 binary against both relays.
 

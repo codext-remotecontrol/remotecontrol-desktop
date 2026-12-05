@@ -1,4 +1,4 @@
-# RemoteControl protocol (v1)
+# RemoteControl protocol (v2)
 
 Two parts:
 
@@ -85,27 +85,47 @@ On the relay one packet = one binary WebSocket frame. On a direct TCP link each 
 
 ### Handshake
 
-See `crates/rc-proto/src/handshake.rs` for the exact key schedule.
+`PROTO_VERSION` = 2; a peer with another version gets `Error::Version`. Exact key schedule:
+`crates/rc-proto/src/handshake.rs`.
 
 ```
-viewer -> host   ClientHello { proto, info, eph (X25519), spake: [A_onetime, A_permanent] or [] }
-host   -> viewer ServerHello { proto, info, host_key, eph, spake: [B_onetime, B_permanent], sig }
-viewer -> host   ClientAuth  { proofs }
+viewer -> host   ClientHello { proto, info, commit, password: bool }
+host   -> viewer ServerHello { proto, info, host_key, eph, spake: [B_onetime, B_permanent] or [], sig }
+viewer -> host   ClientAuth  { eph, spake: [A_onetime, A_permanent] or [], proofs, viewer_key, sig }
 host   -> viewer sealed Msg::AuthOk | sealed Msg::AwaitingApproval | Handshake::Error
 ```
 
-* With a password: SPAKE2 per slot (one-time password compared lowercase, permanent password exact). The relay can't
-  learn or brute-force passwords offline.
-* Without a password: the host shows an approval prompt with a 6-digit code; the viewer shows the same code.
-* The host signs the transcript with its identity key; the viewer pins the host key per id (trust on first use)
-  and refuses a changed key unless the user confirms.
-* Wrong passwords: the host allows 5 failures per 10 minutes, then answers `LockedOut` for 5 minutes.
+* **Commitment.** The viewer first sends only `commit = SHA256("rc/v2/commit" || eph || spake msgs)` and reveals
+  its X25519 `eph` and SPAKE2 messages in ClientAuth. The host checks them against the commitment before it
+  computes anything. The host's values are fixed (and signed) before the viewer's are known, and the viewer's
+  before the host's: neither side, nor a relay in the middle, can grind its values to steer the shared code.
+* **Transcript.** `th = SHA256("rc/v2/transcript" || ClientHello || ServerHello without sig)`; the host signs
+  `"rc/v2/server-sig" || th` with its identity key. `th2 = SHA256("rc/v2/transcript2" || th || commit)` salts the
+  key derivation: `HKDF(salt = th2, ikm = dh || spake key)`.
+* **Viewer identity.** The viewer signs `"rc/v2/client-sig" || th2 || proofs` with its own Ed25519 identity key
+  (`viewer_key`). The host shows its fingerprint and whether this device (claimed id + key) was approved on this
+  computer before ("known device"). Names from the other side are shown without control or bidi override
+  characters and cut to 64 characters.
+* **Passwords.** SPAKE2 per slot (one-time password compared lowercase, permanent password exact). The relay can't
+  learn or brute-force passwords offline. Each slot's proof is `HKDF-Expand(prk, "rc/v2/proof")`.
+* **No password: approval.** The host shows a prompt with a 6-digit code (`SAS`, derived from the DH secret of both
+  sides' ephemeral keys and both transcripts); the viewer shows the same code while it waits. Only without a
+  password may the host choose approval: a viewer that offered a password accepts only password keys, and aborts
+  when `AuthOk.mode` differs from the mode its keys proved, or when an approval arrives without `AwaitingApproval`
+  first.
+* **Host key pinning.** The viewer pins the host key per id (trust on first use) only after a password session or
+  an approval with the code shown, and refuses a changed key unless the user confirms.
+* **Limits.** Wrong passwords: 5 failures per 10 minutes, then `LockedOut` for 5 minutes. Each attempt is reserved
+  before the handshake work, so parallel guesses count too (`failures + in-flight >= 5` is refused). A one-time
+  password works once: it is replaced the moment it is used. Approval requests: one open request per viewer key,
+  three in total (`Busy`); after a decline or timeout the same key is refused (`Denied`) for 60 s.
 
 ### Encryption
 
-ChaCha20-Poly1305, one key per direction, nonce = 4 zero bytes + counter LE, AAD = `[0x02][counter]`. Receivers
-accept only increasing counters. Messages above 192 KiB are split into fragments (first plaintext byte: 1 = more,
-0 = last).
+ChaCha20-Poly1305, one key per direction, nonce = 4 zero bytes + counter LE, AAD = `[0x02][counter]`. Counters
+are gapless per direction: a receiver accepts only `last + 1` and ends the session on a gap or a replay, except
+right after a path fell back (packets lost with a dead direct link). Messages above 192 KiB are split into
+fragments (first plaintext byte: 1 = more, 0 = last).
 
 ### Messages
 
@@ -128,16 +148,37 @@ accept only increasing counters. Messages above 192 KiB are split into fragments
    pointer feel.
 4. Input: viewer sends `MouseMove`/`MouseButton`/`Wheel`/`Key`/`Text`; the host ignores input without the control
    permission. `ReleaseAll` when the viewer window loses focus.
-5. Files: `FileOffer` -> `FileAccept` -> `FileChunk` (64 KiB) with `FileAck` every 1 MiB (window 4 MiB) -> `FileEnd`.
-6. `Ping`/`Pong` every 2 s for RTT.
+5. Files: `FileOffer` -> `FileAccept` -> `FileChunk` (at most 64 KiB) with `FileAck` every 1 MiB (window 4 MiB)
+   -> `FileEnd`. At most 4 transfers per direction at once. The host checks the files permission on every file
+   message and allows only paths inside the user's home folder (and the downloads folder), after resolving links,
+   never hidden entries or secret / autostart folders (`Library` on macOS, `AppData` on Windows), and never
+   overwrites a file (`name (1).ext`).
+6. Audio (only while the viewer asked for it with `SetAudio` and has the audio permission): `AudioConfig
+   { sample_rate: 48000, channels: 2 }`, then `AudioFrame { ts_us, opus }`, 20 ms Opus frames at about 96 kbit/s.
+7. `Ping`/`Pong` every 2 s for RTT.
 
 ### Direct path (LAN, Tailscale)
 
-1. After `AuthOk` the host listens on TCP (port 21118, else random) and sends `Candidates { addrs }`: its LAN and
-   Tailscale (100.64.0.0/10, fd7a:115c:a1e0::/48) addresses.
-2. The viewer connects to all candidates in parallel (1.5 s timeout) and sends `RCD1` + the 16 byte direct tag
-   (derived from the session keys). The host accepts only tags of live sessions.
-3. Both sides exchange a sealed `Ping`/`Pong` over the new link. Then each side sends `SwitchPath` as its last
-   message on the relay and continues on the direct link. A receiver keeps reading the relay until it got the
-   peer's `SwitchPath` and buffers direct packets meanwhile, so message order is kept.
+1. After `AuthOk` the host listens on TCP (port 21118, else random) only on the addresses it offers, and sends
+   `Candidates { addrs }`: its LAN and Tailscale (100.64.0.0/10, fd7a:115c:a1e0::/48) addresses, never public
+   ones. The listener is shared by all sessions and closed when the last one ends.
+2. The viewer connects to all candidates in parallel (1.5 s timeout). The first connection proves its session
+   without revealing the session's direct tag (derived from the session keys):
+
+   ```
+   viewer -> host: "RCD2" || route_id         route_id = SHA256("rc/v2/direct-route" || direct_tag)[..16]
+   host -> viewer: nonce (16 random bytes)
+   viewer -> host: HMAC-SHA256(direct_tag, "rc/v2/direct-proof" || nonce)
+   ```
+
+   The host closes connections with an unknown route id or a wrong proof, keeps at most 32 connections in this
+   state and gives each 2 s.
+3. Both sides exchange a sealed `Ping`/`Pong` over the new link, sealed with a probe key
+   (`SHA256("rc/v2/probe-key" || direction key)`) and its own counter, so the main counters stay gapless. Then each
+   side sends `SwitchPath` as its last message on the relay and continues on the direct link. A receiver keeps
+   reading the relay until it got the peer's `SwitchPath` and buffers direct packets meanwhile, so message order
+   is kept.
 4. If the direct link breaks, both fall back to the relay the same way. The relay stays open for the whole session.
+   Control messages (chat, input, file control, settings) sent on the direct link in the last 15 s are sent again
+   on the relay as `Resent { counter, msg }`; the receiver drops those at or below the last counter it processed.
+   The viewer dials the direct path again after 2 s, 5 s, 15 s, then every 60 s.
