@@ -12,6 +12,7 @@ import {
   open,
   pair,
   randomId,
+  randomIp,
 } from "./helpers";
 
 const MAX_FRAME = 256 * 1024;
@@ -32,7 +33,9 @@ function pattern(n: number, seed: number): Uint8Array {
 }
 
 async function presence(ids: string[]): Promise<Record<string, { online: boolean; last_seen: number | null }>> {
-  const res = await exports.default.fetch(`${BASE}/v1/presence?ids=${ids.join(",")}`);
+  const res = await exports.default.fetch(`${BASE}/v1/presence?ids=${ids.join(",")}`, {
+    headers: { "CF-Connecting-IP": randomIp() },
+  });
   expect(res.status).toBe(200);
   expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
   return res.json();
@@ -369,50 +372,102 @@ describe("sessions", () => {
     expect((await host.closed).code).toBe(4006);
   });
 
-  it("rate limits connects per IP and per id", async () => {
+  it("rate limits connects per IP and id", async () => {
     const id = randomId();
     const key = await Identity.generate();
     const host = await hostOnline(id, key);
-    const viewers: Client[] = [];
-    for (let i = 0; i < 10; i++) {
-      const v = await open(`/v1/connect?id=${id}&name=V&os=linux`, "203.0.113.1");
+    // A viewer that connects and leaves again before the host accepts.
+    const knock = async (ip: string) => {
+      const v = await open(`/v1/connect?id=${id}&name=V&os=linux`, ip);
       expect((await v.json()).t).toBe("waiting");
-      viewers.push(v);
-    }
-    await (await open(`/v1/connect?id=${id}&name=V&os=linux`, "203.0.113.1")).expectError("rate_limited", 4008);
-    // Other IPs still get through until the id has 30 connects in the minute.
-    for (let i = 0; i < 20; i++) {
-      const v = await open(`/v1/connect?id=${id}&name=V&os=linux`, `203.0.113.${10 + (i % 3)}`);
-      expect((await v.json()).t).toBe("waiting");
-      viewers.push(v);
-    }
-    await (await open(`/v1/connect?id=${id}&name=V&os=linux`, "203.0.113.99")).expectError("rate_limited", 4008);
-    // IPv6 clients count per /64.
-    const id6 = randomId();
-    const host6 = await hostOnline(id6, key);
-    for (let i = 0; i < 10; i++) {
-      const v = await open(`/v1/connect?id=${id6}&name=V&os=linux`, `2001:db8:1:2::${i.toString(16)}`);
-      expect((await v.json()).t).toBe("waiting");
-      viewers.push(v);
-    }
-    await (await open(`/v1/connect?id=${id6}&name=V&os=linux`, "2001:db8:1:2:ffff::1")).expectError("rate_limited", 4008);
-    host6.close();
-    // Rate limits survive eviction of the Durable Object.
+      expect((await host.json()).t).toBe("incoming");
+      v.close();
+      await v.closed;
+    };
+    const limited = async (ip: string) =>
+      (await open(`/v1/connect?id=${id}&name=V&os=linux`, ip)).expectError("rate_limited", 4008);
+    for (let i = 0; i < 10; i++) await knock("203.0.113.1");
+    await limited("203.0.113.1");
+    await knock("203.0.113.2");
+    // IPv6 clients count per /48.
+    for (let i = 0; i < 10; i++) await knock(`2001:db8:1:${i.toString(16)}::1`);
+    await limited("2001:db8:1:ffff::1");
+    await knock("2001:db8:2::1");
+    // The log survives eviction of the Durable Object.
     await evictDurableObject(stub(id));
-    await (await open(`/v1/connect?id=${id}&name=V&os=linux`, "203.0.113.98")).expectError("rate_limited", 4008);
-    for (const v of viewers) v.close();
+    await limited("203.0.113.1");
     host.close();
+  });
+
+  it("lets at most ten viewers wait for one host", async () => {
+    const id = randomId();
+    const key = await Identity.generate();
+    const host = await hostOnline(id, key);
+    const waiting: { v: Client; sid: string }[] = [];
+    for (let i = 0; i < 10; i++) {
+      const v = await open(`/v1/connect?id=${id}&name=V&os=linux`);
+      const sid = (await v.json()).sid as string;
+      expect((await host.json()).t).toBe("incoming");
+      waiting.push({ v, sid });
+    }
+    await (await open(`/v1/connect?id=${id}&name=V&os=linux`)).expectError("rate_limited", 4008);
+    const { v, sid } = waiting.pop()!;
+    const hs = await open(`/v1/accept?id=${id}&sid=${sid}&sig=${await key.acceptSig(id, sid)}`);
+    expect(await hs.json()).toEqual({ t: "paired" });
+    expect(await v.json()).toEqual({ t: "paired" });
+    const next = await open(`/v1/connect?id=${id}&name=V&os=linux`);
+    expect((await next.json()).t).toBe("waiting");
+    for (const w of waiting) w.v.close();
+    next.close();
+    hs.close();
+    host.close();
+  });
+
+  it("limits each IP over all ids", { timeout: 60_000 }, async () => {
+    // Local rate limit windows are whole minutes; start early in one so the counts don't reset midway.
+    const into = Date.now() % 60_000;
+    if (into > 40_000) await sleep(60_000 - into + 50);
+    const ip = "203.0.113.77";
+    for (let i = 0; i < 60; i++) {
+      await (await open(`/v1/connect?id=${randomId()}&name=V&os=linux`, ip)).expectError("offline", 4004);
+    }
+    await (await open(`/v1/connect?id=${randomId()}&name=V&os=linux`, ip)).expectError("rate_limited", 4008);
+    const hosts: Client[] = [];
+    for (let i = 0; i < 120; i++) hosts.push(await open(`/v1/host?id=${randomId()}`, ip));
+    await (await open(`/v1/accept?id=${randomId()}&sid=0000000000000000&sig=x`, ip)).expectError("rate_limited", 4008);
+    for (const h of hosts) h.close();
+    const p = (from: string) =>
+      exports.default.fetch(`${BASE}/v1/presence?ids=123456789`, { headers: { "CF-Connecting-IP": from } });
+    for (let i = 0; i < 30; i++) expect((await p(ip)).status).toBe(200);
+    const r = await p(ip);
+    expect(r.status).toBe(429);
+    expect(await r.json()).toEqual({ error: "rate_limited" });
+    expect((await p("203.0.113.78")).status).toBe(200);
+  });
+
+  it("refuses requests from browsers", async () => {
+    const id = randomId();
+    for (const path of [`/v1/host?id=${id}`, `/v1/connect?id=${id}&name=V&os=linux`, `/v1/presence?ids=${id}`]) {
+      const res = await exports.default.fetch(BASE + path, {
+        headers: { Upgrade: "websocket", Origin: "https://example.com", "CF-Connecting-IP": randomIp() },
+      });
+      expect(res.status).toBe(403);
+      await res.body?.cancel();
+    }
+    const health = await exports.default.fetch(`${BASE}/v1/health`, { headers: { Origin: "https://example.com" } });
+    expect(health.status).toBe(200);
+    expect(health.headers.get("Access-Control-Allow-Origin")).toBe("*");
   });
 });
 
 describe("rate keys", () => {
-  it("groups IPv6 by /64", () => {
+  it("groups IPv6 by /48", () => {
     expect(rateKey("203.0.113.7")).toBe("203.0.113.7");
-    expect(rateKey("2001:db8:1:2:3:4:5:6")).toBe("2001:db8:1:2::/64");
-    expect(rateKey("2001:0db8:0001:0002::9")).toBe("2001:db8:1:2::/64");
-    expect(rateKey("2001:db8::1")).toBe("2001:db8:0:0::/64");
+    expect(rateKey("2001:db8:1:2:3:4:5:6")).toBe("2001:db8:1::/48");
+    expect(rateKey("2001:0db8:0001:ffff::9")).toBe("2001:db8:1::/48");
+    expect(rateKey("2001:db8::1")).toBe("2001:db8:0::/48");
     expect(rateKey("::ffff:203.0.113.7")).toBe("203.0.113.7");
-    expect(rateKey("::1")).toBe("0:0:0:0::/64");
+    expect(rateKey("::1")).toBe("0:0:0::/48");
   });
 });
 
@@ -425,7 +480,8 @@ describe("presence", () => {
     const host = await hostOnline(id, key);
     let p = await presence([id, unknown, "bogus"]);
     expect(p[id]!.online).toBe(true);
-    expect(p[id]!.last_seen).toBeGreaterThanOrEqual(t0);
+    // last_seen is the start of the UTC day.
+    expect(p[id]!.last_seen).toBe(t0 - (t0 % 86_400_000));
     expect(p[unknown]).toEqual({ online: false, last_seen: null });
     expect(p.bogus).toEqual({ online: false, last_seen: null });
     host.close();
@@ -433,7 +489,7 @@ describe("presence", () => {
     await sleep(50);
     p = await presence([id]);
     expect(p[id]!.online).toBe(false);
-    expect(p[id]!.last_seen).toBeGreaterThanOrEqual(t0);
+    expect(p[id]!.last_seen).toBe(t0 - (t0 % 86_400_000));
   });
 
   it("accepts at most 100 ids", async () => {

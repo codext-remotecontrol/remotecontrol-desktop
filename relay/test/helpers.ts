@@ -79,9 +79,15 @@ export class Client {
   }
 }
 
-export async function open(path: string, ip = "198.51.100.1"): Promise<Client> {
+/** A fresh documentation-range address, so the per-IP limits of one test don't spill into another. */
+export function randomIp(): string {
+  const n = () => Math.floor(Math.random() * 256);
+  return `10.${n()}.${n()}.${n()}`;
+}
+
+export async function open(path: string, ip = randomIp(), extra: Record<string, string> = {}): Promise<Client> {
   const res = await exports.default.fetch(BASE + path, {
-    headers: { Upgrade: "websocket", "CF-Connecting-IP": ip },
+    headers: { Upgrade: "websocket", "CF-Connecting-IP": ip, ...extra },
   });
   expect(res.status).toBe(101);
   return new Client(res.webSocket!);

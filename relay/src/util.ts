@@ -1,6 +1,8 @@
 export const VERSION = "2.0.0";
 
 export const MAX_FRAME = 256 * 1024;
+/** Viewers waiting for one host at a time. */
+export const MAX_PENDING = 10;
 export const MAX_IDS = 100;
 export const MAX_NAME = 64;
 export const MAX_OS = 32;
@@ -96,7 +98,7 @@ export const authMessage = (relayHost: string, id: string, nonce: string): strin
 export const acceptMessage = (relayHost: string, id: string, sid: string): string =>
   `rc-relay-accept-v1:${relayHost}:${id}:${sid}`;
 
-/** IPv6 clients are rate-limited per /64, the smallest block one subscriber usually gets. */
+/** The address limits are counted for: IPv4 as is, IPv6 per /48 (one site). */
 export function rateKey(ip: string): string {
   if (!ip.includes(":")) return ip;
   const v6 = ip.toLowerCase();
@@ -106,9 +108,14 @@ export function rateKey(ip: string): string {
   if (halves.length > 2) return v6;
   const left = halves[0] ? halves[0].split(":") : [];
   const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
-  const groups = halves.length === 2 ? [...left, ...Array<string>(Math.max(0, 8 - left.length - right.length)).fill("0"), ...right] : left;
-  return `${groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(":")}::/64`;
+  const groups =
+    halves.length === 2 ? [...left, ...Array<string>(Math.max(0, 8 - left.length - right.length)).fill("0"), ...right] : left;
+  return `${groups.slice(0, 3).map((g) => parseInt(g, 16).toString(16)).join(":")}::/48`;
 }
+
+const DAY_MS = 86_400_000;
+/** Start of the UTC day of `ms`: the only precision `last_seen` is kept and reported in. */
+export const day = (ms: number): number => ms - (ms % DAY_MS);
 
 // Cheap 32-bit FNV-1a, used to keep client IPs out of socket attachments.
 export function ipHash(ip: string): number {
