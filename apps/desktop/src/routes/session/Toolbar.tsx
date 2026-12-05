@@ -332,16 +332,15 @@ function ToolbarContent({
 }
 
 function SoundButton({ actions, name, t }: { actions: ToolbarActions; name: string; t: TFn }) {
-  const audioConfig = useSession((s) => s.audioConfig)
   const audioOn = useSession((s) => s.audioOn)
   const audioState = useSession((s) => s.audioState)
   const allowed = useSession((s) => s.permissions?.audio ?? true)
   const connected = useSession((s) => s.status === 'connected')
   const playable = audioPlaybackAvailable() && audioState !== 'unavailable'
-  const usable = connected && playable && allowed && !!audioConfig
+  const usable = connected && playable && allowed
   const label = !playable
     ? t('tb.soundUnavailable')
-    : !allowed || !audioConfig
+    : !allowed
       ? t('tb.soundNotShared', { name })
       : audioOn
         ? t('tb.soundOff')
