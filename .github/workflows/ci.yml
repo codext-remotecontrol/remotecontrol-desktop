@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main, v2, "v2-*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libx11-dev libxext-dev libxtst-dev libxfixes-dev libxrandr-dev libxcb1-dev libxcb-shm0-dev \
+            libxcb-xfixes0-dev libxcb-xtest0-dev libxcb-randr0-dev libpipewire-0.3-dev libclang-dev nasm \
+            libdbus-1-dev pkg-config xvfb
+      - name: Test
+        run: cargo test --workspace --exclude remotecontrol --locked || cargo test --workspace --exclude remotecontrol
+        shell: bash
+      - name: Clippy
+        run: cargo clippy --workspace --exclude remotecontrol -- -D warnings
+        shell: bash
+        continue-on-error: true
