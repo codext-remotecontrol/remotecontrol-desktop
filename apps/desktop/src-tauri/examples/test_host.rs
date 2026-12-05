@@ -2,7 +2,8 @@
 //! a recording input injector and an in-memory clipboard, so nothing on this computer is shared or touched.
 //!
 //! cargo run --release -p remotecontrol --example test_host -- --password pw [--relay URL] [--data DIR]
-//! stdin: `clip <text>` puts text on the host's clipboard.
+//! `--offer IP` offers only this address for direct links (e.g. the Tailscale one). stdin: `clip <text>` puts text
+//! on the host's clipboard.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -37,7 +38,10 @@ async fn main() {
         device_name: opts.device_name.clone(),
         accept_mode: if std::env::args().any(|a| a == "--ask") { AcceptMode::Ask } else { AcceptMode::PasswordOnly },
         permanent_password: arg("--password"),
-        direct: DirectConfig { enabled: !std::env::args().any(|a| a == "--no-direct"), ..Default::default() },
+        direct: match arg("--offer").and_then(|a| a.parse().ok()) {
+            Some(ip) => DirectConfig { gather_interfaces: false, extra_addrs: vec![ip], ..Default::default() },
+            None => DirectConfig { enabled: !std::env::args().any(|a| a == "--no-direct"), ..Default::default() },
+        },
         downloads_dir: downloads,
         ..Default::default()
     };
