@@ -500,7 +500,7 @@ impl VideoEncoder for VtEncoder {
         let pb = self.input_buffer(frame, w, h)?;
         self.last_convert = t.elapsed();
         let pts = self.next_pts(frame);
-        let key = force_key || std::mem::take(&mut self.need_key);
+        let key = std::mem::take(&mut self.need_key) || force_key;
         self.submit(&pb, pts, key)
     }
 
@@ -635,6 +635,36 @@ mod tests {
         assert!(out.key);
         let sps = h264::parse_sps(h264::find_nal(&out.data, 7).unwrap()).unwrap();
         assert_eq!((sps.width, sps.height), (800, 600));
+    }
+
+    /// Real screen content: capture -> VideoToolbox -> OpenH264 decoder, compared with the captured picture.
+    #[test]
+    fn real_screen_roundtrip() {
+        if permission(PermissionKind::ScreenRecording) != PermissionState::Granted {
+            eprintln!("skipped: no screen recording permission");
+            return;
+        }
+        let d = displays().unwrap().remove(0);
+        let opts = CaptureOptions { display: d.id, max_width: 1920, fps: 30, show_cursor: true };
+        let Ok(mut cap) = capture::SckCapturer::new(&opts) else { return };
+        let (w, h) = cap.size();
+        let Some(mut enc) = encoder(w, h, 20_000_000) else { return };
+        let mut dec = crate::openh264_codec::OpenH264Decoder::new().unwrap();
+        let mut yuv = crate::color::I420::default();
+        let (mut done, start) = (0, Instant::now());
+        while done < 6 && start.elapsed() < Duration::from_secs(5) {
+            let Captured::Frame(f) = cap.next(Duration::from_millis(500)).unwrap() else { continue };
+            let out = enc.encode(&f, done == 0).unwrap().expect("encoded frame");
+            let pic = dec.decode(&out.data).unwrap().expect("decoded frame");
+            assert_eq!((pic.width, pic.height), (w, h));
+            crate::color::bgra_to_i420(f.bgra, f.stride, w, h, &mut yuv).unwrap();
+            let p = crate::color::psnr(&yuv.data, &pic.i420);
+            eprintln!("{w}x{h} frame {done}: {} bytes, key {}, PSNR {p:.1} dB", out.data.len(), out.key);
+            assert!(p > 30.0, "PSNR {p:.1} dB");
+            assert_eq!(out.key, done == 0, "key frames only when asked");
+            done += 1;
+        }
+        assert!(done > 0, "no frame captured");
     }
 
     /// The GPU path (capture surface -> NV12) must produce the same picture as the CPU path.
