@@ -240,6 +240,8 @@ fn open_host_overlay(app: &AppHandle) -> tauri::Result<()> {
         .always_on_top(true)
         .skip_taskbar(true)
         .focused(false)
+        // Stop must work with the first click while another app is in front.
+        .accept_first_mouse(true)
         .resizable(false)
         .maximizable(false)
         .minimizable(false)
