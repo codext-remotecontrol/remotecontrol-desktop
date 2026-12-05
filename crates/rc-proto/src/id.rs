@@ -8,13 +8,19 @@ pub const OTP_LEN: usize = 6;
 
 /// A fresh random 9-digit device id (never starts with 0).
 pub fn generate_id() -> String {
-    rand::thread_rng().gen_range(100_000_000u32..1_000_000_000).to_string()
+    rand::thread_rng()
+        .gen_range(100_000_000u32..1_000_000_000)
+        .to_string()
 }
 
 /// Accepts "123 456 789", "123-456-789" or "123456789" and returns the 9 digits.
 pub fn normalize_id(input: &str) -> Option<String> {
-    let digits: String = input.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
-    let ok = digits.len() == 9 && digits.bytes().all(|b| b.is_ascii_digit()) && !digits.starts_with('0');
+    let digits: String = input
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect();
+    let ok =
+        digits.len() == 9 && digits.bytes().all(|b| b.is_ascii_digit()) && !digits.starts_with('0');
     ok.then_some(digits)
 }
 
@@ -32,7 +38,9 @@ pub fn format_id(id: &str) -> String {
 
 pub fn generate_one_time_password() -> String {
     let mut rng = rand::thread_rng();
-    (0..OTP_LEN).map(|_| OTP_ALPHABET[rng.gen_range(0..OTP_ALPHABET.len())] as char).collect()
+    (0..OTP_LEN)
+        .map(|_| OTP_ALPHABET[rng.gen_range(0..OTP_ALPHABET.len())] as char)
+        .collect()
 }
 
 /// Random session id used by the relay: 16 lowercase hex chars.

@@ -48,7 +48,10 @@ pub fn decode(packet: &[u8]) -> Result<Packet<'_>> {
                 return Err(Error::Malformed("short sealed packet"));
             }
             let counter = u64::from_le_bytes(packet[1..9].try_into().unwrap());
-            Ok(Packet::Sealed { counter, body: &packet[9..] })
+            Ok(Packet::Sealed {
+                counter,
+                body: &packet[9..],
+            })
         }
         _ => Err(Error::Malformed("unknown packet kind")),
     }

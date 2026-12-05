@@ -15,7 +15,12 @@ pub struct Permissions {
 
 impl Default for Permissions {
     fn default() -> Self {
-        Self { control: true, clipboard: true, files: true, audio: true }
+        Self {
+            control: true,
+            clipboard: true,
+            files: true,
+            audio: true,
+        }
     }
 }
 
@@ -95,15 +100,29 @@ pub enum PathKind {
 pub enum Msg {
     // ---- session setup (host -> viewer)
     /// First sealed message when the session is authorized.
-    AuthOk { mode: AuthMode, permissions: Permissions },
+    AuthOk {
+        mode: AuthMode,
+        permissions: Permissions,
+    },
     /// First sealed message when the host user has to approve. The viewer shows the SAS meanwhile.
     AwaitingApproval,
     /// After AuthOk: what the host has.
-    HostInfo { hostname: String, displays: Vec<DisplayInfo>, active_display: u32, codecs: Vec<Codec>, audio: bool },
+    HostInfo {
+        hostname: String,
+        displays: Vec<DisplayInfo>,
+        active_display: u32,
+        codecs: Vec<Codec>,
+        audio: bool,
+    },
     PermissionsChanged(Permissions),
 
     // ---- video (host -> viewer)
-    VideoConfig { display: u32, width: u32, height: u32, codec: Codec },
+    VideoConfig {
+        display: u32,
+        width: u32,
+        height: u32,
+        codec: Codec,
+    },
     VideoFrame {
         seq: u32,
         key: bool,
@@ -113,7 +132,11 @@ pub enum Msg {
         data: Vec<u8>,
     },
     /// Cursor position, normalized to the active display (0..1).
-    CursorPos { x: f32, y: f32, visible: bool },
+    CursorPos {
+        x: f32,
+        y: f32,
+        visible: bool,
+    },
     /// A cursor image; later `CursorRef` with the same id reuses it.
     CursorShape {
         id: u64,
@@ -124,10 +147,15 @@ pub enum Msg {
         #[serde(with = "serde_bytes")]
         rgba: Vec<u8>,
     },
-    CursorRef { id: u64 },
+    CursorRef {
+        id: u64,
+    },
 
     // ---- audio (host -> viewer)
-    AudioConfig { sample_rate: u32, channels: u8 },
+    AudioConfig {
+        sample_rate: u32,
+        channels: u8,
+    },
     AudioFrame {
         ts_us: u64,
         #[serde(with = "serde_bytes")]
@@ -135,21 +163,44 @@ pub enum Msg {
     },
 
     // ---- viewer -> host control
-    VideoAck { seq: u32 },
+    VideoAck {
+        seq: u32,
+    },
     RequestKeyframe,
-    SelectDisplay { id: u32 },
-    SetQuality { quality: Quality, max_fps: u8 },
-    SetAudio { enabled: bool },
+    SelectDisplay {
+        id: u32,
+    },
+    SetQuality {
+        quality: Quality,
+        max_fps: u8,
+    },
+    SetAudio {
+        enabled: bool,
+    },
 
     // ---- input (viewer -> host); coordinates normalized to the active display (0..1)
-    MouseMove { x: f32, y: f32 },
-    MouseButton { button: MouseButton, down: bool },
+    MouseMove {
+        x: f32,
+        y: f32,
+    },
+    MouseButton {
+        button: MouseButton,
+        down: bool,
+    },
     /// Scroll in pixels; positive dy scrolls content down (like DOM `deltaY`).
-    Wheel { dx: f32, dy: f32 },
+    Wheel {
+        dx: f32,
+        dy: f32,
+    },
     /// A physical key by its DOM `KeyboardEvent.code` (e.g. "KeyA", "ShiftLeft", "Enter").
-    Key { code: String, down: bool },
+    Key {
+        code: String,
+        down: bool,
+    },
     /// Text that has no physical key (IME, emoji, characters from another layout).
-    Text { text: String },
+    Text {
+        text: String,
+    },
     /// Release every pressed key and button (viewer lost focus).
     ReleaseAll,
     /// Ctrl+Alt+Del on Windows hosts, nothing elsewhere.
@@ -157,15 +208,33 @@ pub enum Msg {
 
     // ---- both directions
     Clipboard(ClipboardData),
-    Chat { text: String },
-    Ping { t: u64 },
-    Pong { t: u64 },
-    Bye { reason: String },
+    Chat {
+        text: String,
+    },
+    Ping {
+        t: u64,
+    },
+    Pong {
+        t: u64,
+    },
+    Bye {
+        reason: String,
+    },
 
     // ---- files (both directions)
-    FileOffer { id: u32, name: String, size: u64, dest: FileDest },
-    FileAccept { id: u32 },
-    FileReject { id: u32, reason: String },
+    FileOffer {
+        id: u32,
+        name: String,
+        size: u64,
+        dest: FileDest,
+    },
+    FileAccept {
+        id: u32,
+    },
+    FileReject {
+        id: u32,
+        reason: String,
+    },
     FileChunk {
         id: u32,
         offset: u64,
@@ -173,27 +242,55 @@ pub enum Msg {
         data: Vec<u8>,
     },
     /// The receiver confirms bytes written so far (flow control window).
-    FileAck { id: u32, received: u64 },
-    FileEnd { id: u32 },
-    FileCancel { id: u32, reason: String },
+    FileAck {
+        id: u32,
+        received: u64,
+    },
+    FileEnd {
+        id: u32,
+    },
+    FileCancel {
+        id: u32,
+        reason: String,
+    },
     /// Viewer browses the host's files (needs the files permission).
-    ListDir { req: u32, path: String },
-    DirListing { req: u32, path: String, entries: Vec<DirEntry>, error: Option<String> },
+    ListDir {
+        req: u32,
+        path: String,
+    },
+    DirListing {
+        req: u32,
+        path: String,
+        entries: Vec<DirEntry>,
+        error: Option<String>,
+    },
     /// Viewer asks the host to send a file; the host answers with FileOffer using this id.
-    FetchFile { id: u32, path: String },
+    FetchFile {
+        id: u32,
+        path: String,
+    },
 
     // ---- direct path (LAN / Tailscale)
     /// Host -> viewer: addresses where the host listens for a direct link of this session.
-    Candidates { addrs: Vec<String> },
+    Candidates {
+        addrs: Vec<String>,
+    },
     /// Sent as the last message on the old path; everything after it uses the new one.
-    SwitchPath { to: Option<PathKind> },
+    SwitchPath {
+        to: Option<PathKind>,
+    },
 
     // ---- appended in v1.1 (keep new variants at the end so older peers still decode the ones above)
     /// Host -> viewer: name of the video encoder in use ("videotoolbox", "openh264", ...), for the stats display.
-    EncoderInfo { name: String },
+    EncoderInfo {
+        name: String,
+    },
     /// A control message first sent on a direct link that died, sent again on the relay. `counter` is the packet
     /// counter it originally had; the receiver drops it if it already processed that counter.
-    Resent { counter: u64, msg: Box<Msg> },
+    Resent {
+        counter: u64,
+        msg: Box<Msg>,
+    },
 }
 
 impl Msg {
@@ -213,18 +310,47 @@ mod tests {
     #[test]
     fn roundtrip() {
         let msgs = vec![
-            Msg::AuthOk { mode: AuthMode::Approved, permissions: Permissions::default() },
-            Msg::VideoFrame { seq: 7, key: true, ts_us: 123, data: vec![0, 0, 0, 1, 0x67] },
-            Msg::Key { code: "KeyA".into(), down: true },
+            Msg::AuthOk {
+                mode: AuthMode::Approved,
+                permissions: Permissions::default(),
+            },
+            Msg::VideoFrame {
+                seq: 7,
+                key: true,
+                ts_us: 123,
+                data: vec![0, 0, 0, 1, 0x67],
+            },
+            Msg::Key {
+                code: "KeyA".into(),
+                down: true,
+            },
             Msg::Clipboard(ClipboardData::Text("hello".into())),
-            Msg::Candidates { addrs: vec!["192.168.1.10:21118".into()] },
-            Msg::EncoderInfo { name: "openh264".into() },
-            Msg::Resent { counter: 42, msg: Box::new(Msg::Chat { text: "again".into() }) },
+            Msg::Candidates {
+                addrs: vec!["192.168.1.10:21118".into()],
+            },
+            Msg::EncoderInfo {
+                name: "openh264".into(),
+            },
+            Msg::Resent {
+                counter: 42,
+                msg: Box::new(Msg::Chat {
+                    text: "again".into(),
+                }),
+            },
         ];
         for m in msgs {
             assert_eq!(Msg::decode(&m.encode()).unwrap(), m);
         }
-        let big = Msg::VideoFrame { seq: 1, key: false, ts_us: 0, data: vec![1; 100_000] }.encode();
-        assert!(big.len() < 100_020, "bytes are not encoded element by element");
+        let big = Msg::VideoFrame {
+            seq: 1,
+            key: false,
+            ts_us: 0,
+            data: vec![1; 100_000],
+        }
+        .encode();
+        assert!(
+            big.len() < 100_020,
+            "bytes are not encoded element by element"
+        );
     }
 }

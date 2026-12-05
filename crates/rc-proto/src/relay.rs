@@ -25,16 +25,32 @@ pub mod close {
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ServerMsg {
     /// Sent to a host control socket right after it opens.
-    Challenge { nonce: String },
+    Challenge {
+        nonce: String,
+    },
     /// Host authenticated. `claimed` = this id was registered to this key just now.
-    Ok { claimed: bool },
+    Ok {
+        claimed: bool,
+    },
     /// To the host control socket: a viewer wants a session. The host opens `/v1/accept` with this sid.
-    Incoming { sid: String, name: String, os: String, #[serde(default)] country: Option<String> },
+    Incoming {
+        sid: String,
+        name: String,
+        os: String,
+        #[serde(default)]
+        country: Option<String>,
+    },
     /// To a viewer: the host was told, waiting for it to join.
-    Waiting { sid: String },
+    Waiting {
+        sid: String,
+    },
     /// To both session sockets: from now on binary frames are forwarded to the peer.
     Paired,
-    Error { code: String, #[serde(default)] message: Option<String> },
+    Error {
+        code: String,
+        #[serde(default)]
+        message: Option<String>,
+    },
     Pong,
 }
 
@@ -43,7 +59,13 @@ pub enum ServerMsg {
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ClientMsg {
     /// Answer to `Challenge` on `/v1/host`. `key` and `sig` are base64 (standard, padded).
-    Auth { key: String, sig: String, name: String, os: String, ver: String },
+    Auth {
+        key: String,
+        sig: String,
+        name: String,
+        os: String,
+        ver: String,
+    },
     Ping,
 }
 
@@ -69,10 +91,19 @@ mod tests {
             country: None,
         })
         .unwrap();
-        assert_eq!(s, r#"{"t":"incoming","sid":"ab","name":"Mac","os":"macos","country":null}"#);
+        assert_eq!(
+            s,
+            r#"{"t":"incoming","sid":"ab","name":"Mac","os":"macos","country":null}"#
+        );
         let c: ClientMsg = serde_json::from_str(r#"{"t":"ping"}"#).unwrap();
         assert_eq!(c, ClientMsg::Ping);
         let c: ServerMsg = serde_json::from_str(r#"{"t":"error","code":"offline"}"#).unwrap();
-        assert_eq!(c, ServerMsg::Error { code: "offline".into(), message: None });
+        assert_eq!(
+            c,
+            ServerMsg::Error {
+                code: "offline".into(),
+                message: None
+            }
+        );
     }
 }

@@ -16,14 +16,14 @@ pub mod wire;
 
 pub use cipher::{Opener, Role, Sealer, SessionKeys};
 pub use handshake::{
-    AuthMode, HostAuthOutcome, HostHandshake, HostPending, PasswordSlot, PeerInfo, ViewerHandshake,
-    ViewerPending,
+    AuthMode, HostAuth, HostAuthOutcome, HostHandshake, HostPending, PasswordSlot, PeerInfo,
+    ViewerHandshake, ViewerPending,
 };
 pub use keys::IdentityKey;
 pub use msg::Msg;
 
 /// Version of the session protocol spoken inside the handshake. Bump on breaking changes.
-pub const PROTO_VERSION: u16 = 1;
+pub const PROTO_VERSION: u16 = 2;
 
 /// The relay every official build uses unless the user picks their own server.
 pub const DEFAULT_RELAY: &str = "wss://rc-relay.codext.de";

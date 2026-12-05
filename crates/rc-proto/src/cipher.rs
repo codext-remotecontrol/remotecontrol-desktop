@@ -63,7 +63,10 @@ pub struct Sealer {
 
 impl Sealer {
     pub fn new(key: &[u8; 32]) -> Self {
-        Self { aead: ChaCha20Poly1305::new(Key::from_slice(key)), counter: 0 }
+        Self {
+            aead: ChaCha20Poly1305::new(Key::from_slice(key)),
+            counter: 0,
+        }
     }
 
     /// Encrypts one message into one or more packets (fragments). Send them in order on one transport.
@@ -89,7 +92,13 @@ impl Sealer {
         plain.extend_from_slice(chunk);
         let ct = self
             .aead
-            .encrypt(Nonce::from_slice(&nonce(counter)), Payload { msg: &plain, aad: &aad(counter) })
+            .encrypt(
+                Nonce::from_slice(&nonce(counter)),
+                Payload {
+                    msg: &plain,
+                    aad: &aad(counter),
+                },
+            )
             .expect("encryption does not fail");
         let mut out = Vec::with_capacity(9 + ct.len());
         out.push(KIND_SEALED);
@@ -107,7 +116,11 @@ pub struct Opener {
 
 impl Opener {
     pub fn new(key: &[u8; 32]) -> Self {
-        Self { aead: ChaCha20Poly1305::new(Key::from_slice(key)), last: 0, partial: Vec::new() }
+        Self {
+            aead: ChaCha20Poly1305::new(Key::from_slice(key)),
+            last: 0,
+            partial: Vec::new(),
+        }
     }
 
     /// Decrypts one packet. Returns the whole message once its last fragment arrived.
@@ -116,7 +129,9 @@ impl Opener {
             return Err(Error::Unexpected("handshake packet in an open session"));
         };
         let plain = self.decrypt(counter, body)?;
-        let (flag, data) = plain.split_first().ok_or(Error::Malformed("empty fragment"))?;
+        let (flag, data) = plain
+            .split_first()
+            .ok_or(Error::Malformed("empty fragment"))?;
         if self.partial.len() + data.len() > MAX_MESSAGE {
             self.partial.clear();
             return Err(Error::TooLarge);
@@ -138,7 +153,13 @@ impl Opener {
         match wire::decode(packet) {
             Ok(Packet::Sealed { counter, body }) => self
                 .aead
-                .decrypt(Nonce::from_slice(&nonce(counter)), Payload { msg: body, aad: &aad(counter) })
+                .decrypt(
+                    Nonce::from_slice(&nonce(counter)),
+                    Payload {
+                        msg: body,
+                        aad: &aad(counter),
+                    },
+                )
                 .is_ok(),
             _ => false,
         }
@@ -150,7 +171,13 @@ impl Opener {
         }
         let plain = self
             .aead
-            .decrypt(Nonce::from_slice(&nonce(counter)), Payload { msg: body, aad: &aad(counter) })
+            .decrypt(
+                Nonce::from_slice(&nonce(counter)),
+                Payload {
+                    msg: body,
+                    aad: &aad(counter),
+                },
+            )
             .map_err(|_| Error::Decrypt)?;
         self.last = counter;
         Ok(plain)
@@ -162,7 +189,12 @@ mod tests {
     use super::*;
 
     fn keys() -> SessionKeys {
-        SessionKeys { viewer_to_host: [1; 32], host_to_viewer: [2; 32], direct_tag: [3; 16], sas: "123456".into() }
+        SessionKeys {
+            viewer_to_host: [1; 32],
+            host_to_viewer: [2; 32],
+            direct_tag: [3; 16],
+            sas: "123456".into(),
+        }
     }
 
     #[test]
@@ -170,7 +202,12 @@ mod tests {
         let k = keys();
         let (mut vs, mut vo) = k.split(Role::Viewer);
         let (mut hs, mut ho) = k.split(Role::Host);
-        for msg in [vec![], vec![7u8; 10], vec![9u8; MAX_FRAGMENT], vec![5u8; MAX_FRAGMENT * 3 + 17]] {
+        for msg in [
+            vec![],
+            vec![7u8; 10],
+            vec![9u8; MAX_FRAGMENT],
+            vec![5u8; MAX_FRAGMENT * 3 + 17],
+        ] {
             let packets = vs.seal(&msg);
             let mut got = None;
             for p in &packets {

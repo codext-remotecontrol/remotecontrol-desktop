@@ -48,8 +48,12 @@ impl std::fmt::Debug for IdentityKey {
 }
 
 pub fn verify(public: &[u8; 32], msg: &[u8], sig: &[u8]) -> bool {
-    let Ok(key) = VerifyingKey::from_bytes(public) else { return false };
-    let Ok(sig) = Signature::from_slice(sig) else { return false };
+    let Ok(key) = VerifyingKey::from_bytes(public) else {
+        return false;
+    };
+    let Ok(sig) = Signature::from_slice(sig) else {
+        return false;
+    };
     key.verify_strict(msg, &sig).is_ok()
 }
 
@@ -103,9 +107,18 @@ mod tests {
 
     #[test]
     fn relay_hosts() {
-        assert_eq!(relay_host("RC-Relay.codext.de", None, true), "rc-relay.codext.de");
-        assert_eq!(relay_host("relay.example.com", Some(443), true), "relay.example.com");
-        assert_eq!(relay_host("relay.example.com", Some(8443), true), "relay.example.com:8443");
+        assert_eq!(
+            relay_host("RC-Relay.codext.de", None, true),
+            "rc-relay.codext.de"
+        );
+        assert_eq!(
+            relay_host("relay.example.com", Some(443), true),
+            "relay.example.com"
+        );
+        assert_eq!(
+            relay_host("relay.example.com", Some(8443), true),
+            "relay.example.com:8443"
+        );
         assert_eq!(relay_host("127.0.0.1", Some(80), false), "127.0.0.1");
         assert_eq!(relay_host("127.0.0.1", Some(443), false), "127.0.0.1:443");
         assert_eq!(relay_host("[::1]", Some(8080), false), "[::1]:8080");
