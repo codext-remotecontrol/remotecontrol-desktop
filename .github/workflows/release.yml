@@ -283,10 +283,7 @@ jobs:
             echo "::warning::no Apple signing secrets: the app is not signed with a Developer ID, Gatekeeper will block it"
             exit 0
           fi
-          # The Tauri bundler imports the certificate into a temporary keychain, signs and notarizes the app.
-          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_TEAM_ID APPLE_API_ISSUER APPLE_API_KEY; do
-            { echo "$name<<__RC_EOF__"; echo "${!name}"; echo "__RC_EOF__"; } >> "$GITHUB_ENV"
-          done
+          # Only the key file path goes into the job environment; the secrets are passed to the steps that need them.
           key_path="$RUNNER_TEMP/AuthKey_$APPLE_API_KEY.p8"
           printf '%s\n' "$APPLE_API_KEY_P8" > "$key_path"
           echo "APPLE_API_KEY_PATH=$key_path" >> "$GITHUB_ENV"
@@ -296,7 +293,16 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
         run: |
+          if [ "$SIGNED" != true ]; then
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_TEAM_ID APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_PATH
+          fi
           args=(--ci --target universal-apple-darwin --bundles "app,dmg")
           [ "$UPDATER" = true ] && args+=(--config src-tauri/tauri.updater.conf.json)
           pnpm exec tauri build "${args[@]}"
@@ -315,6 +321,9 @@ jobs:
       # The bundler notarizes the app only; a signed but not notarized DMG still warns when it is opened.
       - name: Notarize and check the DMG
         if: env.SIGNED == 'true'
+        env:
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
         run: |
           dmg=$(ls "$BUNDLE"/dmg/*.dmg)
           result=$(xcrun notarytool submit "$dmg" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" \
@@ -548,6 +557,8 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -596,6 +607,13 @@ jobs:
           scripts/release-notes.sh "$TAG" "$dist" "$meta" "$SHA"
           cat "$dist/SHA256SUMS.txt"
           cat "$meta/notes.md" >> "$GITHUB_STEP_SUMMARY"
+
+      # Signed build provenance for every file (Sigstore): `gh attestation verify <file> -R codext-remotecontrol/remotecontrol-desktop`.
+      - name: Attest the release files
+        if: github.repository == env.OFFICIAL_REPO
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: ${{ runner.temp }}/dist/*
 
       - name: Create the draft release
         id: draft
