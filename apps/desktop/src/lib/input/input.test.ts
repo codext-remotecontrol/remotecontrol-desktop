@@ -18,21 +18,22 @@ function manualBatcher() {
 }
 
 describe('InputBatcher', () => {
-  it('sends one batch per frame', () => {
+  it('sends keys and buttons at once and pointer motion once per frame', () => {
     const { b, sent, tick, pending } = manualBatcher()
+    b.push({ t: 'move', x: 0.1, y: 0.1 })
+    expect(sent.length).toBe(0)
+    expect(pending.length).toBe(1)
     b.push({ t: 'key', code: 'KeyA', down: true })
     b.push({ t: 'key', code: 'KeyA', down: false })
-    expect(pending.length).toBe(1)
-    expect(sent.length).toBe(0)
-    tick()
     expect(sent).toEqual([
       [
+        { t: 'move', x: 0.1, y: 0.1 },
         { t: 'key', code: 'KeyA', down: true },
-        { t: 'key', code: 'KeyA', down: false },
       ],
+      [{ t: 'key', code: 'KeyA', down: false }],
     ])
     tick()
-    expect(sent.length).toBe(1)
+    expect(sent.length).toBe(2)
   })
 
   it('coalesces consecutive moves but keeps order around buttons', () => {
@@ -42,26 +43,27 @@ describe('InputBatcher', () => {
     b.push({ t: 'button', button: 'left', down: true })
     b.push({ t: 'move', x: 0.3, y: 0.3 })
     b.push({ t: 'move', x: 0.4, y: 0.4 })
-    b.push({ t: 'button', button: 'left', down: false })
     tick()
-    expect(sent[0]).toEqual([
-      { t: 'move', x: 0.2, y: 0.2 },
-      { t: 'button', button: 'left', down: true },
-      { t: 'move', x: 0.4, y: 0.4 },
-      { t: 'button', button: 'left', down: false },
+    b.push({ t: 'button', button: 'left', down: false })
+    expect(sent).toEqual([
+      [
+        { t: 'move', x: 0.2, y: 0.2 },
+        { t: 'button', button: 'left', down: true },
+      ],
+      [{ t: 'move', x: 0.4, y: 0.4 }],
+      [{ t: 'button', button: 'left', down: false }],
     ])
   })
 
   it('sums consecutive wheel events and never drops keys', () => {
-    const { b, sent, tick } = manualBatcher()
+    const { b, sent } = manualBatcher()
     b.push({ t: 'wheel', dx: 0, dy: 10 })
     b.push({ t: 'wheel', dx: 1, dy: 5 })
     b.push({ t: 'key', code: 'ShiftLeft', down: true })
     b.push({ t: 'wheel', dx: 0, dy: 3 })
     b.push({ t: 'key', code: 'ShiftLeft', down: true })
     b.push({ t: 'key', code: 'ShiftLeft', down: false })
-    tick()
-    expect(sent[0]).toEqual([
+    expect(sent.flat()).toEqual([
       { t: 'wheel', dx: 1, dy: 15 },
       { t: 'key', code: 'ShiftLeft', down: true },
       { t: 'wheel', dx: 0, dy: 3 },
