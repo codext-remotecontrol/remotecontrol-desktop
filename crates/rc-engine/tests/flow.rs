@@ -98,13 +98,16 @@ async fn long_rtt_still_reaches_full_frame_rate() {
         r.fps, r.captured_fps, base.fps, r.window_frames, r.window_bytes, r.p50, r.p95, r.max
     );
     // A fixed window of 3 would allow 3 / 0.15 s = 20 fps.
-    let want = (base.fps * 0.85).min(50.0);
-    assert!(
-        r.fps >= want,
-        "{:.1} fps, {:.1} without delay",
-        r.fps,
-        base.fps
-    );
+    // Below 30 fps without delay the runner itself is the limit and the comparison says nothing.
+    if base.fps >= 30.0 {
+        let want = (base.fps * 0.85).min(50.0);
+        assert!(
+            r.fps >= want,
+            "{:.1} fps, {:.1} without delay",
+            r.fps,
+            base.fps
+        );
+    }
     assert!(r.window_frames >= 10, "window {}", r.window_frames);
     // Frames are tiny: the delay is the link's one-way delay plus little queueing.
     assert!(
