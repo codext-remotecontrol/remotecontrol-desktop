@@ -16,8 +16,14 @@ export class AudioPlayer {
   private gain: GainNode | null = null
   private enabled = false
   private sources = new Set<AudioBufferSourceNode>()
+  private enabledAt = 0
+  private heard = false
 
-  constructor(private readonly onState: (s: AudioPlayerState) => void) {}
+  constructor(
+    private readonly onState: (s: AudioPlayerState) => void,
+    /** Once per enable: milliseconds from switching sound on to the first decoded sound. */
+    private readonly onFirstSound?: (ms: number) => void,
+  ) {}
 
   configure(sampleRate: number, channels: number) {
     if (sampleRate === this.sampleRate && channels === this.channels && this.decoder) return
@@ -38,6 +44,8 @@ export class AudioPlayer {
       this.onState('unavailable')
       return
     }
+    this.enabledAt = performance.now()
+    this.heard = false
     await this.restart()
   }
 
@@ -87,6 +95,10 @@ export class AudioPlayer {
     if (!ctx || !this.gain) {
       data.close()
       return
+    }
+    if (!this.heard) {
+      this.heard = true
+      this.onFirstSound?.(performance.now() - this.enabledAt)
     }
     const frames = data.numberOfFrames
     const channels = Math.min(data.numberOfChannels, 2)

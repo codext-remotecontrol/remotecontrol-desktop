@@ -363,14 +363,35 @@ impl Inner {
         match event {
             engine::SessionEvent::Host(details) => {
                 let os: Option<Os> = convert(&details.os).ok();
+                let name = safe_display_name(&details.name);
                 let mut st = self.st.lock();
+                let mut recorded = None;
                 if let Some(v) = st.viewers.get_mut(session_id) {
                     v.os = os;
                     if v.name == rc_proto::id::format_id(&v.device_id) {
-                        v.name = details.name.clone();
+                        v.name = name.clone();
+                    }
+                    if v.recorded {
+                        recorded = Some(v.device_id.clone());
+                    }
+                }
+                // The details can arrive after the address book entry was written: fill in what it lacks.
+                let mut changed = false;
+                if let Some(d) = recorded.and_then(|id| st.devices.iter_mut().find(|d| d.id == id))
+                {
+                    if d.name == rc_proto::id::format_id(&d.id) && !details.name.trim().is_empty() {
+                        d.name = name;
+                        changed = true;
+                    }
+                    if os.is_some() && d.os != os {
+                        d.os = os;
+                        changed = true;
                     }
                 }
                 drop(st);
+                if changed {
+                    self.save_devices();
+                }
                 self.emit_state();
             }
             engine::SessionEvent::Status {

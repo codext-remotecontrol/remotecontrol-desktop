@@ -65,7 +65,10 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
   }, [])
 
   useEffect(() => {
-    const player = new AudioPlayer((audioState) => useSession.setState({ audioState }))
+    const player = new AudioPlayer(
+      (audioState) => useSession.setState({ audioState }),
+      (ms) => void api.logMetric('sound_on_to_first_sound', ms),
+    )
     audioRef.current = player
     return () => {
       player.destroy()
