@@ -191,6 +191,9 @@ pub enum Msg {
     // ---- appended in v1.1 (keep new variants at the end so older peers still decode the ones above)
     /// Host -> viewer: name of the video encoder in use ("videotoolbox", "openh264", ...), for the stats display.
     EncoderInfo { name: String },
+    /// A control message first sent on a direct link that died, sent again on the relay. `counter` is the packet
+    /// counter it originally had; the receiver drops it if it already processed that counter.
+    Resent { counter: u64, msg: Box<Msg> },
 }
 
 impl Msg {
@@ -216,6 +219,7 @@ mod tests {
             Msg::Clipboard(ClipboardData::Text("hello".into())),
             Msg::Candidates { addrs: vec!["192.168.1.10:21118".into()] },
             Msg::EncoderInfo { name: "openh264".into() },
+            Msg::Resent { counter: 42, msg: Box::new(Msg::Chat { text: "again".into() }) },
         ];
         for m in msgs {
             assert_eq!(Msg::decode(&m.encode()).unwrap(), m);
