@@ -9,7 +9,16 @@ use parking_lot::Mutex;
 use crate::*;
 
 pub fn display() -> DisplayInfo {
-    DisplayInfo { id: 1, name: "Synthetic".into(), width: 640, height: 360, scale: 1.0, x: 0, y: 0, primary: true }
+    DisplayInfo {
+        id: 1,
+        name: "Synthetic".into(),
+        width: 640,
+        height: 360,
+        scale: 1.0,
+        x: 0,
+        y: 0,
+        primary: true,
+    }
 }
 
 /// Draws a gradient with a moving bar at `fps`.
@@ -74,7 +83,7 @@ impl Capturer for SyntheticCapturer {
         }
         self.next_at = Instant::now() + Duration::from_secs(1) / self.fps;
         self.frame += 1;
-        if self.static_every_other && self.frame % 2 == 0 {
+        if self.static_every_other && self.frame.is_multiple_of(2) {
             return Ok(Captured::Unchanged);
         }
         self.draw();
@@ -101,7 +110,10 @@ impl VideoEncoder for PassthroughEncoder {
         data.extend_from_slice(&frame.width.to_le_bytes());
         data.extend_from_slice(&frame.height.to_le_bytes());
         data.extend_from_slice(&sum.to_le_bytes());
-        Ok(Some(EncodedFrame { data, key: force_key }))
+        Ok(Some(EncodedFrame {
+            data,
+            key: force_key,
+        }))
     }
 
     fn set_bitrate(&mut self, bps: u32) {
@@ -144,7 +156,10 @@ impl InputInjector for RecordingInjector {
         Ok(())
     }
     fn key(&mut self, code: &str, down: bool) -> Result<()> {
-        self.events.lock().push(InputEvent::Key { code: code.into(), down });
+        self.events.lock().push(InputEvent::Key {
+            code: code.into(),
+            down,
+        });
         Ok(())
     }
     fn text(&mut self, text: &str) -> Result<()> {
@@ -186,7 +201,9 @@ impl CursorTracker for SyntheticCursor {
             height: 2,
             hot_x: 0,
             hot_y: 0,
-            rgba: vec![0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255],
+            rgba: vec![
+                0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255,
+            ],
         }))
     }
 }
@@ -199,7 +216,9 @@ mod tests {
     fn synthetic_pipeline() {
         let mut cap = SyntheticCapturer::new(64, 36, 120);
         let mut enc = PassthroughEncoder { bitrate: 0 };
-        let Captured::Frame(f) = cap.next(Duration::from_millis(100)).unwrap() else { panic!() };
+        let Captured::Frame(f) = cap.next(Duration::from_millis(100)).unwrap() else {
+            panic!()
+        };
         let e = enc.encode(&f, true).unwrap().unwrap();
         assert!(e.key);
         assert_eq!(&e.data[..5], &[0, 0, 0, 1, 0x65]);

@@ -4,7 +4,9 @@ pub struct Clipboard(arboard::Clipboard);
 
 impl Clipboard {
     pub fn new() -> crate::Result<Self> {
-        arboard::Clipboard::new().map(Self).map_err(|e| crate::MediaError::Other(e.into()))
+        arboard::Clipboard::new()
+            .map(Self)
+            .map_err(|e| crate::MediaError::Other(e.into()))
     }
 
     pub fn text(&mut self) -> Option<String> {
@@ -12,6 +14,8 @@ impl Clipboard {
     }
 
     pub fn set_text(&mut self, text: &str) -> crate::Result<()> {
-        self.0.set_text(text.to_owned()).map_err(|e| crate::MediaError::Other(e.into()))
+        self.0
+            .set_text(text.to_owned())
+            .map_err(|e| crate::MediaError::Other(e.into()))
     }
 }
