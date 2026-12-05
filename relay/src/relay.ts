@@ -45,6 +45,7 @@ type Att =
   | { r: "x" }; // closed by the relay
 
 const sessionTag = (sid: string): string => `s:${sid}`;
+const isOpen = (ws: WebSocket): boolean => ws.readyState === WebSocket.READY_STATE_OPEN;
 
 function closeQuietly(ws: WebSocket, code?: number, reason?: string): void {
   try {
@@ -170,7 +171,7 @@ export class Relay extends DurableObject<RelayEnv> {
     for (const ws of this.ctx.getWebSockets(sessionTag(sid))) {
       const a = ws.deserializeAttachment() as Att | null;
       if (a?.r === "a") return errorSocket("bad_auth", Close.BAD_AUTH);
-      if (a?.r === "v" && !a.p) viewer = ws;
+      if (a?.r === "v" && !a.p && isOpen(ws)) viewer = ws;
     }
     if (viewer === undefined) return errorSocket("bad_auth", Close.BAD_AUTH);
 
@@ -334,7 +335,7 @@ export class Relay extends DurableObject<RelayEnv> {
   private control(): WebSocket | undefined {
     for (const ws of this.ctx.getWebSockets("h")) {
       const a = ws.deserializeAttachment() as Att | null;
-      if (a?.r === "h" && a.ok) return ws;
+      if (a?.r === "h" && a.ok && isOpen(ws)) return ws;
     }
     return undefined;
   }
