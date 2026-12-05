@@ -1,0 +1,468 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  ArrowLeftRight,
+  ClipboardCopy,
+  ClipboardX,
+  Eye,
+  FolderUp,
+  Gauge,
+  Keyboard,
+  Lock,
+  Maximize,
+  MessageCircle,
+  Minimize,
+  Monitor,
+  Scan,
+  X,
+} from 'lucide-react'
+import { AnimatePresence, motion } from 'motion/react'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { Kbd, Segmented } from '@/components/common'
+import { formatBitrate } from '@/lib/format'
+import { releaseComboLabel } from '@/lib/input/keys'
+import type { ScaleMode } from '@/lib/input/coords'
+import { isMac } from '@/lib/platform'
+import { useApp, useT, type TFn } from '@/lib/store'
+import type { PathKind, Quality } from '@/lib/types'
+import { cn } from '@/lib/utils'
+import { useSession } from './store'
+
+export type ToolbarActions = {
+  selectDisplay: (id: number) => void
+  setScale: (s: ScaleMode) => void
+  setQuality: (q: Quality, fps: number) => void
+  toggleViewOnly: () => void
+  toggleClipboard: () => void
+  sendCombo: (codes: string[]) => void
+  sendSecureAttention: () => void
+  togglePanel: (p: 'files' | 'chat') => void
+  toggleFullscreen: () => void
+  disconnect: () => void
+}
+
+const HIDE_AFTER_MS = 2000
+const REVEAL_EDGE_PX = 8
+
+export function Toolbar({ actions, fullscreen }: { actions: ToolbarActions; fullscreen: boolean }) {
+  const t = useT()
+  const status = useSession((s) => s.status)
+  const [visible, setVisible] = useState(true)
+  const [menus, setMenus] = useState(0)
+  const hovering = useRef(false)
+  const focusWithin = useRef(false)
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const barRef = useRef<HTMLDivElement>(null)
+  const pinned = status !== 'connected' || menus > 0
+
+  useEffect(() => {
+    const arm = () => {
+      if (timer.current) clearTimeout(timer.current)
+      timer.current = setTimeout(() => {
+        if (!hovering.current && !focusWithin.current) setVisible(false)
+      }, HIDE_AFTER_MS)
+    }
+    const onMove = (e: PointerEvent) => {
+      const r = barRef.current?.getBoundingClientRect()
+      const near = r && e.clientY <= r.bottom + 12 && e.clientX >= r.left - 24 && e.clientX <= r.right + 24
+      if (e.clientY <= REVEAL_EDGE_PX || (visible && near)) {
+        hovering.current = !!near || e.clientY <= REVEAL_EDGE_PX
+        setVisible(true)
+        arm()
+      } else {
+        hovering.current = false
+      }
+    }
+    window.addEventListener('pointermove', onMove)
+    arm()
+    return () => {
+      window.removeEventListener('pointermove', onMove)
+      if (timer.current) clearTimeout(timer.current)
+    }
+  }, [visible])
+
+  const show = visible || pinned
+  const menuProps = { onOpenChange: (o: boolean) => setMenus((n) => Math.max(0, n + (o ? 1 : -1))) }
+
+  return (
+    <div className="pointer-events-none fixed inset-x-0 top-0 z-30 flex justify-center pt-2.5">
+      <AnimatePresence initial={false}>
+        {show ? (
+          <motion.div
+            key="bar"
+            ref={barRef}
+            role="toolbar"
+            aria-label="Session"
+            initial={{ y: -56, opacity: 0 }}
+            animate={{ y: 0, opacity: 1 }}
+            exit={{ y: -56, opacity: 0 }}
+            transition={{ type: 'spring', stiffness: 520, damping: 40 }}
+            onFocus={() => (focusWithin.current = true)}
+            onBlur={() => (focusWithin.current = false)}
+            className="pointer-events-auto flex h-11 items-center gap-0.5 rounded-[14px] px-1.5 text-white material-dark"
+          >
+            <ToolbarContent actions={actions} fullscreen={fullscreen} menuProps={menuProps} t={t} />
+          </motion.div>
+        ) : (
+          <motion.button
+            key="handle"
+            type="button"
+            aria-label="Show toolbar"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onPointerEnter={() => setVisible(true)}
+            onFocus={() => setVisible(true)}
+            className="pointer-events-auto mt-0.5 h-[5px] w-10 rounded-full bg-white/25 outline-none hover:bg-white/45 focus-visible:ring-2 focus-visible:ring-white/60"
+          />
+        )}
+      </AnimatePresence>
+    </div>
+  )
+}
+
+type MenuProps = { onOpenChange: (o: boolean) => void }
+
+function ToolbarContent({ actions, fullscreen, menuProps, t }: { actions: ToolbarActions; fullscreen: boolean; menuProps: MenuProps; t: TFn }) {
+  const host = useSession((s) => s.host)
+  const deviceId = useSession((s) => s.deviceId)
+  const video = useSession((s) => s.video)
+  const scale = useSession((s) => s.scale)
+  const quality = useSession((s) => s.quality)
+  const maxFps = useSession((s) => s.maxFps)
+  const viewOnly = useSession((s) => s.viewOnly)
+  const clipboardSync = useSession((s) => s.clipboardSync)
+  const permissions = useSession((s) => s.permissions)
+  const unread = useSession((s) => s.unread)
+  const panel = useSession((s) => s.panel)
+  const activeTransfers = useSession((s) => Object.values(s.transfers).filter((x) => x.status === 'active' || x.status === 'waiting').length)
+  const connected = useSession((s) => s.status === 'connected')
+  const name = host?.name ?? deviceId
+  const displays = host?.displays ?? []
+  const noControl = permissions ? !permissions.control : false
+
+  return (
+    <>
+      <div data-tauri-drag-region="deep" className="flex h-full max-w-[180px] items-center gap-2 pr-2 pl-2.5">
+        <Lock className="size-3 shrink-0 text-white/45" strokeWidth={2.25} />
+        <span className="truncate text-[13px] font-semibold text-white/90">{name}</span>
+      </div>
+      <Sep />
+      <DropdownMenu {...menuProps}>
+        <Tip label={t('tb.display')}>
+          <DropdownMenuTrigger asChild disabled={!connected || displays.length < 2}>
+            <TbButton aria-label={t('tb.display')}>
+              <Monitor />
+              {displays.length > 1 && (
+                <span className="ml-0.5 text-[11px] font-semibold text-white/70 tabular">
+                  {Math.max(1, displays.findIndex((d) => d.id === (video?.display ?? host?.activeDisplay)) + 1)}
+                </span>
+              )}
+            </TbButton>
+          </DropdownMenuTrigger>
+        </Tip>
+        <DropdownMenuContent align="start" className="min-w-[240px]">
+          <DropdownMenuLabel className="text-xs text-muted-foreground">{t('tb.displays')}</DropdownMenuLabel>
+          <DropdownMenuRadioGroup value={String(video?.display ?? host?.activeDisplay ?? '')} onValueChange={(v) => actions.selectDisplay(Number(v))}>
+            {displays.map((d) => (
+              <DropdownMenuRadioItem key={d.id} value={String(d.id)} className="py-1.5">
+                <div className="flex flex-col">
+                  <span>{d.name}</span>
+                  <span className="text-xs opacity-60 tabular">
+                    {d.width} × {d.height}
+                    {d.primary ? ` · ${t('tb.primary')}` : ''}
+                  </span>
+                </div>
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <DropdownMenu {...menuProps}>
+        <Tip label={t('tb.scale')}>
+          <DropdownMenuTrigger asChild>
+            <TbButton aria-label={t('tb.scale')}>
+              <Scan />
+            </TbButton>
+          </DropdownMenuTrigger>
+        </Tip>
+        <DropdownMenuContent align="start" className="min-w-[200px]">
+          <DropdownMenuRadioGroup value={scale} onValueChange={(v) => actions.setScale(v as ScaleMode)}>
+            <DropdownMenuRadioItem value="fit">{t('scale.fit')}</DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="actual">{t('scale.actual')}</DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="fill">{t('scale.fill')}</DropdownMenuRadioItem>
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <Popover {...menuProps}>
+        <Tip label={t('tb.quality')}>
+          <PopoverTrigger asChild disabled={!connected}>
+            <TbButton aria-label={t('tb.quality')}>
+              <Gauge />
+            </TbButton>
+          </PopoverTrigger>
+        </Tip>
+        <PopoverContent align="center" sideOffset={10} className="w-[288px] p-3.5">
+          <div className="text-xs font-semibold text-muted-foreground">{t('tb.quality')}</div>
+          <Segmented<Quality>
+            className="mt-2 flex w-full"
+            label={t('tb.quality')}
+            value={quality}
+            onChange={(q) => actions.setQuality(q, maxFps)}
+            options={[
+              { value: 'speed', label: t('quality.speed') },
+              { value: 'balanced', label: t('quality.balanced') },
+              { value: 'quality', label: t('quality.quality') },
+            ]}
+          />
+          <p className="mt-1.5 text-xs text-muted-foreground">{t(`quality.${quality}Hint`)}</p>
+          <div className="mt-3.5 text-xs font-semibold text-muted-foreground">{t('tb.fps')}</div>
+          <Segmented<string>
+            className="mt-2 flex w-full"
+            label={t('tb.fps')}
+            value={String(maxFps)}
+            onChange={(v) => actions.setQuality(quality, Number(v))}
+            options={[
+              { value: '15', label: '15 fps' },
+              { value: '30', label: '30 fps' },
+              { value: '60', label: '60 fps' },
+            ]}
+          />
+        </PopoverContent>
+      </Popover>
+      <Sep />
+      <Tip label={noControl ? t('tb.noControl', { name }) : t('tb.viewOnly')}>
+        <TbButton aria-label={t('tb.viewOnly')} aria-pressed={viewOnly || noControl} pressed={viewOnly || noControl} onClick={actions.toggleViewOnly} disabled={noControl}>
+          <Eye />
+        </TbButton>
+      </Tip>
+      <Tip label={t('tb.clipboard')}>
+        <TbButton
+          aria-label={t('tb.clipboard')}
+          aria-pressed={clipboardSync}
+          pressed={clipboardSync && !!permissions?.clipboard}
+          onClick={actions.toggleClipboard}
+          disabled={permissions ? !permissions.clipboard : false}
+        >
+          {clipboardSync ? <ClipboardCopy /> : <ClipboardX />}
+        </TbButton>
+      </Tip>
+      <KeyboardPopover actions={actions} menuProps={menuProps} name={name} hostOs={host?.os} t={t} />
+      <Sep />
+      <Tip label={t('tb.files')}>
+        <TbButton aria-label={t('tb.files')} pressed={panel === 'files'} aria-pressed={panel === 'files'} onClick={() => actions.togglePanel('files')}>
+          <FolderUp />
+          <Badge n={activeTransfers} />
+        </TbButton>
+      </Tip>
+      <Tip label={t('tb.chat')}>
+        <TbButton aria-label={unread ? `${t('tb.chat')}, ${t('chat.unread', { n: unread })}` : t('tb.chat')} pressed={panel === 'chat'} aria-pressed={panel === 'chat'} onClick={() => actions.togglePanel('chat')}>
+          <MessageCircle />
+          <Badge n={unread} />
+        </TbButton>
+      </Tip>
+      <Sep />
+      <StatsChip menuProps={menuProps} t={t} />
+      <Tip label={fullscreen ? t('tb.exitFullscreen') : t('tb.fullscreen')}>
+        <TbButton aria-label={fullscreen ? t('tb.exitFullscreen') : t('tb.fullscreen')} onClick={actions.toggleFullscreen}>
+          {fullscreen ? <Minimize /> : <Maximize />}
+        </TbButton>
+      </Tip>
+      <Tip label={t('tb.disconnect')}>
+        <button
+          type="button"
+          aria-label={t('tb.disconnect')}
+          onClick={actions.disconnect}
+          className="ml-1 inline-flex h-[30px] w-[38px] items-center justify-center rounded-[9px] bg-[#ff453a] text-white outline-none transition-colors hover:bg-[#ff5a50] active:bg-[#e63d33] focus-visible:ring-2 focus-visible:ring-white/70"
+        >
+          <X className="size-4" strokeWidth={2.5} />
+        </button>
+      </Tip>
+    </>
+  )
+}
+
+function KeyboardPopover({
+  actions,
+  menuProps,
+  name,
+  hostOs,
+  t,
+}: {
+  actions: ToolbarActions
+  menuProps: MenuProps
+  name: string
+  hostOs: string | undefined
+  t: TFn
+}) {
+  const connected = useSession((s) => s.status === 'connected')
+  const combos: { label: string; codes?: string[]; sas?: boolean }[] =
+    hostOs === 'macos'
+      ? [
+          { label: '⌘ Tab', codes: ['MetaLeft', 'Tab'] },
+          { label: '⌘ Space', codes: ['MetaLeft', 'Space'] },
+          { label: '⌥⌘ Esc', codes: ['AltLeft', 'MetaLeft', 'Escape'] },
+          { label: '⇧⌘ 3', codes: ['ShiftLeft', 'MetaLeft', 'Digit3'] },
+        ]
+      : [
+          ...(hostOs === 'windows' ? [{ label: t('kb.cad'), sas: true }] : []),
+          { label: 'Alt Tab', codes: ['AltLeft', 'Tab'] },
+          { label: hostOs === 'windows' ? 'Win' : 'Super', codes: ['MetaLeft'] },
+          { label: hostOs === 'windows' ? 'Win L' : 'Super L', codes: ['MetaLeft', 'KeyL'] },
+          { label: 'PrtSc', codes: ['PrintScreen'] },
+        ]
+  const systemExamples = isMac ? '⌘ Tab, ⌘ Space' : 'Alt+Tab, Win+L'
+  return (
+    <Popover {...menuProps}>
+      <Tip label={t('tb.keyboard')}>
+        <PopoverTrigger asChild>
+          <TbButton aria-label={t('tb.keyboard')}>
+            <Keyboard />
+          </TbButton>
+        </PopoverTrigger>
+      </Tip>
+      <PopoverContent align="center" sideOffset={10} className="w-[300px] p-3.5">
+        <div className="text-sm font-semibold">{t('tb.keyboard')}</div>
+        <p className="mt-1 text-xs leading-[16px] text-muted-foreground">{t('kb.body', { name })}</p>
+        <p className="mt-2 flex flex-wrap items-center gap-1 text-xs leading-[18px]">
+          {t('kb.release', { combo: '\u0000' })
+            .split('\u0000')
+            .flatMap((part, i) => (i === 0 ? [part] : [<Kbd key={i}>{releaseComboLabel(isMac)}</Kbd>, part]))}
+        </p>
+        <p className="mt-1 text-xs leading-[16px] text-muted-foreground">{t('kb.system', { examples: systemExamples })}</p>
+        <div className="mt-3 text-xs font-semibold text-muted-foreground">{t('kb.send', { name })}</div>
+        <div className="mt-1.5 flex flex-wrap gap-1.5">
+          {combos.map((c) => (
+            <button
+              key={c.label}
+              type="button"
+              disabled={!connected}
+              onClick={() => (c.sas ? actions.sendSecureAttention() : c.codes && actions.sendCombo(c.codes))}
+              className="h-7 rounded-[7px] bg-fill-strong px-2.5 text-xs font-medium outline-none transition-colors hover:bg-white/15 focus-visible:ring-[3px] focus-visible:ring-ring/60 disabled:opacity-40"
+            >
+              {c.label}
+            </button>
+          ))}
+        </div>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+const PATH_TONE: Record<PathKind, string> = {
+  relay: 'bg-white/12 text-white/80',
+  lan: 'bg-[#30d158]/22 text-[#6ee391]',
+  tailscale: 'bg-[#64d2ff]/20 text-[#8fdcff]',
+  direct: 'bg-[#30d158]/22 text-[#6ee391]',
+}
+
+function StatsChip({ menuProps, t }: { menuProps: MenuProps; t: TFn }) {
+  const stats = useSession((s) => s.stats)
+  const local = useSession((s) => s.local)
+  const host = useSession((s) => s.host)
+  const video = useSession((s) => s.video)
+  const locale = useApp((s) => s.locale)
+  const connected = useSession((s) => s.status === 'connected')
+  if (!connected || !stats) return null
+  const fps = local && local.fps > 0 ? local.fps : stats.fps
+  const rows: [string, ReactNode][] = [
+    [t('stats.latency'), `${stats.rttMs} ms`],
+    [t('stats.fps'), `${fps} fps`],
+    [t('stats.bitrate'), formatBitrate(stats.kbps, locale)],
+    [t('stats.resolution'), video ? `${video.width} × ${video.height}` : '-'],
+    [t('stats.path'), t(`path.${stats.path}`)],
+    [t('stats.encoder'), stats.encoder],
+    [t('stats.decoder'), local ? `${t(local.mode === 'webcodecs' ? 'stats.decoderHw' : 'stats.decoderNative')}${local.codec ? ` · ${local.codec}` : ''}` : '-'],
+    [t('stats.decode'), local && local.decodeMs > 0 ? `${local.decodeMs.toFixed(1)} ms` : '-'],
+    [t('stats.encryption'), t('stats.encryptionValue')],
+  ]
+  return (
+    <Popover {...menuProps}>
+      <Tip label={t('tb.details')}>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            aria-label={t('tb.details')}
+            className="mx-0.5 inline-flex h-[30px] items-center gap-2 rounded-[9px] px-2 text-[12px] font-medium text-white/80 outline-none transition-colors hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/60 data-[state=open]:bg-white/15"
+          >
+            <span className="tabular">{fps} fps</span>
+            <span className="text-white/35">·</span>
+            <span className="tabular">{stats.rttMs} ms</span>
+            <span className={cn('rounded-[5px] px-1.5 py-px text-[10px] font-semibold tracking-[0.02em] uppercase', PATH_TONE[stats.path])}>
+              {t(`path.${stats.path}`)}
+            </span>
+          </button>
+        </PopoverTrigger>
+      </Tip>
+      <PopoverContent align="end" sideOffset={10} className="w-[280px] p-0">
+        <div className="flex items-center gap-2 px-3.5 pt-3 pb-2">
+          <ArrowLeftRight className="size-3.5 text-muted-foreground" />
+          <span className="text-sm font-semibold">{t('tb.details')}</span>
+        </div>
+        <dl className="px-3.5 pb-3 text-xs">
+          {rows.map(([k, v]) => (
+            <div key={k} className="flex justify-between gap-4 border-t border-separator py-1.5 first:border-t-0">
+              <dt className="text-muted-foreground">{k}</dt>
+              <dd className="truncate text-right font-medium tabular">{v}</dd>
+            </div>
+          ))}
+          {host?.fingerprint && (
+            <div className="flex justify-between gap-4 border-t border-separator py-1.5">
+              <dt className="text-muted-foreground">Fingerprint</dt>
+              <dd className="font-mono text-[11px]">{host.fingerprint}</dd>
+            </div>
+          )}
+        </dl>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+function Tip({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent side="bottom" sideOffset={10}>
+        {label}
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
+function TbButton({ pressed, className, children, ...props }: React.ComponentProps<'button'> & { pressed?: boolean }) {
+  return (
+    <button
+      type="button"
+      {...props}
+      className={cn(
+        'relative inline-flex h-[30px] min-w-[32px] items-center justify-center rounded-[9px] px-1.5 text-white/85 outline-none transition-colors duration-150 hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-white/60 disabled:opacity-35 disabled:hover:bg-transparent data-[state=open]:bg-white/15 [&_svg]:size-[17px] [&_svg]:shrink-0',
+        pressed && 'bg-white/16 text-white',
+        className,
+      )}
+    >
+      {children}
+    </button>
+  )
+}
+
+function Badge({ n }: { n: number }) {
+  if (!n) return null
+  return (
+    <span className="absolute -top-0.5 -right-0.5 inline-flex h-[15px] min-w-[15px] items-center justify-center rounded-full bg-[#ff453a] px-1 text-[10px] leading-none font-bold text-white tabular">
+      {n > 9 ? '9+' : n}
+    </span>
+  )
+}
+
+function Sep() {
+  return <span className="mx-1 h-4 w-px bg-white/14" aria-hidden />
+}
+

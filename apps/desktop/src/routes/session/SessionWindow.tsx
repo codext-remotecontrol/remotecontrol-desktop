@@ -1,0 +1,392 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Upload } from 'lucide-react'
+import { AnimatePresence, motion } from 'motion/react'
+import { toast } from '@/components/toast'
+import { api } from '@/lib/api'
+import { computeLayout, snapToDevicePixels, type Rect, type ScaleMode } from '@/lib/input/coords'
+import { InputController } from '@/lib/input/controller'
+import { cursorCssCandidates, remoteCursorIndependent } from '@/lib/input/cursor'
+import { forceDark } from '@/lib/prefs'
+import { closeWindow, isFullscreen, isMac, onFileDrop, pickFiles, setFullscreen, setWindowTitle } from '@/lib/platform'
+import { formatId } from '@/lib/id'
+import { useApp, useT } from '@/lib/store'
+import type { Quality, SessionCommand, SessionEvent } from '@/lib/types'
+import { VideoPipeline, type DecodeMode } from '@/lib/video/pipeline'
+import { applyEvent, applySnapshot, useSession } from './store'
+import { Toolbar, type ToolbarActions } from './Toolbar'
+import { StatusOverlay, type OverlayActions } from './StatusOverlay'
+import { SidePanel } from './SidePanels'
+import { RemoteFiles } from './RemoteFiles'
+import { connectTo } from '../main/ConnectCard'
+
+export default function SessionWindow({ sessionId }: { sessionId: string }) {
+  const t = useT()
+  const containerRef = useRef<HTMLDivElement>(null)
+  const surfaceRef = useRef<HTMLDivElement>(null)
+  const keyboardRef = useRef<HTMLTextAreaElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const pipelineRef = useRef<VideoPipeline | null>(null)
+  const controllerRef = useRef<InputController | null>(null)
+  const localPointer = useRef({ localX: 0.5, localY: 0.5, localAt: 0, pointerInside: false })
+  const [mode, setMode] = useState<DecodeMode>('webcodecs')
+  const [container, setContainer] = useState({ width: 0, height: 0 })
+  const [fullscreen, setFs] = useState(false)
+  const [dragging, setDragging] = useState(false)
+  const [remoteFilesOpen, setRemoteFilesOpen] = useState(false)
+  const [showRemoteCursor, setShowRemoteCursor] = useState(false)
+
+  const status = useSession((s) => s.status)
+  const video = useSession((s) => s.video)
+  const host = useSession((s) => s.host)
+  const scale = useSession((s) => s.scale)
+  const viewOnly = useSession((s) => s.viewOnly)
+  const permissions = useSession((s) => s.permissions)
+  const cursorShapes = useSession((s) => s.cursorShapes)
+  const cursorId = useSession((s) => s.cursorId)
+  const cursorPos = useSession((s) => s.cursorPos)
+  const firstFrame = useSession((s) => s.firstFrame)
+  const settings = useApp((s) => s.settings)
+
+  const command = useCallback(
+    (c: SessionCommand) => {
+      api.sessionCommand(sessionId, c).catch((e) => toast(e instanceof Error ? e.message : String(e), 'error'))
+    },
+    [sessionId],
+  )
+
+  useLayoutEffect(() => {
+    forceDark(true)
+    return () => forceDark(false)
+  }, [])
+
+  useEffect(() => {
+    useSession.setState({ sessionId, panel: null, chat: [], unread: 0, transfers: {}, firstFrame: false })
+    const pipeline = new VideoPipeline({
+      requestKeyframe: () => command({ t: 'keyframe' }),
+      setDecodeMode: (m) => command({ t: 'decode-mode', mode: m }),
+      onModeChange: (m) => setMode(m),
+      onFirstFrame: () => useSession.setState({ firstFrame: true }),
+      onStats: (s) => useSession.setState({ local: s }),
+    })
+    pipelineRef.current = pipeline
+    setMode(pipeline.mode)
+    pipeline.attachCanvas(canvasRef.current)
+    let alive = true
+    const onEvent = (e: SessionEvent) => {
+      if (!alive) return
+      applyEvent(e)
+      if (e.type === 'video-config') pipeline.resetForNewStream()
+      else if (e.type === 'clipboard' && e.direction === 'received') {
+        toast(t('clip.received', { name: useSession.getState().host?.name ?? '' }))
+      } else if (e.type === 'error') toast(e.message, 'error')
+      else if (e.type === 'status' && e.status === 'connected') {
+        setTimeout(() => controllerRef.current?.capture(), 50)
+      }
+    }
+    api
+      .sessionAttach(sessionId, onEvent, (buf) => pipeline.push(buf))
+      .then((snap) => {
+        if (!alive) return
+        applySnapshot(snap)
+        pipeline.start()
+      })
+      .catch((e) => {
+        toast(e instanceof Error ? e.message : String(e), 'error')
+        useSession.setState({ status: 'closed', closeCode: 'network' })
+      })
+    return () => {
+      alive = false
+      pipeline.destroy()
+      pipelineRef.current = null
+    }
+  }, [sessionId, command])
+
+  const setCanvas = useCallback((el: HTMLCanvasElement | null) => {
+    canvasRef.current = el
+    pipelineRef.current?.attachCanvas(el)
+  }, [])
+
+  useEffect(() => {
+    const name = host?.name ?? formatId(useSession.getState().deviceId || '')
+    if (name) void setWindowTitle(`${name} - RemoteControl`)
+  }, [host?.name])
+
+  const appliedDefaults = useRef(false)
+  useEffect(() => {
+    if (status !== 'connected' || appliedDefaults.current || !settings) return
+    appliedDefaults.current = true
+    useSession.setState({ quality: settings.defaultQuality, clipboardSync: settings.syncClipboard })
+    command({ t: 'quality', quality: settings.defaultQuality, maxFps: useSession.getState().maxFps })
+    command({ t: 'clipboard-sync', enabled: settings.syncClipboard })
+  }, [status, settings, command])
+
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    const ro = new ResizeObserver(([entry]) => {
+      setContainer({ width: entry.contentRect.width, height: entry.contentRect.height })
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
+  const rect: Rect | null = useMemo(() => {
+    if (!video) return null
+    return snapToDevicePixels(computeLayout(container, { width: video.width, height: video.height }, scale, dpr), dpr)
+  }, [container, video, scale, dpr])
+
+  useEffect(() => {
+    const surface = surfaceRef.current
+    const keyboard = keyboardRef.current
+    if (!surface || !keyboard) return
+    const c = new InputController({
+      surface,
+      keyboard,
+      getRect: () => canvasRef.current?.getBoundingClientRect() ?? null,
+      send: (events) => void api.sessionInput(sessionId, events).catch(() => {}),
+      isMac,
+      onReleaseFocus: () => toast(t('kb.released')),
+      onCaptureChange: (captured) => useSession.setState({ captured }),
+      onLocalPointer: (x, y, inside) => {
+        localPointer.current = { localX: x, localY: y, localAt: performance.now(), pointerInside: inside }
+      },
+    })
+    controllerRef.current = c
+    return () => {
+      c.destroy()
+      controllerRef.current = null
+    }
+  }, [sessionId])
+
+  const controlAllowed = status === 'connected' && !viewOnly && (permissions?.control ?? true)
+  useEffect(() => {
+    controllerRef.current?.setEnabled(controlAllowed)
+  }, [controlAllowed])
+
+  useEffect(() => {
+    if (status !== 'connected' || !video) {
+      setShowRemoteCursor(false)
+      return
+    }
+    const check = () => {
+      const pos = useSession.getState().cursorPos
+      const independent = remoteCursorIndependent(pos, localPointer.current, performance.now(), video.width, video.height)
+      setShowRemoteCursor(viewOnly ? pos.visible : independent)
+    }
+    check()
+    const id = setInterval(check, 120)
+    return () => clearInterval(id)
+  }, [status, video, viewOnly, cursorPos])
+
+  const shape = cursorId != null ? cursorShapes[cursorId] : undefined
+  const displayScale = rect && video ? rect.width / video.width : 1
+  useEffect(() => {
+    const el = surfaceRef.current
+    if (!el) return
+    if (status !== 'connected') {
+      el.style.cursor = 'default'
+      return
+    }
+    if (!cursorPos.visible && !viewOnly) {
+      el.style.cursor = 'none'
+      return
+    }
+    if (!shape || viewOnly) {
+      el.style.cursor = 'default'
+      return
+    }
+    for (const candidate of cursorCssCandidates(shape, displayScale)) {
+      el.style.cursor = candidate
+      if (el.style.cursor) return
+    }
+    el.style.cursor = 'default'
+  }, [shape, displayScale, status, cursorPos.visible, viewOnly])
+
+  useEffect(() => {
+    let off: (() => void) | undefined
+    void onFileDrop((e) => {
+      if (e.type === 'enter' || e.type === 'over') setDragging(true)
+      else if (e.type === 'leave') setDragging(false)
+      else if (e.type === 'drop') {
+        setDragging(false)
+        const st = useSession.getState()
+        if (st.status !== 'connected' || !e.paths.length) return
+        if (st.permissions && !st.permissions.files) {
+          toast(t('files.noPermission', { name: st.host?.name ?? '' }), 'error')
+          return
+        }
+        command({ t: 'send-files', paths: e.paths })
+        useSession.setState({ panel: 'files' })
+      }
+    }).then((fn) => (off = fn))
+    return () => off?.()
+  }, [command])
+
+  useEffect(() => {
+    const sync = () => void isFullscreen().then(setFs)
+    sync()
+    window.addEventListener('resize', sync)
+    document.addEventListener('fullscreenchange', sync)
+    return () => {
+      window.removeEventListener('resize', sync)
+      document.removeEventListener('fullscreenchange', sync)
+    }
+  }, [])
+
+  const reconnect = useCallback(async () => {
+    const st = useSession.getState()
+    const failure = await connectTo(st.deviceId, t)
+    if (failure) toast(failure, 'error')
+    else void closeWindow()
+  }, [t])
+
+  const toolbarActions: ToolbarActions = {
+    selectDisplay: (id) => {
+      command({ t: 'select-display', id })
+      pipelineRef.current?.resetForNewStream()
+    },
+    setScale: (s: ScaleMode) => useSession.setState({ scale: s }),
+    setQuality: (q: Quality, fps: number) => {
+      useSession.setState({ quality: q, maxFps: fps })
+      command({ t: 'quality', quality: q, maxFps: fps })
+    },
+    toggleViewOnly: () => {
+      const v = !useSession.getState().viewOnly
+      useSession.setState({ viewOnly: v })
+      if (v) toast(t('tb.viewOnlyOn'))
+    },
+    toggleClipboard: () => {
+      const v = !useSession.getState().clipboardSync
+      useSession.setState({ clipboardSync: v })
+      command({ t: 'clipboard-sync', enabled: v })
+    },
+    sendCombo: (codes) => {
+      controllerRef.current?.sendCombo(codes)
+      controllerRef.current?.capture()
+    },
+    sendSecureAttention: () => controllerRef.current?.sendSecureAttention(),
+    togglePanel: (p) => {
+      const cur = useSession.getState().panel
+      useSession.setState({ panel: cur === p ? null : p, unread: p === 'chat' ? 0 : useSession.getState().unread })
+    },
+    toggleFullscreen: () => void setFullscreen(!fullscreen).then(() => isFullscreen().then(setFs)),
+    disconnect: () => command({ t: 'disconnect' }),
+  }
+
+  const overlayActions: OverlayActions = {
+    cancel: () => command({ t: 'disconnect' }),
+    reconnect: () => void reconnect(),
+    closeWindow: () => void closeWindow(),
+    retryWithPassword: (password, remember) =>
+      void api.sessionRetryWithPassword(sessionId, password, remember).catch((e) => toast(String(e?.message ?? e), 'error')),
+    trustNewKey: () => void api.acceptHostKeyChange(sessionId).catch((e) => toast(String(e?.message ?? e), 'error')),
+  }
+
+  const scaledDown = rect && video ? rect.width * dpr < video.width - 1 : false
+  const showVideo = status === 'connected' || status === 'reconnecting' || (status === 'closed' && firstFrame)
+
+  return (
+    <div className="dark relative h-full w-full overflow-hidden bg-[#0b0b0d] text-white select-none">
+      <div
+        ref={containerRef}
+        data-tauri-drag-region
+        className={scale === 'actual' ? 'absolute inset-0 overflow-auto' : 'absolute inset-0 overflow-hidden'}
+      >
+        <div
+          style={
+            scale === 'actual' && rect
+              ? { width: Math.max(container.width, rect.width), height: Math.max(container.height, rect.height), position: 'relative' }
+              : { position: 'absolute', inset: 0 }
+          }
+          data-tauri-drag-region
+        >
+          <div
+            ref={surfaceRef}
+            className="absolute touch-none outline-none"
+            style={
+              rect
+                ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height, opacity: showVideo ? 1 : 0 }
+                : { inset: 0, opacity: 0 }
+            }
+          >
+            <canvas
+              key={mode}
+              ref={setCanvas}
+              aria-label={host ? `${host.name}` : undefined}
+              className="block h-full w-full transition-[filter] duration-300"
+              style={{
+                imageRendering: scaledDown ? 'auto' : 'pixelated',
+                filter: status === 'closed' ? 'blur(6px) brightness(0.45)' : undefined,
+              }}
+            />
+            {showRemoteCursor && shape && rect && video && (
+              <img
+                alt=""
+                src={shape.png}
+                className="pointer-events-none absolute"
+                style={{
+                  left: cursorPos.x * rect.width - shape.hotX * displayScale,
+                  top: cursorPos.y * rect.height - shape.hotY * displayScale,
+                  width: shape.width * displayScale,
+                  height: shape.height * displayScale,
+                  opacity: 0.9,
+                }}
+              />
+            )}
+          </div>
+        </div>
+      </div>
+      <textarea
+        ref={keyboardRef}
+        aria-label="Remote keyboard"
+        autoCapitalize="off"
+        autoCorrect="off"
+        autoComplete="off"
+        spellCheck={false}
+        tabIndex={-1}
+        className="pointer-events-none fixed top-0 left-0 h-px w-px resize-none border-0 bg-transparent p-0 text-transparent opacity-0 caret-transparent outline-none"
+      />
+      <StatusOverlay actions={overlayActions} />
+      <Toolbar actions={toolbarActions} fullscreen={fullscreen} />
+      <SidePanel
+        onClose={() => {
+          useSession.setState({ panel: null })
+          controllerRef.current?.capture()
+        }}
+        onSendFiles={() => void pickFiles().then((paths) => paths.length && command({ t: 'send-files', paths }))}
+        onBrowse={() => setRemoteFilesOpen(true)}
+        onCancelTransfer={(id) => command({ t: 'cancel-file', id })}
+        onChat={(text) => command({ t: 'chat', text })}
+      />
+      <RemoteFiles
+        open={remoteFilesOpen}
+        onOpenChange={setRemoteFilesOpen}
+        list={(req, path) => command({ t: 'list-dir', req, path })}
+        fetchFile={(path) => {
+          command({ t: 'fetch-file', path })
+          toast(t('remote.downloadStarted', { name: path.split(/[\\/]/).pop() ?? path }))
+        }}
+      />
+      <AnimatePresence>
+        {dragging && status === 'connected' && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.15 }}
+            className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-black/45 p-5"
+          >
+            <div className="flex h-full w-full flex-col items-center justify-center rounded-[22px] border-2 border-dashed border-white/35 text-center">
+              <span className="inline-flex size-14 items-center justify-center rounded-[16px] bg-white/12">
+                <Upload className="size-6" />
+              </span>
+              <p className="mt-4 text-[17px] font-semibold">{t('files.drop', { name: host?.name ?? '' })}</p>
+              <p className="mt-1 text-[13px] text-white/60">{t('files.dropHint')}</p>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  )
+}
