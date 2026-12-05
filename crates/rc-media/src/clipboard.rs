@@ -43,7 +43,11 @@ impl Clipboard {
 
     pub fn set_image_png(&mut self, png: &[u8]) -> Result<()> {
         let (width, height, rgba) = decode_png(png)?;
-        let img = arboard::ImageData { width: width as usize, height: height as usize, bytes: Cow::Owned(rgba) };
+        let img = arboard::ImageData {
+            width: width as usize,
+            height: height as usize,
+            bytes: Cow::Owned(rgba),
+        };
         self.cb.set_image(img).map_err(err)?;
         self.last = Some(self.change_token());
         Ok(())
@@ -68,7 +72,9 @@ impl Clipboard {
     pub fn change_token(&mut self) -> u64 {
         #[cfg(target_os = "macos")]
         {
-            objc2::rc::autoreleasepool(|_| objc2_app_kit::NSPasteboard::generalPasteboard().changeCount() as u64)
+            objc2::rc::autoreleasepool(|_| {
+                objc2_app_kit::NSPasteboard::generalPasteboard().changeCount() as u64
+            })
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -109,22 +115,44 @@ pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Decodes any PNG to 8 bit RGBA. Refuses pictures above 16k x 16k.
+/// Largest clipboard picture accepted (pixels): 8192 x 4320.
+pub const MAX_IMAGE_PIXELS: u64 = 8192 * 4320;
+
+/// Decodes any PNG to 8 bit RGBA. Refuses pictures above [`MAX_IMAGE_PIXELS`] and caps the decoder's memory, so a
+/// small hostile PNG can't make us allocate gigabytes.
 pub fn decode_png(png: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
-    let mut dec = png::Decoder::new(std::io::Cursor::new(png));
+    let limits = png::Limits {
+        bytes: (MAX_IMAGE_PIXELS * 8) as usize,
+    };
+    let mut dec = png::Decoder::new_with_limits(std::io::Cursor::new(png), limits);
     dec.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = dec.read_info().map_err(err)?;
     let (w, h) = (reader.info().width, reader.info().height);
-    if w > 16384 || h > 16384 {
+    if w as u64 * h as u64 > MAX_IMAGE_PIXELS {
         return Err(err(anyhow::anyhow!("image too large: {w}x{h}")));
     }
-    let mut buf = vec![0; reader.output_buffer_size().ok_or_else(|| err(anyhow::anyhow!("image too large")))?];
+    let mut buf = vec![
+        0;
+        reader
+            .output_buffer_size()
+            .ok_or_else(|| err(anyhow::anyhow!("image too large")))?
+    ];
     let info = reader.next_frame(&mut buf).map_err(err)?;
     let px = &buf[..info.buffer_size()];
     let rgba = match info.color_type {
         png::ColorType::Rgba => px.to_vec(),
-        png::ColorType::Rgb => px.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
-        png::ColorType::GrayscaleAlpha => px.as_chunks::<2>().0.iter().flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        png::ColorType::Rgb => px
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect(),
+        png::ColorType::GrayscaleAlpha => px
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[0], p[0], p[1]])
+            .collect(),
         png::ColorType::Grayscale => px.iter().flat_map(|&g| [g, g, g, 255]).collect(),
         png::ColorType::Indexed => return Err(err(anyhow::anyhow!("indexed png not expanded"))),
     };
@@ -136,7 +164,35 @@ mod tests {
     use super::*;
 
     fn picture(w: u32, h: u32) -> Vec<u8> {
-        (0..w * h).flat_map(|i| [(i % w * 7) as u8, (i / w * 5) as u8, 128, (255 - i % 200) as u8]).collect()
+        (0..w * h)
+            .flat_map(|i| {
+                [
+                    (i % w * 7) as u8,
+                    (i / w * 5) as u8,
+                    128,
+                    (255 - i % 200) as u8,
+                ]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn huge_pictures_are_refused() {
+        // 9000 x 4400 one-bit grey: a small file that would decode to 158 MB of RGBA
+        let (w, h) = (9000u32, 4400u32);
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(png::ColorType::Grayscale);
+        enc.set_depth(png::BitDepth::One);
+        enc.set_compression(png::Compression::Fast);
+        let mut writer = enc.write_header().unwrap();
+        writer
+            .write_image_data(&vec![0u8; (w as usize).div_ceil(8) * h as usize])
+            .unwrap();
+        writer.finish().unwrap();
+        assert!(out.len() < 1_000_000, "{} bytes", out.len());
+        let e = decode_png(&out).unwrap_err().to_string();
+        assert!(e.contains("too large"), "{e}");
     }
 
     #[test]
@@ -155,8 +211,14 @@ mod tests {
         let mut enc = png::Encoder::new(&mut out, 2, 1);
         enc.set_color(png::ColorType::Rgb);
         enc.set_depth(png::BitDepth::Eight);
-        enc.write_header().unwrap().write_image_data(&[1, 2, 3, 4, 5, 6]).unwrap();
-        assert_eq!(decode_png(&out).unwrap(), (2, 1, vec![1, 2, 3, 255, 4, 5, 6, 255]));
+        enc.write_header()
+            .unwrap()
+            .write_image_data(&[1, 2, 3, 4, 5, 6])
+            .unwrap();
+        assert_eq!(
+            decode_png(&out).unwrap(),
+            (2, 1, vec![1, 2, 3, 255, 4, 5, 6, 255])
+        );
     }
 
     /// Uses the real clipboard (restores the previous text afterwards): `cargo test -- --ignored clipboard`.
@@ -178,8 +240,16 @@ mod tests {
         let (w, h, rgba) = decode_png(&back).unwrap();
         assert_eq!((w, h), (16, 8));
         let src = picture(16, 8);
-        let max_err = rgba.iter().zip(&src).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
-        assert!(max_err <= 2, "image changed on the clipboard (max error {max_err})");
+        let max_err = rgba
+            .iter()
+            .zip(&src)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        assert!(
+            max_err <= 2,
+            "image changed on the clipboard (max error {max_err})"
+        );
 
         let mut other = arboard::Clipboard::new().unwrap();
         other.set_text("changed elsewhere").unwrap();
