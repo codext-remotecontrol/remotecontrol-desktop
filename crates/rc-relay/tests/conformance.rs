@@ -105,7 +105,7 @@ async fn different_key_gets_id_taken() {
         .await;
     let mut host = Client::open(&relay, &format!("/v1/host?id={id}")).await;
     let nonce = challenge(&mut host).await;
-    host.send(&auth(&id, &nonce, &IdentityKey::generate()))
+    host.send(&auth(&relay, &id, &nonce, &IdentityKey::generate()))
         .await;
     host.expect_error("id_taken", close::ID_TAKEN).await;
 }
@@ -133,8 +133,8 @@ async fn bad_auth_is_refused() {
     };
     type Case<'a> = Box<dyn Fn(&str) -> String + 'a>;
     let cases: Vec<Case> = vec![
-        Box::new(|n| serde_json::to_string(&auth(&id, &format!("{n}x"), &key)).unwrap()),
-        Box::new(|n| serde_json::to_string(&auth(other_id, n, &key)).unwrap()),
+        Box::new(|n| serde_json::to_string(&auth(&relay, &id, &format!("{n}x"), &key)).unwrap()),
+        Box::new(|n| serde_json::to_string(&auth(&relay, other_id, n, &key)).unwrap()),
         Box::new(|_| "not json".into()),
         Box::new(|_| r#"{"t":"hello"}"#.into()),
         Box::new(|_| r#"{"t":"auth","key":1,"sig":2,"name":"x","os":"x","ver":"x"}"#.into()),
@@ -145,7 +145,7 @@ async fn bad_auth_is_refused() {
                 name,
                 os,
                 ver,
-            } = auth(&id, n, &key)
+            } = auth(&relay, &id, n, &key)
             else {
                 unreachable!()
             };
@@ -165,7 +165,7 @@ async fn bad_auth_is_refused() {
                 os,
                 ver,
                 ..
-            } = auth(&id, n, &key)
+            } = auth(&relay, &id, n, &key)
             else {
                 unreachable!()
             };
@@ -179,7 +179,7 @@ async fn bad_auth_is_refused() {
             .unwrap()
         }),
         Box::new(|n| {
-            let ClientMsg::Auth { key: k, sig, .. } = auth(&id, n, &key) else {
+            let ClientMsg::Auth { key: k, sig, .. } = auth(&relay, &id, n, &key) else {
                 unreachable!()
             };
             serde_json::json!({ "t": "auth", "key": k, "sig": sig }).to_string()
@@ -280,7 +280,7 @@ async fn ping_gets_pong() {
     let nonce = challenge(&mut host).await;
     host.send(&ClientMsg::Ping).await;
     assert_eq!(host.msg().await, ServerMsg::Pong);
-    host.send(&auth(&id, &nonce, &key)).await;
+    host.send(&auth(&relay, &id, &nonce, &key)).await;
     assert!(matches!(host.msg().await, ServerMsg::Ok { .. }));
     host.send(&ClientMsg::Ping).await;
     assert_eq!(host.msg().await, ServerMsg::Pong);
@@ -460,7 +460,7 @@ async fn viewer_times_out_without_host() {
         &relay,
         &format!(
             "/v1/accept?id={id}&sid={sid}&sig={}",
-            accept_sig(&id, &sid, &key)
+            accept_sig(&relay, &id, &sid, &key)
         ),
     )
     .await
@@ -482,11 +482,11 @@ async fn bad_accepts_are_refused() {
     let bad = [
         format!(
             "/v1/accept?id={id}&sid={sid}&sig={}",
-            accept_sig(&id, &sid, &other)
+            accept_sig(&relay, &id, &sid, &other)
         ),
         format!(
             "/v1/accept?id={id}&sid={sid}&sig={}",
-            accept_sig(&id, zero, &key)
+            accept_sig(&relay, &id, zero, &key)
         ),
         format!(
             "/v1/accept?id={id}&sid={sid}&sig={}",
@@ -496,11 +496,11 @@ async fn bad_accepts_are_refused() {
         format!("/v1/accept?id={id}&sid={sid}"),
         format!(
             "/v1/accept?id={id}&sid={zero}&sig={}",
-            accept_sig(&id, zero, &key)
+            accept_sig(&relay, &id, zero, &key)
         ),
         format!(
             "/v1/accept?id={id}&sid=xyz&sig={}",
-            accept_sig(&id, "xyz", &key)
+            accept_sig(&relay, &id, "xyz", &key)
         ),
     ];
     for p in &bad {
@@ -512,7 +512,7 @@ async fn bad_accepts_are_refused() {
     // Still waiting: the right signature pairs.
     let ok = format!(
         "/v1/accept?id={id}&sid={sid}&sig={}",
-        accept_sig(&id, &sid, &key)
+        accept_sig(&relay, &id, &sid, &key)
     );
     let mut hs = Client::open(&relay, &ok).await;
     assert_eq!(hs.msg().await, ServerMsg::Paired);
@@ -528,7 +528,7 @@ async fn bad_accepts_are_refused() {
         &relay,
         &format!(
             "/v1/accept?id={nobody}&sid={sid}&sig={}",
-            accept_sig(&nobody, &sid, &key)
+            accept_sig(&relay, &nobody, &sid, &key)
         ),
     )
     .await
@@ -571,38 +571,74 @@ async fn frames_above_256_kib_are_refused() {
     assert_eq!(host.closed().await.code, close::BAD_REQUEST);
 }
 
-#[tokio::test]
-async fn rate_limit_per_ip() {
-    let relay = relay().await;
-    let id = new_id();
-    let (mut host, _) = host_online(&relay, &id, &IdentityKey::generate()).await;
-    let ip = Some("203.0.113.1");
-    let mut viewers = Vec::new();
-    for _ in 0..10 {
-        let mut v =
-            Client::open_with(&relay, &format!("/v1/connect?id={id}&name=V&os=linux"), ip).await;
-        wait_sid(&mut v).await;
-        incoming(&mut host).await;
-        viewers.push(v);
-    }
-    Client::open_with(&relay, &format!("/v1/connect?id={id}&name=V&os=linux"), ip)
+/// A viewer from `ip` connects and leaves again before the host accepts.
+async fn knock(relay: &Relay, host: &mut Client, id: &str, ip: Option<&str>) {
+    let mut v = Client::open_with(relay, &format!("/v1/connect?id={id}&name=V&os=linux"), ip).await;
+    wait_sid(&mut v).await;
+    incoming(host).await;
+    v.close().await;
+}
+
+async fn expect_limited(relay: &Relay, id: &str, ip: Option<&str>) {
+    Client::open_with(relay, &format!("/v1/connect?id={id}&name=V&os=linux"), ip)
         .await
         .expect_error("rate_limited", close::RATE_LIMITED)
         .await;
 }
 
 #[tokio::test]
-async fn rate_limit_per_id() {
+async fn rate_limit_per_ip_and_id() {
+    let relay = relay().await;
+    let id = new_id();
+    let (mut host, _) = host_online(&relay, &id, &IdentityKey::generate()).await;
+    let ip = Some("203.0.113.1");
+    for _ in 0..10 {
+        knock(&relay, &mut host, &id, ip).await;
+    }
+    expect_limited(&relay, &id, ip).await;
+    if !relay.is_local() {
+        return;
+    }
+    // Other IPs still get through.
+    knock(&relay, &mut host, &id, Some("203.0.113.2")).await;
+    // Only the last X-Forwarded-For entry counts; earlier ones are client-supplied.
+    for i in 0..10 {
+        knock(
+            &relay,
+            &mut host,
+            &id,
+            Some(&format!("198.51.100.{i}, 203.0.113.50")),
+        )
+        .await;
+    }
+    expect_limited(&relay, &id, Some("198.51.100.99, 203.0.113.50")).await;
+    // IPv6 clients count per /48.
+    for i in 0..10 {
+        knock(
+            &relay,
+            &mut host,
+            &id,
+            Some(&format!("2001:db8:1:{i:x}::1")),
+        )
+        .await;
+    }
+    expect_limited(&relay, &id, Some("2001:db8:1:ffff::1")).await;
+    knock(&relay, &mut host, &id, Some("2001:db8:2::1")).await;
+}
+
+#[tokio::test]
+async fn at_most_ten_viewers_wait_per_id() {
     let relay = relay().await;
     if !relay.is_local() {
         eprintln!("skipped: needs X-Forwarded-For, only the in-process relay trusts it");
         return;
     }
     let id = new_id();
-    let (mut host, _) = host_online(&relay, &id, &IdentityKey::generate()).await;
-    let mut viewers = Vec::new();
-    for i in 0..30 {
-        let ip = format!("203.0.113.{}", 10 + i % 4);
+    let key = IdentityKey::generate();
+    let (mut host, _) = host_online(&relay, &id, &key).await;
+    let mut waiting = Vec::new();
+    for i in 0..10 {
+        let ip = format!("203.0.113.{i}");
         let mut v = Client::open_with(
             &relay,
             &format!("/v1/connect?id={id}&name=V&os=linux"),
@@ -610,63 +646,334 @@ async fn rate_limit_per_id() {
         )
         .await;
         wait_sid(&mut v).await;
-        incoming(&mut host).await;
-        viewers.push(v);
+        let (sid, ..) = incoming(&mut host).await;
+        waiting.push((v, sid));
+    }
+    expect_limited(&relay, &id, Some("203.0.113.99")).await;
+    // Accepting one frees its slot.
+    let (mut v, sid) = waiting.pop().unwrap();
+    let mut hs = Client::open(
+        &relay,
+        &format!(
+            "/v1/accept?id={id}&sid={sid}&sig={}",
+            accept_sig(&relay, &id, &sid, &key)
+        ),
+    )
+    .await;
+    assert_eq!(hs.msg().await, ServerMsg::Paired);
+    assert_eq!(v.msg().await, ServerMsg::Paired);
+    knock(&relay, &mut host, &id, Some("203.0.113.98")).await;
+}
+
+#[tokio::test]
+async fn per_ip_limits_over_all_ids() {
+    if !relay().await.is_local() {
+        return;
+    }
+    let limits = rc_relay::Limits {
+        connects_per_min: 3,
+        sockets_per_min: 4,
+        presence_per_min: 2,
+        ..local_config().limits
+    };
+    let relay = start(
+        rc_relay::Config {
+            limits,
+            ..local_config()
+        },
+        None,
+    )
+    .await;
+    let ip = Some("203.0.113.7");
+    for _ in 0..3 {
+        Client::open_with(
+            &relay,
+            &format!("/v1/connect?id={}&name=V&os=linux", new_id()),
+            ip,
+        )
+        .await
+        .expect_error("offline", close::OFFLINE)
+        .await;
+    }
+    expect_limited(&relay, &new_id(), ip).await;
+    // Host and accept sockets share one budget.
+    for _ in 0..3 {
+        let mut h = Client::open_with(&relay, &format!("/v1/host?id={}", new_id()), ip).await;
+        challenge(&mut h).await;
     }
     Client::open_with(
         &relay,
-        &format!("/v1/connect?id={id}&name=V&os=linux"),
-        Some("203.0.113.99"),
+        &format!("/v1/accept?id={}&sid=0000000000000000&sig=x", new_id()),
+        ip,
     )
     .await
-    .expect_error("rate_limited", close::RATE_LIMITED)
+    .expect_error("bad_auth", close::BAD_AUTH)
     .await;
-    // Only the last X-Forwarded-For entry counts; earlier ones are client-supplied.
+    Client::open_with(&relay, &format!("/v1/host?id={}", new_id()), ip)
+        .await
+        .expect_error("rate_limited", close::RATE_LIMITED)
+        .await;
+    let xff = [("x-forwarded-for", "203.0.113.7")];
+    assert_eq!(
+        http_with(&relay, "GET", "/v1/presence?ids=123456789", &xff)
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        http_with(&relay, "GET", "/v1/presence?ids=123456789", &xff)
+            .await
+            .status,
+        200
+    );
+    let r = http_with(&relay, "GET", "/v1/presence?ids=123456789", &xff).await;
+    assert_eq!(r.status, 429);
+    // Other IPs are unaffected.
+    let other = [("x-forwarded-for", "203.0.113.8")];
+    assert_eq!(
+        http_with(&relay, "GET", "/v1/presence?ids=123456789", &other)
+            .await
+            .status,
+        200
+    );
+}
+
+#[tokio::test]
+async fn new_ids_per_ip_are_limited() {
+    if !relay().await.is_local() {
+        return;
+    }
+    let limits = rc_relay::Limits {
+        new_ids_per_hour: 2,
+        ..local_config().limits
+    };
+    let relay = start(
+        rc_relay::Config {
+            limits,
+            ..local_config()
+        },
+        None,
+    )
+    .await;
+    let key = IdentityKey::generate();
+    let first = new_id();
+    for id in [first.clone(), new_id()] {
+        host_online(&relay, &id, &key).await.0.close().await;
+    }
     let id = new_id();
-    let (mut host, _) = host_online(&relay, &id, &IdentityKey::generate()).await;
-    for i in 0..10 {
-        let xff = format!("198.51.100.{i}, 203.0.113.50");
-        let mut v = Client::open_with(
+    let mut h = Client::open(&relay, &format!("/v1/host?id={id}")).await;
+    let nonce = challenge(&mut h).await;
+    h.send(&auth(&relay, &id, &nonce, &key)).await;
+    h.expect_error("rate_limited", close::RATE_LIMITED).await;
+    // Coming back with an id it already holds is fine.
+    let (_h, claimed) = host_online(&relay, &first, &key).await;
+    assert!(!claimed);
+}
+
+#[tokio::test]
+async fn refusals_linger() {
+    if !relay().await.is_local() {
+        return;
+    }
+    let limits = rc_relay::Limits {
+        linger: Duration::from_millis(600),
+        ..local_config().limits
+    };
+    let relay = start(
+        rc_relay::Config {
+            limits,
+            ..local_config()
+        },
+        None,
+    )
+    .await;
+    let t0 = Instant::now();
+    let mut c = Client::open(
+        &relay,
+        &format!("/v1/accept?id={}&sid=0000000000000000&sig=x", new_id()),
+    )
+    .await;
+    c.expect_error("bad_auth", close::BAD_AUTH).await;
+    assert!(
+        t0.elapsed() >= Duration::from_millis(550),
+        "{:?}",
+        t0.elapsed()
+    );
+    // Offline is not a refusal of the client and answers at once.
+    let t0 = Instant::now();
+    Client::open(
+        &relay,
+        &format!("/v1/connect?id={}&name=V&os=linux", new_id()),
+    )
+    .await
+    .expect_error("offline", close::OFFLINE)
+    .await;
+    assert!(
+        t0.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        t0.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn connection_caps() {
+    if !relay().await.is_local() {
+        return;
+    }
+    let limits = rc_relay::Limits {
+        sockets_per_ip: 2,
+        ..local_config().limits
+    };
+    let relay = start(
+        rc_relay::Config {
+            limits,
+            ..local_config()
+        },
+        None,
+    )
+    .await;
+    let a = Client::open(&relay, &format!("/v1/host?id={}", new_id())).await;
+    let _b = Client::open(&relay, &format!("/v1/host?id={}", new_id())).await;
+    let path = format!("/v1/host?id={}", new_id());
+    assert_eq!(Client::try_open(&relay, &path, &[]).await.err(), Some(429));
+    // Another IP has its own budget.
+    assert!(
+        Client::try_open(&relay, &path, &[("x-forwarded-for", "203.0.113.9")])
+            .await
+            .is_ok()
+    );
+    a.close().await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(Client::try_open(&relay, &path, &[]).await.is_ok());
+
+    let limits = rc_relay::Limits {
+        max_connections: 1,
+        ..local_config().limits
+    };
+    let relay = start(
+        rc_relay::Config {
+            limits,
+            ..local_config()
+        },
+        None,
+    )
+    .await;
+    let _only = Client::open(&relay, &format!("/v1/host?id={}", new_id())).await;
+    let url = format!("{}/v1/host?id={}", relay.url, new_id());
+    let second = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio_tungstenite::connect_async(url),
+    )
+    .await
+    .unwrap();
+    assert!(second.is_err());
+}
+
+#[tokio::test]
+async fn browsers_are_refused() {
+    let relay = relay().await;
+    let origin = [("origin", "https://example.com")];
+    let id = new_id();
+    assert_eq!(
+        Client::try_open(&relay, &format!("/v1/host?id={id}"), &origin)
+            .await
+            .err(),
+        Some(403)
+    );
+    assert_eq!(
+        Client::try_open(
             &relay,
             &format!("/v1/connect?id={id}&name=V&os=linux"),
-            Some(&xff),
+            &origin
         )
-        .await;
-        wait_sid(&mut v).await;
-        incoming(&mut host).await;
-        viewers.push(v);
-    }
-    Client::open_with(
-        &relay,
-        &format!("/v1/connect?id={id}&name=V&os=linux"),
-        Some("198.51.100.99, 203.0.113.50"),
-    )
-    .await
-    .expect_error("rate_limited", close::RATE_LIMITED)
-    .await;
-    // IPv6 clients count per /64.
+        .await
+        .err(),
+        Some(403)
+    );
+    assert_eq!(
+        http_with(&relay, "GET", &format!("/v1/presence?ids={id}"), &origin)
+            .await
+            .status,
+        403
+    );
+    let r = http_with(&relay, "GET", "/v1/health", &origin).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.headers.get("access-control-allow-origin").unwrap(), "*");
+}
+
+#[tokio::test]
+async fn signatures_are_bound_to_the_relay() {
+    let relay = relay().await;
     let id = new_id();
-    let (mut host, _) = host_online(&relay, &id, &IdentityKey::generate()).await;
-    for i in 0..10 {
-        let ip = format!("2001:db8:1:2::{i:x}");
-        let mut v = Client::open_with(
-            &relay,
-            &format!("/v1/connect?id={id}&name=V&os=linux"),
-            Some(&ip),
-        )
-        .await;
-        wait_sid(&mut v).await;
-        incoming(&mut host).await;
-        viewers.push(v);
-    }
-    Client::open_with(
-        &relay,
-        &format!("/v1/connect?id={id}&name=V&os=linux"),
-        Some("2001:db8:1:2:ffff::1"),
-    )
-    .await
-    .expect_error("rate_limited", close::RATE_LIMITED)
+    let key = IdentityKey::generate();
+    let mut h = Client::open(&relay, &format!("/v1/host?id={id}")).await;
+    let nonce = challenge(&mut h).await;
+    h.send(&ClientMsg::Auth {
+        key: key.public_b64(),
+        sig: key.sign_b64(&rc_proto::keys::relay_auth_message(
+            "other-relay.example.com",
+            &id,
+            &nonce,
+        )),
+        name: "x".into(),
+        os: "linux".into(),
+        ver: "2".into(),
+    })
     .await;
+    h.expect_error("bad_auth", close::BAD_AUTH).await;
+
+    let (mut host, _) = host_online(&relay, &id, &key).await;
+    let mut v = Client::open(&relay, &format!("/v1/connect?id={id}&name=V&os=linux")).await;
+    let sid = wait_sid(&mut v).await;
+    incoming(&mut host).await;
+    let other = URL_SAFE_NO_PAD.encode(key.sign(&rc_proto::keys::relay_accept_message(
+        "other-relay.example.com",
+        &id,
+        &sid,
+    )));
+    Client::open(&relay, &format!("/v1/accept?id={id}&sid={sid}&sig={other}"))
+        .await
+        .expect_error("bad_auth", close::BAD_AUTH)
+        .await;
+
+    if !relay.is_local() {
+        return;
+    }
+    // Behind a proxy that rewrites Host, --public-host names the relay.
+    let config = rc_relay::Config {
+        public_host: Some("Relay.Example.com".into()),
+        ..local_config()
+    };
+    let proxied = start(config, None).await;
+    let mut h = Client::open(&proxied, &format!("/v1/host?id={id}")).await;
+    let nonce = challenge(&mut h).await;
+    h.send(&auth(&proxied, &id, &nonce, &key)).await;
+    h.expect_error("bad_auth", close::BAD_AUTH).await;
+    let mut h = Client::open(&proxied, &format!("/v1/host?id={id}")).await;
+    let nonce = challenge(&mut h).await;
+    h.send(&ClientMsg::Auth {
+        key: key.public_b64(),
+        sig: key.sign_b64(&rc_proto::keys::relay_auth_message(
+            "relay.example.com",
+            &id,
+            &nonce,
+        )),
+        name: "x".into(),
+        os: "linux".into(),
+        ver: "2".into(),
+    })
+    .await;
+    assert_eq!(h.msg().await, ServerMsg::Ok { claimed: true });
+}
+
+#[tokio::test]
+async fn needs_a_data_dir_unless_ephemeral() {
+    let config = rc_relay::Config {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        ..rc_relay::Config::default()
+    };
+    assert!(rc_relay::start(config).await.is_err());
+    assert!(rc_relay::start(rc_relay::Config::ephemeral()).await.is_ok());
 }
 
 #[tokio::test]
@@ -682,8 +989,13 @@ async fn presence_reports_hosts() {
     let p = presence(&relay, &[&id, &unknown, "bogus"]).await;
     let me = entry(&p, &id);
     assert!(me.online);
-    // Allow for clock skew against a remote relay.
-    assert!(me.last_seen.unwrap() + 60_000 >= t0);
+    // last_seen is the start of the UTC day (allow for clock skew against a remote relay).
+    let day = me.last_seen.unwrap();
+    assert_eq!(day % 86_400_000, 0);
+    assert!(
+        day + 86_400_000 + 60_000 >= t0 && day <= t0 + 60_000,
+        "{day} {t0}"
+    );
     assert_eq!(
         entry(&p, &unknown),
         Presence {
@@ -748,7 +1060,7 @@ async fn state_survives_restart() {
     let mut other = Client::open(&relay, &format!("/v1/host?id={id}")).await;
     let nonce = challenge(&mut other).await;
     other
-        .send(&auth(&id, &nonce, &IdentityKey::generate()))
+        .send(&auth(&relay, &id, &nonce, &IdentityKey::generate()))
         .await;
     other.expect_error("id_taken", close::ID_TAKEN).await;
 }

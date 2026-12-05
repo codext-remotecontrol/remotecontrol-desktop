@@ -60,11 +60,16 @@ pub fn client_tls(extra_root: Option<CertificateDer<'static>>) -> Arc<rustls::Cl
     )
 }
 
+/// The in-process relay: production limits, short timeouts and linger, `X-Forwarded-For` trusted.
 pub fn local_config() -> rc_relay::Config {
     rc_relay::Config {
         trust_proxy: true,
         auth_timeout: Duration::from_millis(1500),
         session_timeout: Duration::from_millis(2000),
+        limits: rc_relay::Limits {
+            linger: Duration::from_millis(50),
+            ..rc_relay::Limits::default()
+        },
         ..rc_relay::Config::ephemeral()
     }
 }
@@ -117,18 +122,33 @@ impl Client {
 
     /// Opens a socket as if from `ip` (only honoured by the in-process relay, which trusts `X-Forwarded-For`).
     pub async fn open_with(relay: &Relay, path: &str, ip: Option<&str>) -> Client {
+        let headers: Vec<(&str, &str)> = ip.map(|ip| ("x-forwarded-for", ip)).into_iter().collect();
+        match Self::try_open(relay, path, &headers).await {
+            Ok(c) => c,
+            Err(status) => panic!("upgrade refused with {status}"),
+        }
+    }
+
+    /// Opens a socket with extra request headers; `Err(status)` when the relay refuses the upgrade.
+    pub async fn try_open(
+        relay: &Relay,
+        path: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<Client, u16> {
         let mut req = format!("{}{path}", relay.url)
             .into_client_request()
             .unwrap();
-        if let Some(ip) = ip {
-            req.headers_mut()
-                .insert("x-forwarded-for", HeaderValue::from_str(ip).unwrap());
+        for (k, v) in headers {
+            req.headers_mut().insert(
+                tokio_tungstenite::tungstenite::http::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                HeaderValue::from_str(v).unwrap(),
+            );
         }
         let config = WebSocketConfig::default()
             .max_message_size(Some(64 << 20))
             .max_frame_size(Some(64 << 20));
         let connector = Connector::Rustls(relay.tls.clone());
-        let (ws, resp) = tokio::time::timeout(
+        let connected = tokio::time::timeout(
             WAIT,
             tokio_tungstenite::connect_async_tls_with_config(
                 req,
@@ -138,10 +158,15 @@ impl Client {
             ),
         )
         .await
-        .expect("connect timed out")
-        .expect("connect");
-        assert_eq!(resp.status(), 101);
-        Client { ws }
+        .expect("connect timed out");
+        match connected {
+            Ok((ws, resp)) => {
+                assert_eq!(resp.status(), 101);
+                Ok(Client { ws })
+            }
+            Err(tungstenite::Error::Http(resp)) => Err(resp.status().as_u16()),
+            Err(e) => panic!("connect: {e}"),
+        }
     }
 
     /// Next text or binary message. Panics on close, error or timeout.
@@ -241,18 +266,24 @@ impl Client {
     }
 }
 
-pub fn auth(id: &str, nonce: &str, key: &IdentityKey) -> ClientMsg {
+/// The `<relay-host>` of the relay URL, as clients compute it.
+pub fn relay_host(relay: &Relay) -> String {
+    let u = url::Url::parse(&relay.url).unwrap();
+    rc_proto::keys::relay_host(u.host_str().unwrap(), u.port(), u.scheme() == "wss")
+}
+
+pub fn auth(relay: &Relay, id: &str, nonce: &str, key: &IdentityKey) -> ClientMsg {
     ClientMsg::Auth {
         key: key.public_b64(),
-        sig: key.sign_b64(&relay_auth_message(id, nonce)),
+        sig: key.sign_b64(&relay_auth_message(&relay_host(relay), id, nonce)),
         name: "Test Host".into(),
         os: "linux".into(),
         ver: "2.0.0".into(),
     }
 }
 
-pub fn accept_sig(id: &str, sid: &str, key: &IdentityKey) -> String {
-    URL_SAFE_NO_PAD.encode(key.sign(&relay_accept_message(id, sid)))
+pub fn accept_sig(relay: &Relay, id: &str, sid: &str, key: &IdentityKey) -> String {
+    URL_SAFE_NO_PAD.encode(key.sign(&relay_accept_message(&relay_host(relay), id, sid)))
 }
 
 pub async fn challenge(c: &mut Client) -> String {
@@ -266,7 +297,7 @@ pub async fn challenge(c: &mut Client) -> String {
 pub async fn host_online(relay: &Relay, id: &str, key: &IdentityKey) -> (Client, bool) {
     let mut host = Client::open(relay, &format!("/v1/host?id={id}")).await;
     let nonce = challenge(&mut host).await;
-    host.send(&auth(id, &nonce, key)).await;
+    host.send(&auth(relay, id, &nonce, key)).await;
     match host.msg().await {
         ServerMsg::Ok { claimed } => (host, claimed),
         m => panic!("expected ok, got {m:?}"),
@@ -311,7 +342,7 @@ pub async fn pair(
         relay,
         &format!(
             "/v1/accept?id={id}&sid={sid}&sig={}",
-            accept_sig(id, &sid, key)
+            accept_sig(relay, id, &sid, key)
         ),
     )
     .await;
@@ -328,17 +359,28 @@ pub struct HttpResponse {
 
 /// Plain HTTP/1.1 request against the relay (`ws://` -> http, `wss://` -> https).
 pub async fn http(relay: &Relay, method: &str, path: &str) -> HttpResponse {
+    http_with(relay, method, path, &[]).await
+}
+
+pub async fn http_with(
+    relay: &Relay,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> HttpResponse {
     let url = url::Url::parse(&relay.url).unwrap();
     let tls = url.scheme() == "wss";
     let host = url.host_str().unwrap().to_owned();
     let port = url.port_or_known_default().unwrap();
     let tcp = TcpStream::connect((host.as_str(), port)).await.unwrap();
-    let req = hyper::Request::builder()
+    let mut req = hyper::Request::builder()
         .method(method)
         .uri(path)
-        .header("host", url.authority())
-        .body(Empty::<Bytes>::new())
-        .unwrap();
+        .header("host", url.authority());
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let req = req.body(Empty::<Bytes>::new()).unwrap();
     let resp = if tls {
         let name = ServerName::try_from(host.clone()).unwrap();
         let stream = tokio_rustls::TlsConnector::from(relay.tls.clone())

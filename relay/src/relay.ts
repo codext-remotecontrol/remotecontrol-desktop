@@ -18,6 +18,8 @@ import {
   truncate,
   verifyEd25519,
   MAX_FRAME,
+  MAX_PENDING,
+  day,
 } from "./util";
 
 export interface RelayEnv extends Env {
@@ -26,8 +28,10 @@ export interface RelayEnv extends Env {
 }
 
 const RATE_WINDOW_MS = 60_000;
-const RATE_PER_ID = 30;
+/** Connects from one IP to one id per minute. */
 const RATE_PER_IP = 10;
+/** Bound of the per-id log (attachments are limited to 16 KiB); when exceeded the oldest entries go. */
+const RATE_LOG = 200;
 
 const PING = '{"t":"ping"}';
 const PONG = '{"t":"pong"}';
@@ -38,7 +42,7 @@ type RateLog = [number, number][];
 
 // Socket state lives in the attachment so it survives hibernation and eviction.
 type Att =
-  | { r: "h"; id: string; ok: false; nonce: string; dl: number } // control socket, waiting for auth
+  | { r: "h"; id: string; ok: false; nonce: string; dl: number; rh: string } // control socket, waiting for auth
   | { r: "h"; id: string; ok: true; rl: RateLog } // authenticated control socket
   | { r: "v"; sid: string; p: boolean; dl: number } // viewer session socket (p = paired)
   | { r: "a"; sid: string } // host session socket, always paired
@@ -94,7 +98,7 @@ export class Relay extends DurableObject<RelayEnv> {
     const id = url.searchParams.get("id") ?? "";
     switch (url.pathname) {
       case "/v1/host":
-        return this.host(id);
+        return this.host(id, url.host);
       case "/v1/connect":
         return this.viewer(url, request.headers);
       case "/v1/accept":
@@ -105,18 +109,16 @@ export class Relay extends DurableObject<RelayEnv> {
   }
 
   presence(): { online: boolean; last_seen: number | null } {
-    return {
-      online: this.control() !== undefined,
-      last_seen: this.ctx.storage.kv.get<number>("last_seen") ?? null,
-    };
+    const seen = this.ctx.storage.kv.get<number>("last_seen");
+    return { online: this.control() !== undefined, last_seen: seen === undefined ? null : day(seen) };
   }
 
-  private async host(id: string): Promise<Response> {
+  private async host(id: string, relayHost: string): Promise<Response> {
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
     const nonce = randomB64(32);
     const dl = Date.now() + this.timeout("AUTH_TIMEOUT_MS", 10_000);
     this.ctx.acceptWebSocket(server, ["h"]);
-    server.serializeAttachment({ r: "h", id, ok: false, nonce, dl } satisfies Att);
+    server.serializeAttachment({ r: "h", id, ok: false, nonce, dl, rh: relayHost } satisfies Att);
     server.send(JSON.stringify({ t: "challenge", nonce }));
     await this.schedule(dl);
     return upgraded(client);
@@ -130,13 +132,13 @@ export class Relay extends DurableObject<RelayEnv> {
     const now = Date.now();
     const ip = ipHash(rateKey(headers.get("x-rc-ip") ?? ""));
     const rl = att.rl.filter(([t]) => t > now - RATE_WINDOW_MS);
-    if (rl.length >= RATE_PER_ID || rl.filter(([, h]) => h === ip).length >= RATE_PER_IP) {
+    if (this.waitingViewers() >= MAX_PENDING || rl.filter(([, h]) => h === ip).length >= RATE_PER_IP) {
       att.rl = rl;
       host.serializeAttachment(att);
       return errorSocket("rate_limited", Close.RATE_LIMITED);
     }
     rl.push([now, ip]);
-    att.rl = rl;
+    att.rl = rl.slice(-RATE_LOG);
     host.serializeAttachment(att);
 
     const sid = randomHex(8);
@@ -163,7 +165,7 @@ export class Relay extends DurableObject<RelayEnv> {
     const sig = b64urlDecode(url.searchParams.get("sig") ?? "");
     const stored = this.ctx.storage.kv.get<string>("key");
     const key = stored === undefined ? null : b64decode(stored);
-    if (!isSid(sid) || !sig || !key || !(await verifyEd25519(key, sig, acceptMessage(id, sid)))) {
+    if (!isSid(sid) || !sig || !key || !(await verifyEd25519(key, sig, acceptMessage(url.host, id, sid)))) {
       return errorSocket("bad_auth", Close.BAD_AUTH);
     }
 
@@ -254,7 +256,7 @@ export class Relay extends DurableObject<RelayEnv> {
     }
     const key = b64decode(m.key as string);
     const sig = b64decode(m.sig as string);
-    if (!key || !sig || !(await verifyEd25519(key, sig, authMessage(att.id, att.nonce)))) {
+    if (!key || !sig || !(await verifyEd25519(key, sig, authMessage(att.rh, att.id, att.nonce)))) {
       return kill(ws, Close.BAD_AUTH, "bad_auth", true);
     }
 
@@ -267,7 +269,7 @@ export class Relay extends DurableObject<RelayEnv> {
     const stored = kv.get<string>("key");
     if (stored !== undefined && stored !== keyB64) return kill(ws, Close.ID_TAKEN, "id_taken", true);
     if (stored === undefined) kv.put("key", keyB64);
-    kv.put("last_seen", Date.now());
+    this.seen();
 
     let rl: RateLog = [];
     for (const other of this.ctx.getWebSockets("h")) {
@@ -286,7 +288,7 @@ export class Relay extends DurableObject<RelayEnv> {
     const att = ws.deserializeAttachment() as Att | null;
     const peer = this.peers.get(ws) ?? (att?.r === "v" || att?.r === "a" ? this.findPeer(ws, att.sid) : undefined);
     this.peers.delete(ws);
-    if (att?.r === "h" && att.ok) this.ctx.storage.kv.put("last_seen", Date.now());
+    if (att?.r === "h" && att.ok) this.seen();
     if (peer !== undefined) {
       this.peers.delete(peer);
       kill(peer, Close.PEER_LEFT, "peer_left", false);
@@ -329,6 +331,21 @@ export class Relay extends DurableObject<RelayEnv> {
       if ((r === "a" || r === "v") && r !== role) return other;
     }
     return undefined;
+  }
+
+  /** Records today as last_seen; writes only when the day changed. */
+  private seen(): void {
+    const today = day(Date.now());
+    if (this.ctx.storage.kv.get<number>("last_seen") !== today) this.ctx.storage.kv.put("last_seen", today);
+  }
+
+  private waitingViewers(): number {
+    let n = 0;
+    for (const ws of this.ctx.getWebSockets()) {
+      const a = ws.deserializeAttachment() as Att | null;
+      if (a?.r === "v" && !a.p && isOpen(ws)) n++;
+    }
+    return n;
   }
 
   /** The authenticated control socket, if the host is online. */

@@ -8,12 +8,25 @@
   "preview_urls": false,
   "routes": [{ "pattern": "rc-relay.codext.de", "custom_domain": true }],
   "durable_objects": {
-    "bindings": [{ "name": "RELAY", "class_name": "Relay" }]
+    "bindings": [
+      { "name": "RELAY", "class_name": "Relay" },
+      { "name": "LIMITER", "class_name": "Limiter" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Relay"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Relay"] },
+    { "tag": "v2", "new_sqlite_classes": ["Limiter"] }
+  ],
+  // Coarse per-IP limits (approximate, per Cloudflare location); the Limiter Durable Object makes them exact.
+  "ratelimits": [
+    { "name": "CONNECT_LIMIT", "namespace_id": "47101", "simple": { "limit": 60, "period": 60 } },
+    { "name": "SOCKET_LIMIT", "namespace_id": "47102", "simple": { "limit": 120, "period": 60 } },
+    { "name": "PRESENCE_LIMIT", "namespace_id": "47103", "simple": { "limit": 30, "period": 60 } }
+  ],
   "observability": {
     "enabled": true,
     "redact_query_string": true,
-    "logs": { "enabled": true, "invocation_logs": true }
+    // No invocation logs (they would keep per-connection metadata); only console.error from caught errors.
+    "logs": { "enabled": true, "invocation_logs": false }
   }
 }
