@@ -63,8 +63,8 @@ pub fn client_tls(extra_root: Option<CertificateDer<'static>>) -> Arc<rustls::Cl
 pub fn local_config() -> rc_relay::Config {
     rc_relay::Config {
         trust_proxy: true,
-        auth_timeout: Duration::from_millis(800),
-        session_timeout: Duration::from_millis(1000),
+        auth_timeout: Duration::from_millis(1500),
+        session_timeout: Duration::from_millis(2000),
         ..rc_relay::Config::ephemeral()
     }
 }

@@ -735,7 +735,7 @@ async fn serves_tls() {
     if std::env::var("RC_RELAY_URL").is_ok_and(|u| !u.is_empty()) {
         return;
     }
-    let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let (cert_path, key_path) = (dir.path().join("cert.pem"), dir.path().join("key.pem"));
     std::fs::write(&cert_path, cert.cert.pem()).unwrap();
@@ -747,9 +747,8 @@ async fn serves_tls() {
         }),
         ..local_config()
     };
-    let mut relay = start(config, Some(cert.cert.der().clone())).await;
+    let relay = start(config, Some(cert.cert.der().clone())).await;
     assert!(relay.url.starts_with("wss://127.0.0.1:"));
-    relay.url = relay.url.replace("127.0.0.1", "localhost");
 
     let r = http(&relay, "GET", "/v1/health").await;
     assert_eq!(r.status, 200);
