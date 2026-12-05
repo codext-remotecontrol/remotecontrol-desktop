@@ -4,7 +4,7 @@ pub mod cursor;
 pub mod files;
 pub mod scene;
 mod session;
-mod store;
+pub mod store;
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -37,13 +37,19 @@ fn sleep(ms: u64) -> tokio::time::Sleep {
 
 fn valid_relay_url(url: &str) -> bool {
     let url = url.trim();
-    ["ws://", "wss://"].iter().any(|p| url.len() > p.len() && url.to_ascii_lowercase().starts_with(p))
+    ["ws://", "wss://"]
+        .iter()
+        .any(|p| url.len() > p.len() && url.to_ascii_lowercase().starts_with(p))
 }
 
 fn hostname() -> String {
     let name = gethostname::gethostname().to_string_lossy().into_owned();
     let name = name.trim_end_matches(".local").trim();
-    if name.is_empty() { "This Computer".into() } else { name.to_string() }
+    if name.is_empty() {
+        "This Computer".into()
+    } else {
+        name.to_string()
+    }
 }
 
 struct PendingIncoming {
@@ -85,11 +91,20 @@ impl MockBackend {
     pub fn new(shell: Arc<dyn Shell>, data_dir: Option<PathBuf>) -> Self {
         let store = Store::new(data_dir);
         let data = store.load();
-        let otp = data.settings.one_time_password.then(rc_proto::id::generate_one_time_password);
+        let otp = data
+            .settings
+            .one_time_password
+            .then(rc_proto::id::generate_one_time_password);
         let permissions = if cfg!(target_os = "macos") {
-            SystemPermissions { screen_recording: PermissionState::Denied, accessibility: PermissionState::Unknown }
+            SystemPermissions {
+                screen_recording: PermissionState::Denied,
+                accessibility: PermissionState::Unknown,
+            }
         } else {
-            SystemPermissions { screen_recording: PermissionState::NotNeeded, accessibility: PermissionState::NotNeeded }
+            SystemPermissions {
+                screen_recording: PermissionState::NotNeeded,
+                accessibility: PermissionState::NotNeeded,
+            }
         };
         let inner = Arc::new(Inner {
             shell,
@@ -118,7 +133,13 @@ impl MockBackend {
     }
 
     fn session(&self, session_id: &str) -> BackendResult<Arc<Session>> {
-        self.inner.st.lock().sessions.get(session_id).cloned().ok_or_else(|| BackendError::not_found("No such session"))
+        self.inner
+            .st
+            .lock()
+            .sessions
+            .get(session_id)
+            .cloned()
+            .ok_or_else(|| BackendError::not_found("No such session"))
     }
 }
 
@@ -144,23 +165,46 @@ impl Inner {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 os: Os::current(),
                 relay: RelayInfo {
-                    url: settings.relay_url.clone().unwrap_or_else(|| rc_proto::DEFAULT_RELAY.to_string()),
+                    url: settings
+                        .relay_url
+                        .clone()
+                        .unwrap_or_else(|| rc_proto::DEFAULT_RELAY.to_string()),
                     custom,
                     status: st.relay_status,
                     error: st.relay_error.clone(),
                 },
-                one_time_password: if settings.one_time_password { st.otp.clone() } else { None },
+                one_time_password: if settings.one_time_password {
+                    st.otp.clone()
+                } else {
+                    None
+                },
                 permanent_password_set: st.data.permanent_password_set,
                 permissions: st.permissions,
                 host_sessions: st.host_sessions.clone(),
                 viewer_sessions: Vec::new(),
+                host_error: None,
             };
-            let names: HashMap<String, String> = st.data.devices.iter().map(|d| (d.id.clone(), d.name.clone())).collect();
-            (state, st.sessions.values().cloned().collect::<Vec<_>>(), names)
+            let names: HashMap<String, String> = st
+                .data
+                .devices
+                .iter()
+                .map(|d| (d.id.clone(), d.name.clone()))
+                .collect();
+            (
+                state,
+                st.sessions.values().cloned().collect::<Vec<_>>(),
+                names,
+            )
         };
-        let mut active: Vec<_> = sessions.into_iter().filter(|s| s.status().is_active()).collect();
+        let mut active: Vec<_> = sessions
+            .into_iter()
+            .filter(|s| s.status().is_active())
+            .collect();
         active.sort_by_key(|s| s.created);
-        state.viewer_sessions = active.iter().map(|s| s.info(names.get(&s.device_id).cloned())).collect();
+        state.viewer_sessions = active
+            .iter()
+            .map(|s| s.info(names.get(&s.device_id).cloned()))
+            .collect();
         state
     }
 
@@ -228,14 +272,19 @@ impl Inner {
     pub(crate) fn host_key_accepted(&self, device_id: &str) -> bool {
         let st = self.st.lock();
         st.accepted_host_keys.contains(device_id)
-            || st
-                .data
-                .devices
-                .iter()
-                .any(|d| d.id == device_id && d.fingerprint.as_deref() == Some(fake_fingerprint(device_id, 1).as_str()))
+            || st.data.devices.iter().any(|d| {
+                d.id == device_id
+                    && d.fingerprint.as_deref() == Some(fake_fingerprint(device_id, 1).as_str())
+            })
     }
 
-    pub(crate) fn record_connection(&self, device_id: &str, profile: &HostProfile, fingerprint: &str, remember_password: bool) {
+    pub(crate) fn record_connection(
+        &self,
+        device_id: &str,
+        profile: &HostProfile,
+        fingerprint: &str,
+        remember_password: bool,
+    ) {
         {
             let mut st = self.st.lock();
             let now = now_ms();
@@ -265,14 +314,34 @@ impl Inner {
 
     fn profile_for(device_id: &str) -> HostProfile {
         if let Some(seed) = SEEDS.iter().find(|s| s.id == device_id) {
-            return HostProfile { name: seed.name.into(), os: seed.os, hostname: seed.hostname.into() };
+            return HostProfile {
+                name: seed.name.into(),
+                os: seed.os,
+                hostname: seed.hostname.into(),
+            };
         }
-        let digit = device_id.bytes().last().map(|b| b.wrapping_sub(b'0')).unwrap_or(0);
+        let digit = device_id
+            .bytes()
+            .last()
+            .map(|b| b.wrapping_sub(b'0'))
+            .unwrap_or(0);
         let tail = &device_id[device_id.len().saturating_sub(4)..];
         match digit % 3 {
-            0 => HostProfile { name: "MacBook Pro".into(), os: Os::Macos, hostname: format!("macbook-pro-{tail}.local") },
-            1 => HostProfile { name: "Windows PC".into(), os: Os::Windows, hostname: format!("DESKTOP-{tail}") },
-            _ => HostProfile { name: "Ubuntu Desktop".into(), os: Os::Linux, hostname: format!("ubuntu-{tail}") },
+            0 => HostProfile {
+                name: "MacBook Pro".into(),
+                os: Os::Macos,
+                hostname: format!("macbook-pro-{tail}.local"),
+            },
+            1 => HostProfile {
+                name: "Windows PC".into(),
+                os: Os::Windows,
+                hostname: format!("DESKTOP-{tail}"),
+            },
+            _ => HostProfile {
+                name: "Ubuntu Desktop".into(),
+                os: Os::Linux,
+                hostname: format!("ubuntu-{tail}"),
+            },
         }
     }
 
@@ -290,6 +359,8 @@ impl Inner {
                 viewer_device_id: Some(rc_proto::id::generate_id()),
                 sas: format!("{:06}", rand::thread_rng().gen_range(0..1_000_000)),
                 permissions: st.data.settings.default_permissions,
+                fingerprint: None,
+                known: false,
             }
         };
         let inner = self.clone();
@@ -297,15 +368,26 @@ impl Inner {
         let timeout = spawn(async move {
             sleep(30_000).await;
             if inner.st.lock().incoming.remove(&id).is_some() {
-                inner.shell.emit(AppEvent::IncomingCancelled { request_id: id });
+                inner
+                    .shell
+                    .emit(AppEvent::IncomingCancelled { request_id: id });
             }
         });
-        self.st.lock().incoming.insert(request_id.clone(), PendingIncoming { request, timeout });
+        self.st
+            .lock()
+            .incoming
+            .insert(request_id.clone(), PendingIncoming { request, timeout });
         self.shell.emit(AppEvent::IncomingRequest { request_id });
         Ok(())
     }
 
-    fn add_host_session(self: &Arc<Self>, viewer_name: String, viewer_os: Os, viewer_device_id: Option<String>, permissions: Permissions) -> String {
+    fn add_host_session(
+        self: &Arc<Self>,
+        viewer_name: String,
+        viewer_os: Os,
+        viewer_device_id: Option<String>,
+        permissions: Permissions,
+    ) -> String {
         let session_id = rc_proto::id::generate_sid();
         let direct = {
             let mut st = self.st.lock();
@@ -328,7 +410,13 @@ impl Inner {
         let sid = session_id.clone();
         tasks.push(spawn(async move {
             sleep(2000).await;
-            if inner.st.lock().host_sessions.iter().any(|h| h.session_id == sid) {
+            if inner
+                .st
+                .lock()
+                .host_sessions
+                .iter()
+                .any(|h| h.session_id == sid)
+            {
                 inner.shell.emit(AppEvent::HostChat(HostChatEvent {
                     session_id: sid,
                     from: ChatFrom::Peer,
@@ -369,7 +457,9 @@ impl Inner {
             .first()
             .map(|h| h.session_id.clone())
             .ok_or_else(|| BackendError::not_found("Nobody is connected to this computer"))?;
-        let dir = dirs::download_dir().or_else(|| dirs::home_dir().map(|h| h.join("Downloads"))).unwrap_or_default();
+        let dir = dirs::download_dir()
+            .or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))
+            .unwrap_or_default();
         let name = "Quarterly report.pdf".to_string();
         let mut transfer = FileTransfer {
             id: rand::thread_rng().gen_range(1000..100_000),
@@ -388,7 +478,10 @@ impl Inner {
                 if step == 10 {
                     transfer.status = TransferStatus::Done;
                 }
-                inner.shell.emit(AppEvent::HostFile(HostFileEvent { session_id: session_id.clone(), transfer: transfer.clone() }));
+                inner.shell.emit(AppEvent::HostFile(HostFileEvent {
+                    session_id: session_id.clone(),
+                    transfer: transfer.clone(),
+                }));
                 sleep(200).await;
             }
         });
@@ -410,7 +503,9 @@ impl Backend for MockBackend {
         if let Some(name) = &patch.device_name
             && name.chars().count() > 64
         {
-            return Err(BackendError::invalid_argument("The device name is too long"));
+            return Err(BackendError::invalid_argument(
+                "The device name is too long",
+            ));
         }
         let (settings, relay_changed) = {
             let mut st = self.inner.st.lock();
@@ -472,7 +567,9 @@ impl Backend for MockBackend {
         let otp = {
             let mut st = self.inner.st.lock();
             if !st.data.settings.one_time_password {
-                return Err(BackendError::invalid_argument("The one-time password is turned off"));
+                return Err(BackendError::invalid_argument(
+                    "The one-time password is turned off",
+                ));
             }
             let otp = rc_proto::id::generate_one_time_password();
             st.otp = Some(otp.clone());
@@ -483,7 +580,9 @@ impl Backend for MockBackend {
     }
 
     async fn set_permanent_password(&self, password: Option<String>) -> BackendResult<()> {
-        let password = password.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
+        let password = password
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty());
         if let Some(p) = &password
             && p.chars().count() < 6
         {
@@ -498,9 +597,17 @@ impl Backend for MockBackend {
     async fn test_relay(&self, url: String) -> BackendResult<RelayTest> {
         sleep(300).await;
         if valid_relay_url(&url) {
-            Ok(RelayTest { ok: true, latency_ms: Some(rand::thread_rng().gen_range(18..=60)), error: None })
+            Ok(RelayTest {
+                ok: true,
+                latency_ms: Some(rand::thread_rng().gen_range(18..=60)),
+                error: None,
+            })
         } else {
-            Ok(RelayTest { ok: false, latency_ms: None, error: Some("Invalid relay URL. Use ws:// or wss://".into()) })
+            Ok(RelayTest {
+                ok: false,
+                latency_ms: None,
+                error: Some("Invalid relay URL. Use ws:// or wss://".into()),
+            })
         }
     }
 
@@ -512,7 +619,10 @@ impl Backend for MockBackend {
                 PermissionKind::Accessibility => st.permissions.accessibility,
             }
         };
-        if matches!(current, PermissionState::Granted | PermissionState::NotNeeded) {
+        if matches!(
+            current,
+            PermissionState::Granted | PermissionState::NotNeeded
+        ) {
             return Ok(());
         }
         let inner = self.inner.clone();
@@ -521,8 +631,12 @@ impl Backend for MockBackend {
             {
                 let mut st = inner.st.lock();
                 match kind {
-                    PermissionKind::ScreenRecording => st.permissions.screen_recording = PermissionState::Granted,
-                    PermissionKind::Accessibility => st.permissions.accessibility = PermissionState::Granted,
+                    PermissionKind::ScreenRecording => {
+                        st.permissions.screen_recording = PermissionState::Granted
+                    }
+                    PermissionKind::Accessibility => {
+                        st.permissions.accessibility = PermissionState::Granted
+                    }
                 }
             }
             inner.emit_app_state();
@@ -563,8 +677,12 @@ impl Backend for MockBackend {
     }
 
     async fn save_device(&self, request: SaveDeviceRequest) -> BackendResult<SavedDevice> {
-        let id = rc_proto::id::normalize_id(&request.id).ok_or_else(|| BackendError::invalid_id("This is not a valid ID"))?;
-        let name = request.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+        let id = rc_proto::id::normalize_id(&request.id)
+            .ok_or_else(|| BackendError::invalid_id("This is not a valid ID"))?;
+        let name = request
+            .name
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty());
         if name.as_ref().is_some_and(|n| n.chars().count() > 64) {
             return Err(BackendError::invalid_argument("The name is too long"));
         }
@@ -602,7 +720,8 @@ impl Backend for MockBackend {
     }
 
     async fn remove_device(&self, id: String) -> BackendResult<()> {
-        let id = rc_proto::id::normalize_id(&id).ok_or_else(|| BackendError::invalid_id("This is not a valid ID"))?;
+        let id = rc_proto::id::normalize_id(&id)
+            .ok_or_else(|| BackendError::invalid_id("This is not a valid ID"))?;
         let removed = {
             let mut st = self.inner.st.lock();
             let before = st.data.devices.len();
@@ -610,7 +729,9 @@ impl Backend for MockBackend {
             st.data.devices.len() != before
         };
         if !removed {
-            return Err(BackendError::not_found("This device is not in the address book"));
+            return Err(BackendError::not_found(
+                "This device is not in the address book",
+            ));
         }
         self.inner.persist();
         Ok(())
@@ -624,19 +745,36 @@ impl Backend for MockBackend {
                 let presence = match rc_proto::id::normalize_id(&raw) {
                     Some(id) if id.ends_with('0') => {
                         let hours = 2 + id.bytes().map(|b| b as u64).sum::<u64>() % 20;
-                        Presence { online: false, last_seen: Some(now - hours * 3_600_000) }
+                        Presence {
+                            online: false,
+                            last_seen: Some(now - hours * 3_600_000),
+                        }
                     }
-                    Some(_) => Presence { online: true, last_seen: Some(now) },
-                    None => Presence { online: false, last_seen: None },
+                    Some(_) => Presence {
+                        online: true,
+                        last_seen: Some(now),
+                    },
+                    None => Presence {
+                        online: false,
+                        last_seen: None,
+                    },
                 };
                 (raw, presence)
             })
             .collect())
     }
 
-    async fn connect(&self, id: String, password: Option<String>, remember: bool) -> BackendResult<String> {
-        let device_id = rc_proto::id::normalize_id(&id).ok_or_else(|| BackendError::invalid_id("This is not a valid ID"))?;
-        let password = password.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
+    async fn connect(
+        &self,
+        id: String,
+        password: Option<String>,
+        remember: bool,
+    ) -> BackendResult<String> {
+        let device_id = rc_proto::id::normalize_id(&id)
+            .ok_or_else(|| BackendError::invalid_id("This is not a valid ID"))?;
+        let password = password
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty());
         let session_id = rc_proto::id::generate_sid();
         let session = {
             let mut st = self.inner.st.lock();
@@ -646,7 +784,11 @@ impl Backend for MockBackend {
             if matches!(st.relay_status, RelayStatus::Offline | RelayStatus::Error) {
                 return Err(BackendError::offline("Not connected to the relay server"));
             }
-            let stored_password = st.data.devices.iter().any(|d| d.id == device_id && d.has_password);
+            let stored_password = st
+                .data
+                .devices
+                .iter()
+                .any(|d| d.id == device_id && d.has_password);
             let settings = &st.data.settings;
             let session = Session::new(
                 session_id.clone(),
@@ -668,16 +810,28 @@ impl Backend for MockBackend {
         Ok(session_id)
     }
 
-    async fn session_attach(&self, session_id: String, sink: SessionSink) -> BackendResult<SessionSnapshot> {
+    async fn session_attach(
+        &self,
+        session_id: String,
+        sink: SessionSink,
+    ) -> BackendResult<SessionSnapshot> {
         Ok(self.session(&session_id)?.attach(sink))
     }
 
-    async fn session_input(&self, session_id: String, events: Vec<InputEvent>) -> BackendResult<()> {
+    async fn session_input(
+        &self,
+        session_id: String,
+        events: Vec<InputEvent>,
+    ) -> BackendResult<()> {
         self.session(&session_id)?.input(events);
         Ok(())
     }
 
-    async fn session_command(&self, session_id: String, command: SessionCommand) -> BackendResult<()> {
+    async fn session_command(
+        &self,
+        session_id: String,
+        command: SessionCommand,
+    ) -> BackendResult<()> {
         let session = self.session(&session_id)?;
         if matches!(command, SessionCommand::Disconnect) && !session.status().is_active() {
             session.shutdown();
@@ -688,7 +842,12 @@ impl Backend for MockBackend {
         session.command(command)
     }
 
-    async fn session_retry_with_password(&self, session_id: String, password: String, remember: bool) -> BackendResult<()> {
+    async fn session_retry_with_password(
+        &self,
+        session_id: String,
+        password: String,
+        remember: bool,
+    ) -> BackendResult<()> {
         if self.inner.st.lock().relay_status == RelayStatus::Offline {
             return Err(BackendError::offline("Not connected to the relay server"));
         }
@@ -702,7 +861,12 @@ impl Backend for MockBackend {
             let mut st = self.inner.st.lock();
             st.accepted_host_keys.insert(session.device_id.clone());
             let new_fingerprint = fake_fingerprint(&session.device_id, 1);
-            if let Some(d) = st.data.devices.iter_mut().find(|d| d.id == session.device_id) {
+            if let Some(d) = st
+                .data
+                .devices
+                .iter_mut()
+                .find(|d| d.id == session.device_id)
+            {
                 d.fingerprint = Some(new_fingerprint);
             }
         }
@@ -721,7 +885,12 @@ impl Backend for MockBackend {
             .ok_or_else(|| BackendError::not_found("This request is no longer pending"))
     }
 
-    async fn incoming_respond(&self, request_id: String, accept: bool, permissions: Option<Permissions>) -> BackendResult<()> {
+    async fn incoming_respond(
+        &self,
+        request_id: String,
+        accept: bool,
+        permissions: Option<Permissions>,
+    ) -> BackendResult<()> {
         let pending = self
             .inner
             .st
@@ -732,12 +901,21 @@ impl Backend for MockBackend {
         pending.timeout.abort();
         if accept {
             let r = pending.request;
-            self.inner.add_host_session(r.viewer_name, r.viewer_os, r.viewer_device_id, permissions.unwrap_or(r.permissions));
+            self.inner.add_host_session(
+                r.viewer_name,
+                r.viewer_os,
+                r.viewer_device_id,
+                permissions.unwrap_or(r.permissions),
+            );
         }
         Ok(())
     }
 
-    async fn host_session_update(&self, session_id: String, permissions: Permissions) -> BackendResult<()> {
+    async fn host_session_update(
+        &self,
+        session_id: String,
+        permissions: Permissions,
+    ) -> BackendResult<()> {
         {
             let mut st = self.inner.st.lock();
             let session = st
@@ -779,7 +957,12 @@ impl Backend for MockBackend {
                 return Err(BackendError::not_found("No such session"));
             }
             st.host_replies += 1;
-            ["Thanks!", "Okay, I'll take a look.", "Can you see my screen?", "Great, that's it."][(st.host_replies - 1) % 4]
+            [
+                "Thanks!",
+                "Okay, I'll take a look.",
+                "Can you see my screen?",
+                "Great, that's it.",
+            ][(st.host_replies - 1) % 4]
         };
         self.inner.shell.emit(AppEvent::HostChat(HostChatEvent {
             session_id: session_id.clone(),
@@ -790,7 +973,13 @@ impl Backend for MockBackend {
         let inner = self.inner.clone();
         spawn(async move {
             sleep(2000).await;
-            if inner.st.lock().host_sessions.iter().any(|h| h.session_id == session_id) {
+            if inner
+                .st
+                .lock()
+                .host_sessions
+                .iter()
+                .any(|h| h.session_id == session_id)
+            {
                 inner.shell.emit(AppEvent::HostChat(HostChatEvent {
                     session_id,
                     from: ChatFrom::Peer,
@@ -807,7 +996,12 @@ impl Backend for MockBackend {
             "incoming" => self.inner.create_incoming(),
             "host-session" => {
                 let permissions = self.inner.st.lock().data.settings.default_permissions;
-                self.inner.add_host_session("Support Desk".into(), Os::Windows, Some(rc_proto::id::generate_id()), permissions);
+                self.inner.add_host_session(
+                    "Support Desk".into(),
+                    Os::Windows,
+                    Some(rc_proto::id::generate_id()),
+                    permissions,
+                );
                 Ok(())
             }
             "host-file" => self.inner.simulate_host_file(),
@@ -821,12 +1015,16 @@ impl Backend for MockBackend {
                 Ok(())
             }
             "permissions-denied" => {
-                self.inner.st.lock().permissions =
-                    SystemPermissions { screen_recording: PermissionState::Denied, accessibility: PermissionState::Denied };
+                self.inner.st.lock().permissions = SystemPermissions {
+                    screen_recording: PermissionState::Denied,
+                    accessibility: PermissionState::Denied,
+                };
                 self.inner.emit_app_state();
                 Ok(())
             }
-            other => Err(BackendError::unsupported(format!("Unknown debug action: {other}"))),
+            other => Err(BackendError::unsupported(format!(
+                "Unknown debug action: {other}"
+            ))),
         }
     }
 }

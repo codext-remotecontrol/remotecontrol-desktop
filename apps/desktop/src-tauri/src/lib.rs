@@ -1,7 +1,9 @@
 pub mod backend;
 pub mod commands;
+pub mod engine_backend;
 pub mod h264;
 pub mod mock;
+pub mod secrets;
 pub mod shell;
 pub mod tray;
 pub mod types;
@@ -19,16 +21,37 @@ use crate::types::SettingsPatch;
 
 pub const BACKGROUND_ARG: &str = "--background";
 
+static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// Time since the process started (startup measurements).
+pub fn uptime() -> std::time::Duration {
+    STARTED.get_or_init(std::time::Instant::now).elapsed()
+}
+
+pub fn launched_in_background() -> bool {
+    std::env::args().any(|a| a == BACKGROUND_ARG)
+}
+
 fn init_logging() {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,remotecontrol=info,remotecontrol_lib=info"));
-    let _ = tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).try_init();
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        tracing_subscriber::EnvFilter::new("warn,remotecontrol=info,remotecontrol_lib=info")
+    });
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .try_init();
 }
 
 fn window_state_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri_plugin_window_state::Builder::new()
         .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED)
-        .map_label(|label| if label.starts_with("session-") { "session" } else { label })
+        .map_label(|label| {
+            if label.starts_with("session-") {
+                "session"
+            } else {
+                label
+            }
+        })
         .with_filter(|label| label == windows::MAIN || label == "session")
         .build()
 }
@@ -42,33 +65,69 @@ fn sync_launch_at_login(app: &tauri::AppHandle, backend: BackendState) {
         }
     };
     tauri::async_runtime::spawn(async move {
-        let Ok(settings) = backend.get_settings().await else { return };
+        let Ok(settings) = backend.get_settings().await else {
+            return;
+        };
         if settings.launch_at_login != enabled {
-            let _ = backend.update_settings(SettingsPatch { launch_at_login: Some(enabled), ..Default::default() }).await;
+            let _ = backend
+                .update_settings(SettingsPatch {
+                    launch_at_login: Some(enabled),
+                    ..Default::default()
+                })
+                .await;
         }
     });
+}
+
+fn use_mock_backend() -> bool {
+    cfg!(debug_assertions) && std::env::var("RC_MOCK").is_ok_and(|v| !v.is_empty() && v != "0")
 }
 
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
     let data_dir = app.path().app_data_dir().ok();
     let shell = Arc::new(shell::TauriShell::new(handle.clone()));
-    let backend: BackendState = Arc::new(mock::MockBackend::new(shell, data_dir));
-    let simulated_backend = true;
+    let simulated_backend = use_mock_backend();
+    let backend: BackendState = if simulated_backend {
+        tracing::info!("using the simulated backend (RC_MOCK)");
+        Arc::new(mock::MockBackend::new(
+            shell,
+            data_dir.map(|d| d.join("mock")),
+        ))
+    } else {
+        let data_dir = data_dir.ok_or("no application data folder")?;
+        let engine = tauri::async_runtime::block_on(async move {
+            engine_backend::EngineBackend::new(shell, data_dir)
+        })?;
+        Arc::new(engine)
+    };
     app.manage(backend.clone());
 
     let state = tauri::async_runtime::block_on(backend.app_state()).ok();
-    let language = tauri::async_runtime::block_on(backend.get_settings()).map(|s| s.language).unwrap_or_default();
-    tray::init(&handle, state, language, simulated_backend || cfg!(debug_assertions))?;
+    let language = tauri::async_runtime::block_on(backend.get_settings())
+        .map(|s| s.language)
+        .unwrap_or_default();
+    tray::init(
+        &handle,
+        state,
+        language,
+        simulated_backend && cfg!(debug_assertions),
+    )?;
     sync_launch_at_login(&handle, backend);
 
-    if !std::env::args().any(|a| a == BACKGROUND_ARG) {
-        windows::show_main(&handle);
+    if !launched_in_background() {
+        let handle = handle.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            windows::show_main_if_hidden(&handle);
+        });
     }
+    tracing::info!(ms = uptime().as_millis() as u64, "setup done");
     Ok(())
 }
 
 pub fn run() {
+    let _ = uptime();
     init_logging();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
@@ -77,7 +136,10 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec![BACKGROUND_ARG])))
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec![BACKGROUND_ARG]),
+        ))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
@@ -118,6 +180,8 @@ pub fn run() {
             commands::host_session_disconnect,
             commands::host_chat,
             commands::debug_action,
+            commands::ui_ready,
+            commands::log_metric,
         ])
         .setup(setup)
         .build(tauri::generate_context!())
@@ -128,8 +192,15 @@ pub fn run() {
 
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 fn on_run_event(app: &tauri::AppHandle, event: RunEvent) {
-    #[cfg(target_os = "macos")]
-    if let RunEvent::Reopen { .. } = event {
-        windows::show_main(app);
+    match event {
+        RunEvent::Exit => {
+            if let Some(backend) = app.try_state::<BackendState>() {
+                let backend = backend.inner().clone();
+                tauri::async_runtime::block_on(async move { backend.shutdown().await });
+            }
+        }
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => windows::show_main(app),
+        _ => {}
     }
 }

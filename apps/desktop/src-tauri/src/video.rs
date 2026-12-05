@@ -18,7 +18,8 @@ pub fn h264_packet(seq: u32, key: bool, ts_us: u64, annexb: &[u8]) -> Vec<u8> {
 
 /// `[u32 seq][u8 flags][0 0 0][u64 ts_us][u32 width][u32 height][Y][U][V]`
 pub fn i420_packet(seq: u32, ts_us: u64, frame: &I420) -> Vec<u8> {
-    let mut out = Vec::with_capacity(HEADER_LEN + 8 + frame.y.len() + frame.u.len() + frame.v.len());
+    let mut out =
+        Vec::with_capacity(HEADER_LEN + 8 + frame.y.len() + frame.u.len() + frame.v.len());
     out.extend_from_slice(&seq.to_le_bytes());
     out.extend_from_slice(&[FLAG_I420, 0, 0, 0]);
     out.extend_from_slice(&ts_us.to_le_bytes());
@@ -36,7 +37,12 @@ mod tests {
 
     #[test]
     fn h264_header_layout() {
-        let p = h264_packet(0x0102_0304, true, 0x1122_3344_5566_7788, &[0, 0, 0, 1, 0x67]);
+        let p = h264_packet(
+            0x0102_0304,
+            true,
+            0x1122_3344_5566_7788,
+            &[0, 0, 0, 1, 0x67],
+        );
         assert_eq!(&p[0..4], &[4, 3, 2, 1]);
         assert_eq!(&p[4..8], &[1, 0, 0, 0]);
         assert_eq!(&p[8..16], &[0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11]);

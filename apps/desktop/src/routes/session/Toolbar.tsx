@@ -13,6 +13,8 @@ import {
   Minimize,
   Monitor,
   Scan,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
@@ -27,7 +29,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Kbd, Segmented } from '@/components/common'
-import { formatBitrate } from '@/lib/format'
+import { formatBitrate, formatRtt } from '@/lib/format'
 import { formatId } from '@/lib/id'
 import { releaseComboLabel } from '@/lib/input/keys'
 import type { ScaleMode } from '@/lib/input/coords'
@@ -36,6 +38,7 @@ import { useApp, useT, type TFn } from '@/lib/store'
 import type { PathKind, Quality } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { useSession } from './store'
+import { audioPlaybackAvailable } from '@/lib/audio/player'
 
 export type ToolbarActions = {
   selectDisplay: (id: number) => void
@@ -43,6 +46,7 @@ export type ToolbarActions = {
   setQuality: (q: Quality, fps: number) => void
   toggleViewOnly: () => void
   toggleClipboard: () => void
+  toggleAudio: () => void
   sendCombo: (codes: string[]) => void
   sendSecureAttention: () => void
   togglePanel: (p: 'files' | 'chat') => void
@@ -278,6 +282,7 @@ function ToolbarContent({
           {clipboardSync ? <ClipboardCopy /> : <ClipboardX />}
         </TbButton>
       </Tip>
+      <SoundButton actions={actions} name={name} t={t} />
       <KeyboardPopover actions={actions} menuProps={menuProps} name={name} hostOs={host?.os} t={t} />
       <Sep />
       <Tip label={t('tb.files')}>
@@ -323,6 +328,35 @@ function ToolbarContent({
         </button>
       </Tip>
     </>
+  )
+}
+
+function SoundButton({ actions, name, t }: { actions: ToolbarActions; name: string; t: TFn }) {
+  const audioOn = useSession((s) => s.audioOn)
+  const audioState = useSession((s) => s.audioState)
+  const allowed = useSession((s) => s.permissions?.audio ?? true)
+  const connected = useSession((s) => s.status === 'connected')
+  const playable = audioPlaybackAvailable() && audioState !== 'unavailable'
+  const usable = connected && playable && allowed
+  const label = !playable
+    ? t('tb.soundUnavailable')
+    : !allowed
+      ? t('tb.soundNotShared', { name })
+      : audioOn
+        ? t('tb.soundOff')
+        : t('tb.sound')
+  return (
+    <Tip label={label}>
+      <TbButton
+        aria-label={label}
+        aria-pressed={audioOn}
+        pressed={audioOn && usable}
+        disabled={!usable}
+        onClick={actions.toggleAudio}
+      >
+        {audioOn && usable ? <Volume2 /> : <VolumeX />}
+      </TbButton>
+    </Tip>
   )
 }
 
@@ -409,10 +443,11 @@ function StatsChip({ menuProps, t }: { menuProps: MenuProps; t: TFn }) {
   const video = useSession((s) => s.video)
   const locale = useApp((s) => s.locale)
   const connected = useSession((s) => s.status === 'connected')
+  const timeToPicture = useSession((s) => s.timeToPicture)
   if (!connected || !stats) return null
   const fps = stats.fps
   const rows: [string, ReactNode][] = [
-    [t('stats.latency'), `${stats.rttMs} ms`],
+    [t('stats.latency'), formatRtt(stats.rttMs)],
     [t('stats.fps'), `${fps} fps`],
     [t('stats.bitrate'), formatBitrate(stats.kbps, locale)],
     [t('stats.resolution'), video ? `${video.width} × ${video.height}` : '-'],
@@ -426,6 +461,9 @@ function StatsChip({ menuProps, t }: { menuProps: MenuProps; t: TFn }) {
     ],
     [t('stats.decode'), local && local.decodeMs > 0 ? `${local.decodeMs.toFixed(1)} ms` : '-'],
     [t('stats.encryption'), t('stats.encryptionValue')],
+    ...(timeToPicture
+      ? ([[t('stats.firstPicture'), `${(timeToPicture / 1000).toFixed(2)} s`]] as [string, ReactNode][])
+      : []),
   ]
   return (
     <Popover {...menuProps}>
@@ -438,7 +476,7 @@ function StatsChip({ menuProps, t }: { menuProps: MenuProps; t: TFn }) {
           >
             <span className="tabular">{fps} fps</span>
             <span className="text-white/35">·</span>
-            <span className="tabular">{stats.rttMs} ms</span>
+            <span className="tabular">{formatRtt(stats.rttMs)}</span>
             <span
               className={cn(
                 'rounded-[5px] px-1.5 py-px text-[10px] font-semibold tracking-[0.02em] uppercase',

@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "incoming",
+  "description": "Approval prompt for an incoming session",
+  "windows": ["incoming-*"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-set-title",
+    "core:window:allow-close",
+    "core:window:allow-start-dragging",
+    "allow-get-settings",
+    "allow-incoming-get",
+    "allow-incoming-respond",
+    "allow-ui-ready"
+  ]
+}

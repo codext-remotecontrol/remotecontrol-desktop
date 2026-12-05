@@ -1,5 +1,5 @@
 import type { ChannelLike, Transport } from '../transport'
-import { buildH264Packet, buildI420Packet } from '../video/header'
+import { buildH264Packet, buildI420Packet, buildOpusPacket } from '../video/header'
 import { formatId, normalizeId } from '../id'
 import { browserFileSizes } from '../platform'
 import type {
@@ -408,6 +408,8 @@ class MockSession {
   private replayConnected() {
     if (this.host) this.emit(this.host)
     if (this.video) this.emit(this.video)
+    if (typeof AudioEncoder !== 'undefined')
+      this.emit({ type: 'audio-config', sampleRate: 48_000, channels: 2, codec: 'opus' })
     this.emit({ type: 'permissions', permissions: this.permissions })
     void this.sendCursorShape()
     this.forceKey = true
@@ -578,6 +580,8 @@ class MockSession {
         this.setStatus('closed', { code: 'closed-by-me' })
         break
       case 'audio':
+        if (c.enabled) void this.startAudio()
+        else this.stopAudio()
         break
     }
   }
@@ -603,6 +607,62 @@ class MockSession {
     })
   }
 
+  private audio: { encoder: AudioEncoder; timer: ReturnType<typeof setInterval> } | null = null
+  private audioSeq = 0
+
+  private async startAudio() {
+    if (this.audio || typeof AudioEncoder === 'undefined') return
+    const config = { codec: 'opus', sampleRate: 48_000, numberOfChannels: 2, bitrate: 96_000 }
+    const support = await AudioEncoder.isConfigSupported(config).catch(() => null)
+    if (!support?.supported) return
+    const encoder = new AudioEncoder({
+      output: (chunk) => {
+        const data = new Uint8Array(chunk.byteLength)
+        chunk.copyTo(data)
+        this.videoCh?.onmessage(buildOpusPacket(this.audioSeq++, chunk.timestamp, data).buffer as ArrayBuffer)
+      },
+      error: () => this.stopAudio(),
+    })
+    encoder.configure(config)
+    const frames = 960
+    let sample = 0
+    const notes = [261.63, 329.63, 392.0, 523.25]
+    const timer = setInterval(() => {
+      const planar = new Float32Array(frames * 2)
+      for (let i = 0; i < frames; i++) {
+        const t = (sample + i) / 48_000
+        const note = notes[Math.floor(t * 2) % notes.length]
+        const env = Math.exp(-((t * 2) % 1) * 3)
+        const v = 0.12 * env * Math.sin(2 * Math.PI * note * t)
+        planar[i] = v
+        planar[frames + i] = v
+      }
+      const data = new AudioData({
+        format: 'f32-planar',
+        sampleRate: 48_000,
+        numberOfFrames: frames,
+        numberOfChannels: 2,
+        timestamp: Math.round((sample / 48_000) * 1e6),
+        data: planar,
+      })
+      sample += frames
+      encoder.encode(data)
+      data.close()
+    }, 20)
+    this.audio = { encoder, timer }
+  }
+
+  private stopAudio() {
+    if (!this.audio) return
+    clearInterval(this.audio.timer)
+    try {
+      this.audio.encoder.close()
+    } catch {
+      /* closed */
+    }
+    this.audio = null
+  }
+
   retry(password: string) {
     this.stop()
     this.password = password
@@ -616,6 +676,7 @@ class MockSession {
   }
 
   stop() {
+    this.stopAudio()
     this.flowToken++
     this.timers.forEach((t) => clearTimeout(t))
     this.timers = []

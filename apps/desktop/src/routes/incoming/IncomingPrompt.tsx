@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
-import { Clipboard, FolderUp, MousePointer2, Volume2 } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { BadgeCheck, Clipboard, FolderUp, MousePointer2, ShieldAlert, Volume2 } from 'lucide-react'
 import { motion } from 'motion/react'
 import { Button } from '@/components/ui/button'
 import { DeviceTile, Spinner } from '@/components/common'
 import { api, lateUnlisten, listen } from '@/lib/api'
 import { formatId } from '@/lib/id'
 import { closeWindow, isMac, setWindowTitle } from '@/lib/platform'
+import { safeText } from '@/lib/format'
 import { isTauri } from '@/lib/transport'
 import { useT } from '@/lib/store'
 import type { IncomingRequest, Permissions } from '@/lib/types'
@@ -13,18 +14,41 @@ import { cn } from '@/lib/utils'
 
 const ARM_DELAY_MS = 1000
 
+type PermissionToggle = {
+  key: keyof Permissions
+  icon: typeof Clipboard
+  label: 'perms.controlShort' | 'perms.clipboardShort' | 'perms.filesShort' | 'perms.audioShort'
+  full: 'perms.control' | 'perms.clipboard' | 'perms.files' | 'perms.audio'
+}
+
+const TOGGLES: PermissionToggle[] = [
+  { key: 'control', icon: MousePointer2, label: 'perms.controlShort', full: 'perms.control' },
+  { key: 'clipboard', icon: Clipboard, label: 'perms.clipboardShort', full: 'perms.clipboard' },
+  { key: 'files', icon: FolderUp, label: 'perms.filesShort', full: 'perms.files' },
+  { key: 'audio', icon: Volume2, label: 'perms.audioShort', full: 'perms.audio' },
+]
+
+/**
+ * Approval prompt. It never takes keyboard focus for Accept: accepting needs a real pointer click on the button,
+ * at least one second after the prompt appeared and after the last key press, so stray typing can't grant access.
+ */
 export default function IncomingPrompt({ requestId }: { requestId: string }) {
   const t = useT()
   const [req, setReq] = useState<IncomingRequest | null>(null)
   const [perms, setPerms] = useState<Permissions | null>(null)
   const [gone, setGone] = useState<'withdrawn' | 'missing' | null>(null)
   const [armed, setArmed] = useState(false)
+  const [armKey, setArmKey] = useState(0)
   const [busy, setBusy] = useState(false)
-  const acceptRef = useRef<HTMLButtonElement>(null)
+  const armTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const busyRef = useRef(false)
 
-  useEffect(() => {
-    if (armed) acceptRef.current?.focus()
-  }, [armed])
+  const rearm = useCallback(() => {
+    setArmed(false)
+    setArmKey((k) => k + 1)
+    if (armTimer.current) clearTimeout(armTimer.current)
+    armTimer.current = setTimeout(() => setArmed(true), ARM_DELAY_MS)
+  }, [])
 
   useEffect(() => {
     void setWindowTitle('RemoteControl')
@@ -35,7 +59,7 @@ export default function IncomingPrompt({ requestId }: { requestId: string }) {
         if (!alive) return
         setReq(r)
         setPerms(r.permissions)
-        setTimeout(() => alive && setArmed(true), ARM_DELAY_MS)
+        rearm()
       })
       .catch(() => alive && setGone('missing'))
     const off = lateUnlisten(
@@ -48,42 +72,39 @@ export default function IncomingPrompt({ requestId }: { requestId: string }) {
     return () => {
       alive = false
       off()
+      if (armTimer.current) clearTimeout(armTimer.current)
     }
-  }, [requestId])
+  }, [requestId, rearm])
 
-  const respond = async (accept: boolean) => {
-    if (busy || (accept && !armed)) return
-    setBusy(true)
-    try {
-      await api.incomingRespond(requestId, accept, accept ? (perms ?? undefined) : undefined)
-    } catch {
-      /* the request may have expired meanwhile */
-    }
-    void closeWindow()
-  }
+  const respond = useCallback(
+    async (accept: boolean) => {
+      if (busyRef.current) return
+      busyRef.current = true
+      setBusy(true)
+      try {
+        await api.incomingRespond(requestId, accept, accept ? (perms ?? undefined) : undefined)
+      } catch {
+        /* the request may have expired meanwhile */
+      }
+      void closeWindow()
+    },
+    [requestId, perms],
+  )
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault()
         void respond(false)
+        return
       }
+      rearm()
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  })
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [respond, rearm])
 
-  const toggles: {
-    key: keyof Permissions
-    icon: typeof Clipboard
-    label: 'perms.controlShort' | 'perms.clipboardShort' | 'perms.filesShort' | 'perms.audioShort'
-    full: 'perms.control' | 'perms.clipboard' | 'perms.files' | 'perms.audio'
-  }[] = [
-    { key: 'control', icon: MousePointer2, label: 'perms.controlShort', full: 'perms.control' },
-    { key: 'clipboard', icon: Clipboard, label: 'perms.clipboardShort', full: 'perms.clipboard' },
-    { key: 'files', icon: FolderUp, label: 'perms.filesShort', full: 'perms.files' },
-    { key: 'audio', icon: Volume2, label: 'perms.audioShort', full: 'perms.audio' },
-  ]
+  const name = req ? safeText(req.viewerName, 64) : ''
 
   return (
     <div className="flex h-full flex-col bg-background">
@@ -104,26 +125,39 @@ export default function IncomingPrompt({ requestId }: { requestId: string }) {
           <Spinner className="text-muted-foreground" />
         </div>
       ) : (
-        <motion.form
+        <motion.div
           initial={{ opacity: 0, y: 4 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.2 }}
           className="flex flex-1 flex-col px-5 pb-4"
-          onSubmit={(e) => {
-            e.preventDefault()
-            void respond(true)
-          }}
         >
           <div className="flex items-center gap-3.5" data-tauri-drag-region="deep">
             <DeviceTile os={req.viewerOs} size="lg" />
             <div className="min-w-0">
-              <h1 className="truncate text-[15px] leading-5 font-semibold">{req.viewerName}</h1>
+              <h1 className="truncate text-[15px] leading-5 font-semibold" dir="ltr" title={name}>
+                <bdi>{name}</bdi>
+              </h1>
               <p className="text-[13px] leading-[18px] text-muted-foreground">
                 {t(perms.control ? 'incoming.wants' : 'incoming.wantsView')}
               </p>
               {req.viewerDeviceId && (
-                <p className="mt-px text-xs text-tertiary tabular">
-                  ID {formatId(req.viewerDeviceId)} · {t(`os.${req.viewerOs}`)}
+                <p className="mt-px flex items-center gap-1 text-xs text-tertiary tabular">
+                  ID {formatId(req.viewerDeviceId)}
+                  <span>·</span>
+                  {req.known ? (
+                    <span className="inline-flex items-center gap-0.5 text-success">
+                      <BadgeCheck className="size-3" />
+                      {t('incoming.known')}
+                    </span>
+                  ) : (
+                    <span
+                      className="inline-flex items-center gap-0.5 text-warning"
+                      title={t('incoming.unverifiedHint')}
+                    >
+                      <ShieldAlert className="size-3" />
+                      {t('incoming.unverified')}
+                    </span>
+                  )}
                 </p>
               )}
             </div>
@@ -142,7 +176,7 @@ export default function IncomingPrompt({ requestId }: { requestId: string }) {
           <fieldset className="mt-3.5">
             <legend className="px-0.5 pb-1.5 text-xs font-semibold text-muted-foreground">{t('incoming.allow')}</legend>
             <div className="grid grid-cols-4 gap-1.5">
-              {toggles.map(({ key, icon: Icon, label, full }) => {
+              {TOGGLES.map(({ key, icon: Icon, label, full }) => {
                 const on = perms[key]
                 return (
                   <button
@@ -178,14 +212,19 @@ export default function IncomingPrompt({ requestId }: { requestId: string }) {
               {t('incoming.decline')}
             </Button>
             <Button
-              ref={acceptRef}
-              type="submit"
+              type="button"
+              tabIndex={-1}
               disabled={busy || !armed}
+              onKeyDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                if (e.detail > 0 && armed) void respond(true)
+              }}
               className="relative min-w-[96px] overflow-hidden"
             >
               {t('incoming.accept')}
               {!armed && (
                 <motion.span
+                  key={armKey}
                   className="absolute inset-x-0 bottom-0 h-[2px] origin-left bg-white/70"
                   initial={{ scaleX: 0 }}
                   animate={{ scaleX: 1 }}
@@ -194,7 +233,7 @@ export default function IncomingPrompt({ requestId }: { requestId: string }) {
               )}
             </Button>
           </div>
-        </motion.form>
+        </motion.div>
       )}
     </div>
   )

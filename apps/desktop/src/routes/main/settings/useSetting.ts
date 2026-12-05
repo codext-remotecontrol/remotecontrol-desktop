@@ -13,5 +13,6 @@ export function useSettings() {
       toast(t('settings.saveError', { message: e instanceof Error ? e.message : String(e) }), 'error')
     }
   }
-  return { settings, patch }
+  const locked = useApp((s) => (s.state?.hostSessions.length ?? 0) > 0)
+  return { settings, patch, locked }
 }

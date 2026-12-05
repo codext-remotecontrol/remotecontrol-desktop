@@ -39,8 +39,26 @@ impl HostProfile {
             _ => ("eDP-1", "HDMI-1"),
         };
         vec![
-            DisplayInfo { id: 1, name: first.into(), width: 1920, height: 1080, scale: 1.0, x: 0, y: 0, primary: true },
-            DisplayInfo { id: 2, name: second.into(), width: 1280, height: 800, scale: 1.0, x: 1920, y: 0, primary: false },
+            DisplayInfo {
+                id: 1,
+                name: first.into(),
+                width: 1920,
+                height: 1080,
+                scale: 1.0,
+                x: 0,
+                y: 0,
+                primary: true,
+            },
+            DisplayInfo {
+                id: 2,
+                name: second.into(),
+                width: 1280,
+                height: 800,
+                scale: 1.0,
+                x: 1920,
+                y: 0,
+                primary: false,
+            },
         ]
     }
 }
@@ -61,6 +79,8 @@ struct Transfer {
 struct State {
     status: SessionStatus,
     sas: Option<String>,
+    code: Option<CloseCode>,
+    reason: Option<String>,
     host: Option<HostEvent>,
     video: Option<VideoConfig>,
     password: Option<String>,
@@ -151,7 +171,13 @@ fn target_fps(quality: Quality) -> u32 {
 }
 
 impl Session {
-    pub fn new(id: String, device_id: String, profile: HostProfile, inner: Weak<Inner>, cfg: SessionConfig) -> Arc<Self> {
+    pub fn new(
+        id: String,
+        device_id: String,
+        profile: HostProfile,
+        inner: Weak<Inner>,
+        cfg: SessionConfig,
+    ) -> Arc<Self> {
         let display = profile.displays().remove(0);
         let now = Instant::now();
         Arc::new(Self {
@@ -163,6 +189,8 @@ impl Session {
             st: Mutex::new(State {
                 status: SessionStatus::Connecting,
                 sas: None,
+                code: None,
+                reason: None,
                 host: None,
                 video: None,
                 password: cfg.password,
@@ -214,17 +242,34 @@ impl Session {
         }
     }
 
-    fn set_status(&self, status: SessionStatus, sas: Option<String>, code: Option<CloseCode>, reason: Option<&str>) {
+    fn set_status(
+        &self,
+        status: SessionStatus,
+        sas: Option<String>,
+        code: Option<CloseCode>,
+        reason: Option<&str>,
+    ) {
         let stop = {
             let mut st = self.st.lock();
             st.status = status;
             st.sas = sas.clone();
-            if status != SessionStatus::Connected { st.video_stop.take() } else { None }
+            st.code = code;
+            st.reason = reason.map(str::to_string);
+            if status != SessionStatus::Connected {
+                st.video_stop.take()
+            } else {
+                None
+            }
         };
         if let Some(stop) = stop {
             stop.store(true, Ordering::Relaxed);
         }
-        self.emit(SessionEvent::Status { status, sas, reason: reason.map(str::to_string), code });
+        self.emit(SessionEvent::Status {
+            status,
+            sas,
+            reason: reason.map(str::to_string),
+            code,
+        });
         self.notify_app();
     }
 
@@ -234,7 +279,9 @@ impl Session {
             CloseCode::WrongPassword => "The password is not correct.",
             CloseCode::LockedOut => "Too many wrong passwords. Try again later.",
             CloseCode::Denied => "The remote user declined the connection.",
-            CloseCode::PasswordRequired => "This computer only accepts connections with a password.",
+            CloseCode::PasswordRequired => {
+                "This computer only accepts connections with a password."
+            }
             CloseCode::HostKeyChanged => "The identity of the remote computer has changed.",
             CloseCode::ClosedByMe => "You ended the session.",
             CloseCode::ClosedByHost => "The remote user ended the session.",
@@ -254,8 +301,17 @@ impl Session {
     fn stop_all(&self) {
         let (flow, tasks, stop, transfers) = {
             let mut st = self.st.lock();
-            let transfers: Vec<_> = st.transfers.values_mut().filter_map(|t| t.task.take()).collect();
-            (st.flow.take(), std::mem::take(&mut st.tasks), st.video_stop.take(), transfers)
+            let transfers: Vec<_> = st
+                .transfers
+                .values_mut()
+                .filter_map(|t| t.task.take())
+                .collect();
+            (
+                st.flow.take(),
+                std::mem::take(&mut st.tasks),
+                st.video_stop.take(),
+                transfers,
+            )
         };
         if let Some(flow) = flow {
             flow.abort();
@@ -291,7 +347,11 @@ impl Session {
             let st = self.st.lock();
             (st.password.clone(), st.stored_password, st.wrong_tries)
         };
-        let key_accepted = self.inner.upgrade().map(|i| i.host_key_accepted(&self.device_id)).unwrap_or(false);
+        let key_accepted = self
+            .inner
+            .upgrade()
+            .map(|i| i.host_key_accepted(&self.device_id))
+            .unwrap_or(false);
         match digit {
             1 => {
                 if tries >= MAX_WRONG_TRIES {
@@ -308,7 +368,11 @@ impl Session {
                             st.wrong_tries += 1;
                             st.wrong_tries
                         };
-                        self.close(if tries >= MAX_WRONG_TRIES { CloseCode::LockedOut } else { CloseCode::WrongPassword });
+                        self.close(if tries >= MAX_WRONG_TRIES {
+                            CloseCode::LockedOut
+                        } else {
+                            CloseCode::WrongPassword
+                        });
                     }
                 }
             }
@@ -344,7 +408,11 @@ impl Session {
             let mut st = self.st.lock();
             st.auth_mode = auth_mode;
             let display_id = self.shared.ctl.lock().display.id;
-            let display = displays.iter().find(|d| d.id == display_id).cloned().unwrap_or_else(|| displays[0].clone());
+            let display = displays
+                .iter()
+                .find(|d| d.id == display_id)
+                .cloned()
+                .unwrap_or_else(|| displays[0].clone());
             st.host = Some(HostEvent {
                 name: self.profile.name.clone(),
                 os: self.profile.os,
@@ -355,7 +423,12 @@ impl Session {
                 auth_mode,
                 fingerprint: fingerprint.clone(),
             });
-            st.video = Some(VideoConfig { display: display.id, width: display.width, height: display.height, codec: VideoCodec::H264 });
+            st.video = Some(VideoConfig {
+                display: display.id,
+                width: display.width,
+                height: display.height,
+                codec: VideoCodec::H264,
+            });
             st.remember && (st.password.is_some() || st.stored_password)
         };
 
@@ -363,7 +436,12 @@ impl Session {
         self.set_status(SessionStatus::Connected, None, None, None);
         self.send_cursor_events();
         if let Some(inner) = self.inner.upgrade() {
-            inner.record_connection(&self.device_id, &self.profile, &fingerprint, remember_password);
+            inner.record_connection(
+                &self.device_id,
+                &self.profile,
+                &fingerprint,
+                remember_password,
+            );
         }
         self.start_video();
     }
@@ -395,7 +473,11 @@ impl Session {
         });
         self.emit(SessionEvent::CursorRef { id: 1 });
         let (x, y) = self.shared.ctl.lock().cursor;
-        self.emit(SessionEvent::CursorPos { x, y, visible: true });
+        self.emit(SessionEvent::CursorPos {
+            x,
+            y,
+            visible: true,
+        });
     }
 
     fn start_video(&self) {
@@ -417,7 +499,10 @@ impl Session {
         let shared = self.shared.clone();
         let encoder = self.profile.encoder();
         let spawned = std::thread::Builder::new()
-            .name(format!("rc-mock-video-{}", &self.id[..6.min(self.id.len())]))
+            .name(format!(
+                "rc-mock-video-{}",
+                &self.id[..6.min(self.id.len())]
+            ))
             .spawn(move || video_loop(shared, stop, encoder));
         if let Err(e) = spawned {
             tracing::error!("could not start the video thread: {e}");
@@ -435,6 +520,8 @@ impl Session {
             sas: st.sas.clone(),
             host: st.host.clone(),
             video: st.video.clone(),
+            code: st.code,
+            reason: st.reason.clone(),
         };
         if st.status == SessionStatus::Connected {
             let this = self.clone();
@@ -467,7 +554,12 @@ impl Session {
     /// The relay went away: connected sessions wait for it.
     pub fn pause_for_relay(&self) {
         if self.status() == SessionStatus::Connected {
-            self.set_status(SessionStatus::Reconnecting, None, None, Some("Reconnecting to the relay server..."));
+            self.set_status(
+                SessionStatus::Reconnecting,
+                None,
+                None,
+                Some("Reconnecting to the relay server..."),
+            );
         }
     }
 
@@ -497,7 +589,10 @@ impl Session {
                             moved = Some(ctl.cursor);
                         }
                     }
-                    InputEvent::Button { button: MouseButton::Left, down: true } => {
+                    InputEvent::Button {
+                        button: MouseButton::Left,
+                        down: true,
+                    } => {
                         let (x, y) = ctl.cursor;
                         let color = ctl.dots.len() as u8;
                         ctl.dots.push(Dot { x, y, color });
@@ -517,7 +612,11 @@ impl Session {
             }
         }
         if let Some((x, y)) = moved {
-            self.emit(SessionEvent::CursorPos { x, y, visible: true });
+            self.emit(SessionEvent::CursorPos {
+                x,
+                y,
+                visible: true,
+            });
         }
     }
 
@@ -530,14 +629,20 @@ impl Session {
             return Ok(());
         }
         if self.status() != SessionStatus::Connected {
-            return Err(BackendError::invalid_argument("The session is not connected"));
+            return Err(BackendError::invalid_argument(
+                "The session is not connected",
+            ));
         }
         match command {
             SessionCommand::SelectDisplay { id } => self.select_display(id),
             SessionCommand::Quality { quality, max_fps } => {
                 let mut ctl = self.shared.ctl.lock();
                 ctl.quality = quality;
-                ctl.fps = if max_fps == 0 { target_fps(quality) } else { max_fps.clamp(1, 60) };
+                ctl.fps = if max_fps == 0 {
+                    target_fps(quality)
+                } else {
+                    max_fps.clamp(1, 60)
+                };
                 Ok(())
             }
             SessionCommand::Keyframe => {
@@ -556,7 +661,10 @@ impl Session {
                     let shared = self.shared.clone();
                     self.track(spawn(async move {
                         tokio::time::sleep(ms(2000)).await;
-                        shared.emit(SessionEvent::Clipboard { direction: ClipboardDirection::Received, kind: ClipboardKind::Text });
+                        shared.emit(SessionEvent::Clipboard {
+                            direction: ClipboardDirection::Received,
+                            kind: ClipboardKind::Text,
+                        });
                     }));
                 }
                 Ok(())
@@ -568,8 +676,18 @@ impl Session {
                 self.track(spawn(async move {
                     tokio::time::sleep(ms(150)).await;
                     let event = match files::list(os, &path) {
-                        Ok((path, entries)) => SessionEvent::DirListing { req, path, entries, error: None },
-                        Err(error) => SessionEvent::DirListing { req, path, entries: Vec::new(), error: Some(error) },
+                        Ok((path, entries)) => SessionEvent::DirListing {
+                            req,
+                            path,
+                            entries,
+                            error: None,
+                        },
+                        Err(error) => SessionEvent::DirListing {
+                            req,
+                            path,
+                            entries: Vec::new(),
+                            error: Some(error),
+                        },
                     };
                     shared.emit(event);
                 }));
@@ -598,7 +716,12 @@ impl Session {
             .into_iter()
             .find(|d| d.id == id)
             .ok_or_else(|| BackendError::invalid_argument(format!("Unknown display {id}")))?;
-        let config = VideoConfig { display: id, width: display.width, height: display.height, codec: VideoCodec::H264 };
+        let config = VideoConfig {
+            display: id,
+            width: display.width,
+            height: display.height,
+            codec: VideoCodec::H264,
+        };
         {
             let mut st = self.st.lock();
             st.video = Some(config.clone());
@@ -620,7 +743,11 @@ impl Session {
         if text.is_empty() {
             return Err(BackendError::invalid_argument("The message is empty"));
         }
-        self.emit(SessionEvent::Chat { from: ChatFrom::Me, text, ts: now_ms() });
+        self.emit(SessionEvent::Chat {
+            from: ChatFrom::Me,
+            text,
+            ts: now_ms(),
+        });
         let reply = {
             let mut st = self.st.lock();
             st.replies += 1;
@@ -629,17 +756,42 @@ impl Session {
         let shared = self.shared.clone();
         self.track(spawn(async move {
             tokio::time::sleep(ms(1500)).await;
-            shared.emit(SessionEvent::Chat { from: ChatFrom::Peer, text: reply.to_string(), ts: now_ms() });
+            shared.emit(SessionEvent::Chat {
+                from: ChatFrom::Peer,
+                text: reply.to_string(),
+                ts: now_ms(),
+            });
         }));
         Ok(())
     }
 
-    fn new_transfer(&self, name: String, size: u64, direction: TransferDirection, path: Option<String>) -> FileTransfer {
+    fn new_transfer(
+        &self,
+        name: String,
+        size: u64,
+        direction: TransferDirection,
+        path: Option<String>,
+    ) -> FileTransfer {
         let mut st = self.st.lock();
         let id = st.next_transfer;
         st.next_transfer += 1;
-        let transfer = FileTransfer { id, name, size, transferred: 0, direction, status: TransferStatus::Waiting, path, error: None };
-        st.transfers.insert(id, Transfer { state: transfer.clone(), task: None });
+        let transfer = FileTransfer {
+            id,
+            name,
+            size,
+            transferred: 0,
+            direction,
+            status: TransferStatus::Waiting,
+            path,
+            error: None,
+        };
+        st.transfers.insert(
+            id,
+            Transfer {
+                state: transfer.clone(),
+                task: None,
+            },
+        );
         transfer
     }
 
@@ -647,7 +799,9 @@ impl Session {
         if let Some(t) = self.st.lock().transfers.get_mut(&transfer.id) {
             t.state = transfer.clone();
         }
-        self.emit(SessionEvent::File { transfer: transfer.clone() });
+        self.emit(SessionEvent::File {
+            transfer: transfer.clone(),
+        });
     }
 
     fn fail_transfer(&self, mut transfer: FileTransfer, error: String) {
@@ -662,28 +816,46 @@ impl Session {
 
     fn fetch_file(self: &Arc<Self>, path: String, save_dir: Option<String>) {
         let os = self.profile.os;
-        let fallback_name = path.rsplit(['/', '\\']).next().unwrap_or("file").to_string();
+        let fallback_name = path
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("file")
+            .to_string();
         let info = files::file_info(os, &path);
-        let name = info.as_ref().map(|(n, _)| n.clone()).unwrap_or(fallback_name);
+        let name = info
+            .as_ref()
+            .map(|(n, _)| n.clone())
+            .unwrap_or(fallback_name);
         let dir = save_dir
             .map(std::path::PathBuf::from)
             .or_else(dirs::download_dir)
             .or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))
             .unwrap_or_default();
         let dest = dir.join(&name).to_string_lossy().into_owned();
-        let transfer = self.new_transfer(name, info.as_ref().map(|(_, s)| *s).unwrap_or(0), TransferDirection::Download, Some(dest));
+        let transfer = self.new_transfer(
+            name,
+            info.as_ref().map(|(_, s)| *s).unwrap_or(0),
+            TransferDirection::Download,
+            Some(dest),
+        );
         if !self.files_allowed() {
-            return self.fail_transfer(transfer, "File transfer is not allowed in this session".into());
+            return self.fail_transfer(
+                transfer,
+                "File transfer is not allowed in this session".into(),
+            );
         }
         match info {
-            Ok((_, size)) => self.run_transfer(transfer, Duration::from_millis(3000).max(ms(size / 40_000))),
+            Ok((_, size)) => {
+                self.run_transfer(transfer, Duration::from_millis(3000).max(ms(size / 40_000)))
+            }
             Err(e) => self.fail_transfer(transfer, e),
         }
     }
 
     fn send_files(self: &Arc<Self>, paths: Vec<String>, dest_dir: Option<String>) {
         let os = self.profile.os;
-        let dest_dir = dest_dir.unwrap_or_else(|| files::join(os, &files::home_dir(os), "Downloads"));
+        let dest_dir =
+            dest_dir.unwrap_or_else(|| files::join(os, &files::home_dir(os), "Downloads"));
         let this = self.clone();
         self.track(spawn(async move {
             for path in paths {
@@ -693,13 +865,23 @@ impl Session {
                     .unwrap_or_else(|| path.clone());
                 let meta = tokio::fs::metadata(&path).await;
                 let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-                let transfer = this.new_transfer(name.clone(), size, TransferDirection::Upload, Some(files::join(os, &dest_dir, &name)));
+                let transfer = this.new_transfer(
+                    name.clone(),
+                    size,
+                    TransferDirection::Upload,
+                    Some(files::join(os, &dest_dir, &name)),
+                );
                 if !this.files_allowed() {
-                    this.fail_transfer(transfer, "File transfer is not allowed in this session".into());
+                    this.fail_transfer(
+                        transfer,
+                        "File transfer is not allowed in this session".into(),
+                    );
                     continue;
                 }
                 match meta {
-                    Ok(m) if m.is_dir() => this.fail_transfer(transfer, "Folders can't be sent yet".into()),
+                    Ok(m) if m.is_dir() => {
+                        this.fail_transfer(transfer, "Folders can't be sent yet".into())
+                    }
                     Ok(_) => this.run_transfer(transfer, ms((size / 20_000).max(300))),
                     Err(_) => this.fail_transfer(transfer, "The file could not be read".into()),
                 }
@@ -736,7 +918,10 @@ impl Session {
         let cancelled = {
             let mut st = self.st.lock();
             st.transfers.get_mut(&id).and_then(|t| {
-                if matches!(t.state.status, TransferStatus::Waiting | TransferStatus::Active) {
+                if matches!(
+                    t.state.status,
+                    TransferStatus::Waiting | TransferStatus::Active
+                ) {
                     if let Some(task) = t.task.take() {
                         task.abort();
                     }
@@ -767,8 +952,19 @@ fn printable(code: &str) -> bool {
         || (code.starts_with("Numpad") && code.len() == 7)
         || matches!(
             code,
-            "Space" | "Minus" | "Equal" | "BracketLeft" | "BracketRight" | "Backslash" | "Semicolon" | "Quote" | "Comma"
-                | "Period" | "Slash" | "Backquote" | "IntlBackslash"
+            "Space"
+                | "Minus"
+                | "Equal"
+                | "BracketLeft"
+                | "BracketRight"
+                | "Backslash"
+                | "Semicolon"
+                | "Quote"
+                | "Comma"
+                | "Period"
+                | "Slash"
+                | "Backquote"
+                | "IntlBackslash"
         )
 }
 
@@ -782,12 +978,28 @@ fn video_loop(shared: Arc<Shared>, stop: Arc<AtomicBool>, encoder_name: &'static
     let mut scene: Option<Scene> = None;
     let mut encoder: Option<H264TestEncoder> = None;
     let mut last_native: Option<(Instant, I420)> = None;
-    let mut stats = StatsWindow { since: Instant::now(), frames: 0, rtt: 14.0 };
+    let mut stats = StatsWindow {
+        since: Instant::now(),
+        frames: 0,
+        rtt: 14.0,
+    };
     let mut rng = rand::thread_rng();
 
     while !stop.load(Ordering::Relaxed) {
         let tick = Instant::now();
-        let (display, force_key, native, fps, quality, dots, typed, idle, cursor, connected_at, lan_after) = {
+        let (
+            display,
+            force_key,
+            native,
+            fps,
+            quality,
+            dots,
+            typed,
+            idle,
+            cursor,
+            connected_at,
+            lan_after,
+        ) = {
             let mut ctl = shared.ctl.lock();
             let force = std::mem::take(&mut ctl.force_key);
             (
@@ -810,14 +1022,23 @@ fn video_loop(shared: Arc<Shared>, stop: Arc<AtomicBool>, encoder_name: &'static
             encoder = Some(H264TestEncoder::new(display.0, display.1));
             last_native = None;
         }
-        let (Some(scene), Some(encoder)) = (scene.as_mut(), encoder.as_mut()) else { break };
+        let (Some(scene), Some(encoder)) = (scene.as_mut(), encoder.as_mut()) else {
+            break;
+        };
 
         if idle > Duration::from_secs(5) {
             let t = shared.started.elapsed().as_secs_f64();
             let target = (0.5 + 0.32 * (t * 0.31).sin(), 0.5 + 0.26 * (t * 0.47).sin());
-            let next = (cursor.0 + (target.0 - cursor.0) * 0.04, cursor.1 + (target.1 - cursor.1) * 0.04);
+            let next = (
+                cursor.0 + (target.0 - cursor.0) * 0.04,
+                cursor.1 + (target.1 - cursor.1) * 0.04,
+            );
             shared.ctl.lock().cursor = next;
-            shared.emit(SessionEvent::CursorPos { x: next.0, y: next.1, visible: true });
+            shared.emit(SessionEvent::CursorPos {
+                x: next.0,
+                y: next.1,
+                visible: true,
+            });
         }
 
         let clock = {
@@ -826,12 +1047,23 @@ fn video_loop(shared: Arc<Shared>, stop: Arc<AtomicBool>, encoder_name: &'static
             (now.hour(), now.minute(), now.second())
         };
         let t = connected_at.elapsed().as_secs_f64();
-        let frame = scene.render(&SceneInput { t, clock, dots: &dots, typed });
+        let frame = scene.render(&SceneInput {
+            t,
+            clock,
+            dots: &dots,
+            typed,
+        });
         let ts_us = shared.started.elapsed().as_micros() as u64;
 
         if native {
-            let due = last_native.as_ref().map(|(at, _)| at.elapsed() >= ms(66)).unwrap_or(true);
-            let changed = last_native.as_ref().map(|(_, prev)| prev != frame).unwrap_or(true);
+            let due = last_native
+                .as_ref()
+                .map(|(at, _)| at.elapsed() >= ms(66))
+                .unwrap_or(true);
+            let changed = last_native
+                .as_ref()
+                .map(|(_, prev)| prev != frame)
+                .unwrap_or(true);
             if due && (changed || force_key) {
                 let seq = shared.seq.fetch_add(1, Ordering::Relaxed);
                 shared.video(video::i420_packet(seq, ts_us, frame));

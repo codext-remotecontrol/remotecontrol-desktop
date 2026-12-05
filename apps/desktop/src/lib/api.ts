@@ -100,6 +100,8 @@ export const api = {
   hostChat: (sessionId: string, text: string) => call<void>('host_chat', { sessionId, text }),
 
   debugAction: (action: DebugAction) => call<void>('debug_action', { action }),
+  uiReady: () => call<void>('ui_ready').catch(() => {}),
+  logMetric: (name: string, ms: number) => call<void>('log_metric', { name, ms }).catch(() => {}),
 }
 
 export function lateUnlisten(pending: Promise<() => void>): () => void {

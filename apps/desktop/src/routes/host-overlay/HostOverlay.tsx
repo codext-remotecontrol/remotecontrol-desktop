@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ChevronUp, MessageCircle, Pause, Play, Send } from 'lucide-react'
+import { AlertTriangle, ChevronUp, MessageCircle, Pause, Play, Send, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { api, lateUnlisten, listen } from '@/lib/api'
-import { formatDuration } from '@/lib/format'
+import { formatDuration, safeText } from '@/lib/format'
 import { forceDark } from '@/lib/prefs'
-import { resizeCentered, setWindowTitle } from '@/lib/platform'
+import { hideWindow, resizeCentered, setWindowTitle } from '@/lib/platform'
 import { useApp, useT } from '@/lib/store'
 import type { ChatMessage, HostSession } from '@/lib/types'
 import { cn } from '@/lib/utils'
@@ -16,10 +16,12 @@ const EXPANDED = { width: 600, height: 420 }
 export default function HostOverlay() {
   const t = useT()
   const sessions = useApp((s) => s.state?.hostSessions ?? NO_SESSIONS)
+  const earlierError = useApp((s) => s.state?.hostError?.message ?? null)
   const [now, setNow] = useState(Date.now())
   const [expanded, setExpanded] = useState(false)
   const [chat, setChat] = useState<Record<string, ChatMessage[]>>({})
   const [unread, setUnread] = useState(0)
+  const [error, setError] = useState<string | null>(null)
   const expandedRef = useRef(expanded)
   expandedRef.current = expanded
 
@@ -44,9 +46,16 @@ export default function HostOverlay() {
         if (m.from === 'peer' && !expandedRef.current) setUnread((n) => n + 1)
       }),
     )
+    const offError = lateUnlisten(
+      listen('host-error', (e) => {
+        setError(e.message)
+        setExpanded(false)
+      }),
+    )
     return () => {
       clearInterval(id)
       off()
+      offError()
     }
   }, [])
 
@@ -57,13 +66,36 @@ export default function HostOverlay() {
   }, [expanded])
 
   const primary: HostSession | undefined = sessions[sessions.length - 1]
+  const shownError = error ?? earlierError
+  if (shownError && !primary) {
+    return (
+      <div className="flex h-full w-full flex-col items-center px-2 pt-2 text-white">
+        <motion.div
+          role="alert"
+          initial={{ y: -10, opacity: 0 }}
+          animate={{ y: 0, opacity: 1 }}
+          className="flex h-11 max-w-full items-center gap-2.5 rounded-full py-1 pr-1 pl-3.5 material-solid-dark"
+        >
+          <AlertTriangle className="size-4 shrink-0 text-[#ffb340]" />
+          <span className="min-w-0 truncate text-[13px] font-medium" title={shownError}>
+            {/screen recording/i.test(shownError) ? t('overlay.errorScreen') : t('overlay.error', { message: shownError })}
+          </span>
+          <PillButton label={t('common.close')} onClick={() => void hideWindow()}>
+            <X className="size-4" />
+          </PillButton>
+        </motion.div>
+      </div>
+    )
+  }
   if (!primary) return null
 
   const many = sessions.length > 1
   const anyControl = sessions.some((s) => s.permissions.control)
   const label = many
     ? t('overlay.many', { n: sessions.length })
-    : t(primary.permissions.control ? 'overlay.controlling' : 'overlay.viewing', { name: primary.viewerName })
+    : t(primary.permissions.control ? 'overlay.controlling' : 'overlay.viewing', {
+        name: safeText(primary.viewerName, 40),
+      })
   const elapsed = formatDuration(now - Math.min(...sessions.map((s) => s.startedAt)))
 
   const togglePause = () => {

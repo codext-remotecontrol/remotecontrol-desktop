@@ -45,6 +45,20 @@ export function formatBitrate(kbps: number, locale: Locale): string {
   return `${Math.round(kbps)} kbit/s`
 }
 
+const UNSAFE_CHARS = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]/g
+
+/** Text from the other side: no control or bidi override characters, collapsed spaces, limited length. */
+export function safeText(text: string, max: number): string {
+  const cleaned = text.replace(/\s+/g, ' ').replace(UNSAFE_CHARS, '').trim()
+  const chars = Array.from(cleaned)
+  return chars.length > max ? `${chars.slice(0, max).join('')}\u2026` : cleaned || '?'
+}
+
+export function formatRtt(ms: number): string {
+  if (!ms) return '- ms'
+  return ms < 10 ? `${ms.toFixed(1)} ms` : `${Math.round(ms)} ms`
+}
+
 export function formatDateTime(ts: number, locale: Locale): string {
   return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(ts)
 }

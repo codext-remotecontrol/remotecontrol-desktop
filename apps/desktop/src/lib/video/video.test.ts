@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildH264Packet, buildI420Packet, parseVideoPacket, PacketError } from './header'
+import { buildH264Packet, buildI420Packet, buildOpusPacket, parseVideoPacket, PacketError } from './header'
 import { hasKeyFrame, splitAnnexB } from './annexb'
 import { codecString, parseSps, removeEmulationPrevention } from './sps'
 
@@ -85,6 +85,15 @@ describe('video channel header', () => {
     expect(parsed.y.length).toBe(15)
     expect(parsed.u.length).toBe(6)
     expect(parsed.v[0]).toBe(129)
+  })
+
+  it('parses Opus audio packets', () => {
+    const pkt = buildOpusPacket(9, 20_000, new Uint8Array([0xfc, 1, 2]))
+    expect([...pkt.subarray(4, 8)]).toEqual([4, 0, 0, 0])
+    const parsed = parseVideoPacket(pkt)
+    expect(parsed).toMatchObject({ kind: 'opus', seq: 9, tsUs: 20_000 })
+    if (parsed.kind !== 'opus') throw new Error('kind')
+    expect([...parsed.data]).toEqual([0xfc, 1, 2])
   })
 
   it('rejects truncated packets', () => {
