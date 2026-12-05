@@ -112,6 +112,14 @@ async fn direct_switch_keeps_message_order() {
     assert!(frames.len() > 5, "{}", frames.len());
     assert!(frames.windows(2).all(|w| w[1] == w[0] + 1), "{frames:?}");
     wait_path(&mut v, PathKind::Lan).await;
+    // the listener lives only as long as a session needs it
+    assert!(host.service.direct_listening());
+    v.session.disconnect();
+    wait_closed(&mut v).await;
+    let svc = host.service.clone();
+    wait_until(T, move || svc.sessions().is_empty()).await;
+    let svc = host.service.clone();
+    wait_until(T, move || !svc.direct_listening()).await;
     host.service.shutdown().await;
 }
 

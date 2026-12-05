@@ -259,7 +259,8 @@ pub(crate) struct HostInner {
     declined: Mutex<HashMap<[u8; 32], Instant>>,
     known_viewers: KnownViewers,
     lockout: Mutex<Lockout>,
-    listener: Mutex<Option<Arc<DirectListener>>>,
+    /// Held by the sessions; gone (all sockets closed) when none is left.
+    listener: Mutex<std::sync::Weak<DirectListener>>,
     reconnect: Notify,
     cancel: CancellationToken,
 }
@@ -308,20 +309,26 @@ impl HostInner {
         Ok(())
     }
 
-    /// The shared direct listener, bound on first use.
+    /// The shared direct listener, created on first use.
     pub fn direct_listener(&self) -> Option<Arc<DirectListener>> {
         let cfg = self.cfg.lock().direct.clone();
         if !cfg.enabled {
             return None;
         }
         let mut l = self.listener.lock();
-        if l.is_none() {
-            match DirectListener::bind(cfg.port) {
-                Ok(listener) => *l = Some(Arc::new(listener)),
-                Err(e) => tracing::warn!("direct connections unavailable: {e}"),
-            }
+        if let Some(listener) = l.upgrade() {
+            return Some(listener);
         }
-        l.clone()
+        let listener = Arc::new(DirectListener::new(cfg.port));
+        *l = Arc::downgrade(&listener);
+        Some(listener)
+    }
+
+    fn close_listener(&self) {
+        let old = std::mem::take(&mut *self.listener.lock());
+        if let Some(l) = old.upgrade() {
+            l.close();
+        }
     }
 
     pub fn update_session(&self, info: &HostSession) {
@@ -372,7 +379,7 @@ impl HostService {
             declined: Mutex::default(),
             known_viewers,
             lockout: Mutex::default(),
-            listener: Mutex::new(None),
+            listener: Mutex::default(),
             reconnect: Notify::new(),
             cancel: CancellationToken::new(),
         });
@@ -423,7 +430,7 @@ impl HostService {
             (reconnect, otp_toggle, direct_change)
         };
         if direct_change {
-            *self.inner.listener.lock() = None;
+            self.inner.close_listener();
         }
         if otp_toggle {
             *self.inner.otp.lock() = cfg
@@ -561,8 +568,14 @@ impl HostService {
         while !self.inner.sessions.lock().is_empty() && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        *self.inner.listener.lock() = None;
+        self.inner.close_listener();
         self.inner.set_relay(RelayState::Offline, None);
+    }
+
+    /// Whether the direct listener is open (tests).
+    #[doc(hidden)]
+    pub fn direct_listening(&self) -> bool {
+        self.inner.listener.lock().strong_count() > 0
     }
 
     #[doc(hidden)]

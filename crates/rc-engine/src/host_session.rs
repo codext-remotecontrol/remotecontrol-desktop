@@ -333,7 +333,7 @@ pub(crate) async fn run(
                 }
             }
             tokio::time::sleep(direct.offer_delay).await;
-            let addrs = listener2.candidates(&ips);
+            let addrs = listener2.listen_on(&ips);
             if !addrs.is_empty() {
                 outbox2.send(Msg::Candidates { addrs }).await;
             }
