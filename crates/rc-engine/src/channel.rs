@@ -280,7 +280,7 @@ pub(crate) fn spawn(
         stats: stats.clone(),
         started: now,
         last_rx: now,
-        last_ping: now,
+        last_ping: now.checked_sub(PING_EVERY).unwrap_or(now),
         srtt_us: 0,
         bad_packets: 0,
         first_packet,
@@ -687,7 +687,9 @@ impl Receiver {
         let _ = self.events.send(ev);
     }
 
-    fn emit_path(&self, fallback: bool) {
+    /// Reports a path change; the RTT estimate starts over on the new path.
+    fn emit_path(&mut self, fallback: bool) {
+        self.srtt_us = 0;
         let recv = self.recv_kind();
         self.stats.recv_path.store(recv.code(), Ordering::Relaxed);
         self.deliver(ChannelEvent::Path {

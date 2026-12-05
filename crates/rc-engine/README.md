@@ -156,6 +156,15 @@ only with the files permission.
 
 ## Tests
 
-`cargo test -p rc-engine` runs unit tests plus end-to-end tests over a small in-test relay
-(`tests/common/relay.rs`, PROTOCOL.md section 1) with synthetic media: `auth`, `video_input`, `files_chat`,
-`paths`, `lifecycle`, `measure` (prints frame rate and capture-to-viewer latency with `--nocapture`).
+`cargo test -p rc-engine` runs unit tests plus end-to-end tests with synthetic media over a small in-test relay
+(`tests/common/relay.rs`, PROTOCOL.md section 1): `auth`, `video_input`, `files_chat`, `paths`, `lifecycle`,
+`measure` (prints frame rate and capture-to-viewer latency with `--nocapture`). `with_rc_relay` runs the main
+scenarios against the real relay server (`crates/rc-relay`) in-process. `cargo test -p rc-cli` runs the `rc-cli`
+binary against both relays.
+
+Live check against the production relay:
+
+```sh
+rc-cli host --synthetic --password pw &           # prints ID and one-time password
+rc-cli connect <id> --password pw --frames 300 --synthetic [--no-direct]
+```
