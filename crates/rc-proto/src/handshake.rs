@@ -242,10 +242,8 @@ impl ViewerHandshake {
         if !keys::verify(&sh.host_key, &sig_message(&th), &sh.sig) {
             return Err(Error::BadSignature);
         }
-        if let Some(pinned) = pinned_host_key {
-            if pinned != sh.host_key {
-                return Err(Error::HostKeyChanged);
-            }
+        if pinned_host_key.is_some_and(|pinned| pinned != sh.host_key) {
+            return Err(Error::HostKeyChanged);
         }
         let dh = dh(self.eph, &sh.eph)?;
         let base = prk(&th, &dh, None);
@@ -411,11 +409,11 @@ impl HostPending {
             return Ok(HostAuthOutcome::NeedsApproval { keys: self.approval.clone() });
         }
         for (slot, (expected, keys)) in self.proofs.iter().zip(&self.slots).enumerate() {
-            if let (Some(expected), Some(keys), Some(given)) = (expected, keys, auth.proofs.get(slot)) {
-                if constant_time_eq(expected, given) {
-                    let slot = if slot == 0 { PasswordSlot::OneTime } else { PasswordSlot::Permanent };
-                    return Ok(HostAuthOutcome::Password { slot, keys: keys.clone() });
-                }
+            if let (Some(expected), Some(keys), Some(given)) = (expected, keys, auth.proofs.get(slot))
+                && constant_time_eq(expected, given)
+            {
+                let slot = if slot == 0 { PasswordSlot::OneTime } else { PasswordSlot::Permanent };
+                return Ok(HostAuthOutcome::Password { slot, keys: keys.clone() });
             }
         }
         Ok(HostAuthOutcome::WrongPassword)
