@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect } from 'react'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { Toaster } from '@/components/toast'
 import { bootstrap } from '@/lib/store'
+import { api } from '@/lib/api'
 import { useRoute } from './router'
 import { MainWindow } from './routes/main/MainWindow'
 
@@ -12,7 +13,7 @@ const HostOverlay = lazy(() => import('./routes/host-overlay/HostOverlay'))
 export function App() {
   const route = useRoute()
   useEffect(() => {
-    void bootstrap()
+    void bootstrap().then(() => requestAnimationFrame(() => void api.uiReady()))
   }, [])
   return (
     <TooltipProvider>

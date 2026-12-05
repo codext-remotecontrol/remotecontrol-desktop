@@ -45,6 +45,11 @@ export function formatBitrate(kbps: number, locale: Locale): string {
   return `${Math.round(kbps)} kbit/s`
 }
 
+export function formatRtt(ms: number): string {
+  if (!ms) return '- ms'
+  return ms < 10 ? `${ms.toFixed(1)} ms` : `${Math.round(ms)} ms`
+}
+
 export function formatDateTime(ts: number, locale: Locale): string {
   return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(ts)
 }

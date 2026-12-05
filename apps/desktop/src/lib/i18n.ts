@@ -194,6 +194,8 @@ const en = {
 
   'session.connecting': 'Connecting to {name}',
   'session.handshaking': 'Securing the connection',
+  'session.waitingPicture': 'Waiting for the picture',
+  'session.connectedTo': 'Connected to {name}',
   'session.reconnecting': 'Reconnecting',
   'session.awaitingTitle': 'Waiting for approval',
   'session.awaitingBody': 'Ask them to confirm this code on their screen.',
@@ -276,6 +278,7 @@ const en = {
   'stats.decoderNative': 'Native',
   'stats.encryption': 'Encryption',
   'stats.encryptionValue': 'End-to-end',
+  'stats.firstPicture': 'Time to first picture',
 
   'kb.title': 'Keyboard',
   'kb.body': 'While the remote screen is focused, every key and shortcut goes to {name}.',
@@ -556,6 +559,8 @@ const de: Record<MessageKey, string> = {
 
   'session.connecting': 'Verbinde mit {name}',
   'session.handshaking': 'Verbindung wird abgesichert',
+  'session.waitingPicture': 'Warten auf das Bild',
+  'session.connectedTo': 'Verbunden mit {name}',
   'session.reconnecting': 'Verbindung wird wiederhergestellt',
   'session.awaitingTitle': 'Warten auf Bestätigung',
   'session.awaitingBody': 'Bitten Sie die Person, diesen Code auf ihrem Bildschirm zu bestätigen.',
@@ -638,6 +643,7 @@ const de: Record<MessageKey, string> = {
   'stats.decoderNative': 'Nativ',
   'stats.encryption': 'Verschlüsselung',
   'stats.encryptionValue': 'Ende-zu-Ende',
+  'stats.firstPicture': 'Zeit bis zum ersten Bild',
 
   'kb.title': 'Tastatur',
   'kb.body': 'Solange der entfernte Bildschirm fokussiert ist, gehen alle Tasten und Kurzbefehle an {name}.',

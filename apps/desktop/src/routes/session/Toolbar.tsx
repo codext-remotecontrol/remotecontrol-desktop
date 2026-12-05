@@ -29,7 +29,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Kbd, Segmented } from '@/components/common'
-import { formatBitrate } from '@/lib/format'
+import { formatBitrate, formatRtt } from '@/lib/format'
 import { formatId } from '@/lib/id'
 import { releaseComboLabel } from '@/lib/input/keys'
 import type { ScaleMode } from '@/lib/input/coords'
@@ -444,10 +444,11 @@ function StatsChip({ menuProps, t }: { menuProps: MenuProps; t: TFn }) {
   const video = useSession((s) => s.video)
   const locale = useApp((s) => s.locale)
   const connected = useSession((s) => s.status === 'connected')
+  const timeToPicture = useSession((s) => s.timeToPicture)
   if (!connected || !stats) return null
   const fps = stats.fps
   const rows: [string, ReactNode][] = [
-    [t('stats.latency'), `${stats.rttMs} ms`],
+    [t('stats.latency'), formatRtt(stats.rttMs)],
     [t('stats.fps'), `${fps} fps`],
     [t('stats.bitrate'), formatBitrate(stats.kbps, locale)],
     [t('stats.resolution'), video ? `${video.width} × ${video.height}` : '-'],
@@ -461,6 +462,9 @@ function StatsChip({ menuProps, t }: { menuProps: MenuProps; t: TFn }) {
     ],
     [t('stats.decode'), local && local.decodeMs > 0 ? `${local.decodeMs.toFixed(1)} ms` : '-'],
     [t('stats.encryption'), t('stats.encryptionValue')],
+    ...(timeToPicture
+      ? ([[t('stats.firstPicture'), `${(timeToPicture / 1000).toFixed(2)} s`]] as [string, ReactNode][])
+      : []),
   ]
   return (
     <Popover {...menuProps}>
@@ -473,7 +477,7 @@ function StatsChip({ menuProps, t }: { menuProps: MenuProps; t: TFn }) {
           >
             <span className="tabular">{fps} fps</span>
             <span className="text-white/35">·</span>
-            <span className="tabular">{stats.rttMs} ms</span>
+            <span className="tabular">{formatRtt(stats.rttMs)}</span>
             <span
               className={cn(
                 'rounded-[5px] px-1.5 py-px text-[10px] font-semibold tracking-[0.02em] uppercase',

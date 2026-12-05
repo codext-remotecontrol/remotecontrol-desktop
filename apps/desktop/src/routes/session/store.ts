@@ -37,6 +37,7 @@ export type SessionState = {
   stats?: StatsEvent
   local?: PipelineStats
   frameSize?: { width: number; height: number }
+  timeToPicture?: number
   permissions?: Permissions
   everConnected: boolean
   firstFrame: boolean

@@ -98,7 +98,16 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
       requestKeyframe: () => quiet({ t: 'keyframe' }),
       setDecodeMode: (m) => quiet({ t: 'decode-mode', mode: m }),
       onModeChange: (m) => setMode(m),
-      onFirstFrame: () => useSession.setState({ firstFrame: true }),
+      onFirstFrame: () => {
+        useSession.setState({ firstFrame: true })
+        const at = Number(localStorage.getItem('rc.connectAt') ?? 0)
+        if (at && Date.now() - at < 60_000) {
+          localStorage.removeItem('rc.connectAt')
+          const ms = Date.now() - at
+          useSession.setState({ timeToPicture: ms })
+          void api.logMetric('connect_to_first_frame', ms)
+        }
+      },
       onFrameSize: (width, height) => useSession.setState({ frameSize: { width, height } }),
       onStats: (s) => useSession.setState({ local: s }),
       onAudio: (tsUs, data) => audioRef.current?.push(tsUs, data),

@@ -21,6 +21,17 @@ use crate::types::SettingsPatch;
 
 pub const BACKGROUND_ARG: &str = "--background";
 
+static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// Time since the process started (startup measurements).
+pub fn uptime() -> std::time::Duration {
+    STARTED.get_or_init(std::time::Instant::now).elapsed()
+}
+
+pub fn launched_in_background() -> bool {
+    std::env::args().any(|a| a == BACKGROUND_ARG)
+}
+
 fn init_logging() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,remotecontrol=info,remotecontrol_lib=info"));
@@ -75,13 +86,19 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     tray::init(&handle, state, language, simulated_backend)?;
     sync_launch_at_login(&handle, backend);
 
-    if !std::env::args().any(|a| a == BACKGROUND_ARG) {
-        windows::show_main(&handle);
+    if !launched_in_background() {
+        let handle = handle.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            windows::show_main_if_hidden(&handle);
+        });
     }
+    tracing::info!(ms = uptime().as_millis() as u64, "setup done");
     Ok(())
 }
 
 pub fn run() {
+    let _ = uptime();
     init_logging();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
@@ -131,6 +148,8 @@ pub fn run() {
             commands::host_session_disconnect,
             commands::host_chat,
             commands::debug_action,
+            commands::ui_ready,
+            commands::log_metric,
         ])
         .setup(setup)
         .build(tauri::generate_context!())

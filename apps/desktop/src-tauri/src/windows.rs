@@ -30,6 +30,15 @@ fn backend(app: &AppHandle) -> Option<BackendState> {
     app.try_state::<BackendState>().map(|s| s.inner().clone())
 }
 
+static MAIN_SHOWN: AtomicBool = AtomicBool::new(false);
+
+/// Shows the main window once at launch, as soon as the UI has rendered (or after a timeout).
+pub fn show_main_if_hidden(app: &AppHandle) {
+    if !MAIN_SHOWN.swap(true, Ordering::Relaxed) {
+        show_main(app);
+    }
+}
+
 pub fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN) {
         let _ = window.unminimize();
@@ -161,6 +170,11 @@ pub fn sync_host_overlay(app: &AppHandle, show: bool) {
         }
         (false, Some(window)) => {
             let _ = window.destroy();
+        }
+        (true, Some(window)) => {
+            if !window.is_visible().unwrap_or(true) {
+                let _ = window.show();
+            }
         }
         _ => {}
     }

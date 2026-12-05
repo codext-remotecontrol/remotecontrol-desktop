@@ -201,3 +201,19 @@ pub async fn host_chat(backend: Backends<'_>, session_id: String, text: String) 
 pub async fn debug_action(backend: Backends<'_>, action: String) -> Result<()> {
     backend.debug_action(&action).await
 }
+
+/// A window finished its first render. The main window is shown only now, so it never flashes empty.
+#[tauri::command]
+pub fn ui_ready(app: AppHandle, window: tauri::WebviewWindow) {
+    let ms = crate::uptime().as_millis() as u64;
+    tracing::info!(window = window.label(), ms, "ui ready");
+    if window.label() == windows::MAIN && !crate::launched_in_background() {
+        windows::show_main_if_hidden(&app);
+    }
+}
+
+/// Timings measured in the UI (connect to first picture, decode times), for logs and diagnostics.
+#[tauri::command]
+pub fn log_metric(name: String, ms: f64) {
+    tracing::info!(%name, ms, "metric");
+}
