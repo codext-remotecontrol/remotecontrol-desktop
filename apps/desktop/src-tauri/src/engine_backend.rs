@@ -150,6 +150,11 @@ impl EngineBackend {
     /// Must run inside the tokio runtime.
     pub fn new(shell: Arc<dyn Shell>, data_dir: PathBuf) -> Result<Self, String> {
         std::fs::create_dir_all(&data_dir).map_err(|e| format!("{}: {e}", data_dir.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o700));
+        }
         remove_legacy_mock_state(&data_dir);
         let identity =
             engine::Identity::load_or_create(&data_dir).map_err(|e| format!("identity: {e}"))?;
