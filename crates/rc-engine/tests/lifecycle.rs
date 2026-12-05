@@ -347,11 +347,12 @@ async fn dropping_the_viewer_ends_the_session() {
     })
     .await;
     drop(v.session);
-    next_matching(&mut host.events, T, "ended", |e| match e {
-        HostEvent::SessionEnded { reason, .. } => Some(assert_eq!(reason, "closed-by-viewer")),
+    let reason = next_matching(&mut host.events, T, "ended", |e| match e {
+        HostEvent::SessionEnded { reason, .. } => Some(reason.clone()),
         _ => None,
     })
     .await;
+    assert_eq!(reason, "closed-by-viewer");
 
     // shutting the host down cancels a pending approval prompt
     let mut v = connect(&relay, &host.id, |_| {});
