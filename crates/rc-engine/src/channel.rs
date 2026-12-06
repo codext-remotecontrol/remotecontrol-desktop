@@ -26,6 +26,7 @@ use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::api::PathKind;
 use crate::link::{self, Link, LinkEnd, LinkEvent, LinkId, LinkTasks, PacketGroup};
+use crate::trace::{self, Stage};
 
 const RELAY: LinkId = 0;
 /// Receive path sentinel: the peer switched to a direct link we no longer have.
@@ -478,6 +479,9 @@ impl Sender {
                     match next {
                         Next::Cmd(None) => return,
                         Next::Cmd(Some(TxCmd::Urgent(m))) | Next::Msg(Some(m), _) => {
+                            if let Msg::VideoFrame { seq, .. } = &m {
+                                trace::mark(*seq, Stage::Sent, Instant::now());
+                            }
                             if let Some(group) = seal(&mut self.sealer, &m) {
                                 self.count(&group);
                                 if self.cur != RELAY && reliable(&m) {

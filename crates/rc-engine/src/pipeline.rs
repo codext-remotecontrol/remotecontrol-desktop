@@ -20,6 +20,7 @@ use rc_proto::msg::{Codec, Msg};
 use crate::api::Quality;
 use crate::channel::{ChannelStats, Outbox};
 use crate::platform::Platform;
+use crate::trace::{self, Stage};
 
 pub(crate) const MIN_WINDOW: usize = 3;
 /// Frames that may always be in flight, whatever the byte limit says, so capture and encoding overlap with
@@ -593,6 +594,7 @@ impl Pipeline {
             }
 
             let frame_timeout = Duration::from_millis(100);
+            let asked = Instant::now();
             let captured = match capturer.next(frame_timeout) {
                 Ok(c) => c,
                 Err(e) => {
@@ -689,6 +691,7 @@ impl Pipeline {
                 enc_bitrate = bitrate;
             }
             let force_key = self.state.lock().want_key;
+            let encode_start = Instant::now();
             let encoded = match encoder.encode(&frame, force_key) {
                 Ok(Some(e)) => e,
                 Ok(None) => continue,
@@ -708,6 +711,12 @@ impl Pipeline {
                 }
             }
             seq = seq.wrapping_add(1);
+            if trace::on() {
+                trace::mark(seq, Stage::Asked, asked);
+                trace::mark(seq, Stage::Glass, frame.captured_at);
+                trace::mark(seq, Stage::Captured, encode_start);
+                trace::mark(seq, Stage::Encoded, Instant::now());
+            }
             let ts_us = frame
                 .captured_at
                 .saturating_duration_since(epoch)

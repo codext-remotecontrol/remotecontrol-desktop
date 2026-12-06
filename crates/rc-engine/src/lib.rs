@@ -15,6 +15,7 @@ mod link;
 pub mod pipeline;
 pub mod platform;
 pub mod relay;
+pub mod trace;
 pub mod video;
 pub mod viewer;
 

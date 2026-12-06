@@ -26,7 +26,7 @@ use objc2_core_video::{
 use objc2_foundation::{NSArray, NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol, NSString};
 use objc2_screen_capture_kit::{
     SCContentFilter, SCFrameStatus, SCShareableContent, SCStream, SCStreamConfiguration, SCStreamDelegate,
-    SCStreamFrameInfoDirtyRects, SCStreamFrameInfoStatus, SCStreamOutput, SCStreamOutputType,
+    SCStreamFrameInfoDirtyRects, SCStreamFrameInfoDisplayTime, SCStreamFrameInfoStatus, SCStreamOutput, SCStreamOutputType,
 };
 use parking_lot::{Condvar, Mutex};
 
@@ -70,12 +70,12 @@ impl StreamSink for Shared {
         let status = frame_status(sample);
         let mut slot = self.slot.lock();
         match status {
-            Some((s, _)) if s == SCFrameStatus::Idle => slot.idle = true,
-            Some((s, dirty)) if s == SCFrameStatus::Complete => {
+            Some((s, ..)) if s == SCFrameStatus::Idle => slot.idle = true,
+            Some((s, dirty, shown)) if s == SCFrameStatus::Complete => {
                 if dirty == Some(0) {
                     slot.idle = true;
                 } else if let Some(img) = unsafe { sample.image_buffer() } {
-                    slot.frame = Some((PixelBuffer(img), Instant::now()));
+                    slot.frame = Some((PixelBuffer(img), shown.and_then(host_time_instant).unwrap_or_else(Instant::now)));
                 }
             }
             _ => return,
@@ -90,8 +90,9 @@ impl StreamSink for Shared {
     }
 }
 
-/// Frame status and the number of dirty rects (when SCK reports them) of a screen sample.
-fn frame_status(sample: &CMSampleBuffer) -> Option<(SCFrameStatus, Option<usize>)> {
+/// Frame status, the number of dirty rects and the display time (mach host time) of a screen sample, the latter two
+/// when SCK reports them.
+fn frame_status(sample: &CMSampleBuffer) -> Option<(SCFrameStatus, Option<usize>, Option<u64>)> {
     autoreleasepool(|_| {
         let attachments: CFRetained<CFArray> = unsafe { sample.sample_attachments_array(false) }?;
         // SAFETY: CFArray / CFDictionary are toll-free bridged to NSArray / NSDictionary.
@@ -103,8 +104,39 @@ fn frame_status(sample: &CMSampleBuffer) -> Option<(SCFrameStatus, Option<usize>
             .objectForKey(unsafe { SCStreamFrameInfoDirtyRects })
             .and_then(|d| d.downcast::<NSArray>().ok())
             .map(|d| d.count());
-        Some((SCFrameStatus(status.integerValue()), dirty))
+        let shown = info
+            .objectForKey(unsafe { SCStreamFrameInfoDisplayTime })
+            .and_then(|t| t.downcast::<NSNumber>().ok())
+            .map(|t| t.unsignedLongLongValue());
+        Some((SCFrameStatus(status.integerValue()), dirty, shown))
     })
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct MachTimebase {
+    numer: u32,
+    denom: u32,
+}
+
+unsafe extern "C" {
+    fn mach_absolute_time() -> u64;
+    fn mach_timebase_info(info: *mut MachTimebase) -> i32;
+}
+
+/// The `Instant` of a mach host time in the recent past (when a frame was on the glass), so the frame's age counts
+/// from there rather than from its delivery.
+fn host_time_instant(t: u64) -> Option<Instant> {
+    static TIMEBASE: LazyLock<(u64, u64)> = LazyLock::new(|| {
+        let mut tb = MachTimebase::default();
+        unsafe { mach_timebase_info(&mut tb) };
+        (tb.numer.max(1) as u64, tb.denom.max(1) as u64)
+    });
+    let (numer, denom) = *TIMEBASE;
+    let now = Instant::now();
+    let ago = unsafe { mach_absolute_time() }.checked_sub(t)? as u128 * numer as u128 / denom as u128;
+    let ago = Duration::from_nanos(u64::try_from(ago).ok()?);
+    (ago < Duration::from_secs(1)).then(|| now.checked_sub(ago)).flatten()
 }
 
 pub(super) struct OutputIvars {
