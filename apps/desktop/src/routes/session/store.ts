@@ -8,6 +8,7 @@ import type {
   Os,
   Permissions,
   Quality,
+  RecordingEvent,
   SessionEvent,
   SessionSnapshot,
   SessionStatus,
@@ -62,6 +63,7 @@ export type SessionState = {
   lockOnDisconnect: boolean
   /** Counts the host's requests for an authenticator code. */
   codePrompts: number
+  recording?: RecordingEvent
 }
 
 const LOCK_ON_DISCONNECT_KEY = 'rc.lockOnDisconnect'
@@ -176,6 +178,9 @@ export function applyEvent(e: SessionEvent): void {
       break
     case 'dir-listing':
       set({ listing: { req: e.req, path: e.path, entries: e.entries, error: e.error } })
+      break
+    case 'recording':
+      set({ recording: e })
       break
     default:
       break

@@ -517,6 +517,7 @@ class MockSession {
   private replayConnected() {
     if (this.host) this.emit(this.host)
     if (this.video) this.emit(this.video)
+    this.recordingEvent(true, true)
     if (typeof AudioEncoder !== 'undefined')
       this.emit({ type: 'audio-config', sampleRate: 48_000, channels: 2, codec: 'opus' })
     this.emit({ type: 'permissions', permissions: this.permissions })
@@ -685,6 +686,7 @@ class MockSession {
         break
       }
       case 'disconnect':
+        this.stopRecording()
         this.stop()
         this.setStatus('closed', { code: 'closed-by-me' })
         break
@@ -710,7 +712,47 @@ class MockSession {
         if (c.enabled) void this.startAudio()
         else this.stopAudio()
         break
+      case 'record':
+        if (c.enabled) this.startRecording()
+        else this.stopRecording()
+        break
     }
+  }
+
+  /** Simulated recording; `startedAt` can be moved back for screenshots. */
+  recording: { startedAt: number; path: string; timer: ReturnType<typeof setInterval> } | null = null
+
+  private recordingEvent(active: boolean, withPath: boolean) {
+    const r = this.recording
+    if (!r) return
+    const ms = Date.now() - r.startedAt
+    this.emit({
+      type: 'recording',
+      active,
+      path: withPath ? r.path : null,
+      startedAt: r.startedAt,
+      durationMs: ms,
+      bytes: ms * 310,
+      error: null,
+    })
+  }
+
+  private startRecording() {
+    if (this.recording) return
+    const d = new Date()
+    const p = (n: number) => String(n).padStart(2, '0')
+    const stamp = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}.${p(d.getMinutes())}`
+    const path = `/Users/you/Movies/RemoteControl/RemoteControl - ${this.name} - ${stamp}.mp4`
+    const timer = setInterval(() => this.recordingEvent(true, true), 1000)
+    this.recording = { startedAt: Date.now(), path, timer }
+    this.recordingEvent(true, false)
+  }
+
+  private stopRecording() {
+    if (!this.recording) return
+    clearInterval(this.recording.timer)
+    this.recordingEvent(false, true)
+    this.recording = null
   }
 
   private runTransfer(name: string, size: number, direction: FileTransfer['direction'], path?: string) {

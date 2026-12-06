@@ -186,6 +186,21 @@ await shot('session-keyboard', {
     await page.waitForTimeout(400)
   },
 })
+await shot('session-recording', {
+  ...session,
+  url: '?mock=instant#/session/demo',
+  wait: 2400,
+  run: async (page) => {
+    await revealToolbar(page)
+    await page.getByRole('button', { name: 'Start recording' }).click()
+    await page.waitForFunction(`!!${mock()}.sessions.get('demo').recording`)
+    await page.evaluate(`${mock()}.sessions.get('demo').recording.startedAt -= 42_000`)
+    await page.mouse.move(300, 30)
+    await page.waitForTimeout(1300)
+    // The dot breathes; show it at full brightness.
+    await page.evaluate(`document.getAnimations().forEach((a) => { a.currentTime = 1200; a.pause() })`)
+  },
+})
 await shot('session-disconnected', {
   ...session,
   url: '?mock=instant#/session/demo',

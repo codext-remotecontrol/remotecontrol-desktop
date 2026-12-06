@@ -635,3 +635,55 @@ fn devices_move_between_groups() {
         assert!(groups.contains(&"Office".to_string()) && groups.contains(&"Family".to_string()));
     });
 }
+
+#[test]
+fn recording_reports_its_file_and_ends_with_the_session() {
+    tauri::async_runtime::block_on(async {
+        let (backend, _) = setup();
+        let (sid, rec) = open(&backend, "200000004", Some("x")).await;
+        wait_for(&rec, "connected", 3000).await;
+        let record = |enabled| SessionCommand::Record {
+            enabled,
+            dir: Some("/tmp/rc".into()),
+        };
+        let recordings = |rec: &Recorded| -> Vec<Value> {
+            rec.events
+                .lock()
+                .iter()
+                .filter(|e| e["type"] == "recording")
+                .cloned()
+                .collect()
+        };
+        backend
+            .session_command(sid.clone(), record(true))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        backend
+            .session_command(sid.clone(), record(false))
+            .await
+            .unwrap();
+        let events = recordings(&rec);
+        assert_eq!(events[0]["active"], true);
+        assert_eq!(events[0]["path"], Value::Null);
+        let last = events.last().unwrap();
+        assert_eq!(last["active"], false);
+        let path = last["path"].as_str().unwrap();
+        assert!(
+            path.starts_with("/tmp/rc/RemoteControl - ") && path.ends_with(".mp4"),
+            "{path}"
+        );
+        assert!(last["durationMs"].as_u64().unwrap() >= 400);
+
+        backend
+            .session_command(sid.clone(), record(true))
+            .await
+            .unwrap();
+        backend
+            .session_command(sid, SessionCommand::Disconnect)
+            .await
+            .unwrap();
+        let events = recordings(&rec);
+        assert_eq!(events.last().unwrap()["active"], false);
+    });
+}

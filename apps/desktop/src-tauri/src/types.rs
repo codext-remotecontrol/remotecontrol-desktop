@@ -555,6 +555,11 @@ pub enum SessionCommand {
     LockOnDisconnect {
         enabled: bool,
     },
+    Record {
+        enabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dir: Option<String>,
+    },
     Disconnect,
 }
 
@@ -718,6 +723,14 @@ pub enum SessionEvent {
     },
     WakeInfo {
         macs: Vec<String>,
+    },
+    Recording {
+        active: bool,
+        path: Option<String>,
+        started_at: u64,
+        duration_ms: u64,
+        bytes: u64,
+        error: Option<String>,
     },
 }
 
@@ -972,6 +985,49 @@ mod tests {
             encoder: "x".into(),
         };
         assert_eq!(serde_json::to_value(ev).unwrap()["rttMs"], json!(9.0));
+
+        let cmd: SessionCommand =
+            serde_json::from_value(json!({ "t": "record", "enabled": true })).unwrap();
+        assert_eq!(
+            cmd,
+            SessionCommand::Record {
+                enabled: true,
+                dir: None
+            }
+        );
+        let engine: rc_engine::SessionCommand =
+            serde_json::from_value(serde_json::to_value(&cmd).unwrap()).unwrap();
+        assert_eq!(
+            engine,
+            rc_engine::SessionCommand::Record {
+                enabled: true,
+                dir: None
+            }
+        );
+        let ev = SessionEvent::Recording {
+            active: false,
+            path: Some("/Movies/a.mp4".into()),
+            started_at: 1,
+            duration_ms: 2,
+            bytes: 3,
+            error: None,
+        };
+        let engine = rc_engine::SessionEvent::Recording {
+            active: false,
+            path: Some("/Movies/a.mp4".into()),
+            started_at: 1,
+            duration_ms: 2,
+            bytes: 3,
+            error: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&ev).unwrap(),
+            json!({ "type": "recording", "active": false, "path": "/Movies/a.mp4", "startedAt": 1, "durationMs": 2, "bytes": 3, "error": null })
+        );
+        assert_eq!(
+            serde_json::to_value(&ev).unwrap(),
+            serde_json::to_value(&engine).unwrap()
+        );
     }
 
     #[test]

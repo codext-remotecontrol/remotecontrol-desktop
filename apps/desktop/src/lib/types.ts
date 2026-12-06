@@ -156,6 +156,7 @@ export type SessionCommand =
   | { t: 'lock-screen' }
   | { t: 'lock-on-disconnect'; enabled: boolean }
   | { t: 'second-factor'; code: string; trust: boolean }
+  | { t: 'record'; enabled: boolean; dir?: string }
   | { t: 'disconnect' }
 
 export type SessionStatus =
@@ -217,6 +218,19 @@ export type StatsEvent = {
 
 export type ChatMessage = { from: 'me' | 'peer'; text: string; ts: number }
 
+export type RecordingEvent = {
+  type: 'recording'
+  active: boolean
+  /** The file being written; once stopped, the last file written. Null until the first frame was written. */
+  path: string | null
+  /** When recording was started (unix ms). */
+  startedAt: number
+  durationMs: number
+  bytes: number
+  /** Why the recording ended by itself. */
+  error: string | null
+}
+
 export type SessionEvent =
   | { type: 'status'; status: SessionStatus; sas?: string; reason?: string; code?: CloseCode }
   | HostEvent
@@ -234,6 +248,7 @@ export type SessionEvent =
   | { type: 'error'; message: string }
   | { type: 'action'; action: 'restart' | 'lock'; error: string | null }
   | { type: 'wake-info'; macs: string[] }
+  | RecordingEvent
 
 export type SessionSnapshot = {
   sessionId: string

@@ -7,7 +7,18 @@ import { computeLayout, snapToDevicePixels, type Rect, type ScaleMode } from '@/
 import { InputController } from '@/lib/input/controller'
 import { cursorCssCandidates, remoteCursorIndependent } from '@/lib/input/cursor'
 import { forceDark } from '@/lib/prefs'
-import { closeWindow, isFullscreen, isMac, onFileDrop, pickFiles, setFullscreen, setWindowTitle } from '@/lib/platform'
+import {
+  closeWindow,
+  isFullscreen,
+  isMac,
+  localPlatform,
+  onFileDrop,
+  pickFiles,
+  revealPath,
+  setFullscreen,
+  setWindowTitle,
+} from '@/lib/platform'
+import { recordingOutcome, revealLabelKey } from '@/lib/recording'
 import { formatId } from '@/lib/id'
 import { useApp, useT } from '@/lib/store'
 import type { Quality, SessionCommand, SessionEvent } from '@/lib/types'
@@ -97,6 +108,7 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
       audioConfig: undefined,
       audioOn: false,
       audioState: 'off',
+      recording: undefined,
     })
     const pipeline = new VideoPipeline({
       requestKeyframe: () => quiet({ t: 'keyframe' }),
@@ -124,6 +136,7 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
     let early: SessionEvent[] = []
     const handle = (e: SessionEvent) => {
       const before = useSession.getState().status
+      const recordingBefore = useSession.getState().recording
       applyEvent(e)
       if (e.type === 'video-config') pipeline.resetForNewStream()
       else if (e.type === 'audio-config') audioRef.current?.configure(e.sampleRate, e.channels)
@@ -135,8 +148,15 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
         const name = st.host?.name ?? st.savedName ?? formatId(st.deviceId)
         if (e.error) toast(t(`actions.failed.${e.action}`, { name, error: e.error }), 'error')
         else toast(t(e.action === 'lock' ? 'actions.locked' : 'actions.restartStarted', { name }))
-      }
-      else if (e.type === 'status') {
+      } else if (e.type === 'recording') {
+        const outcome = recordingOutcome(recordingBefore, e)
+        if (outcome?.kind === 'saved') {
+          toast(t('rec.saved'), 'default', {
+            label: t(revealLabelKey(localPlatform)),
+            run: () => void revealPath(outcome.path).catch((err) => toast(String(err?.message ?? err), 'error')),
+          })
+        } else if (outcome?.kind === 'failed') toast(t('rec.failed', { message: outcome.message }), 'error')
+      } else if (e.type === 'status') {
         if (e.status === 'connected' && before !== 'connected') {
           pipeline.onConnected()
           setTimeout(() => controllerRef.current?.capture(), 50)
@@ -389,6 +409,12 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
       const cur = useSession.getState().panel
       useSession.setState({ panel: cur === p ? null : p, unread: p === 'chat' ? 0 : useSession.getState().unread })
     },
+    toggleRecording: () => {
+      const st = useSession.getState()
+      const enabled = !st.recording?.active
+      if (enabled && st.audioOn) toast(t('rec.noSound'))
+      command({ t: 'record', enabled })
+    },
     toggleFullscreen: () => void setFullscreen(!fullscreen).then(() => isFullscreen().then(setFs)),
     lockScreen: () => command({ t: 'lock-screen' }),
     restart: () => command({ t: 'restart' }),
@@ -414,7 +440,10 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
 
   const scaledDown = rect && picture ? rect.width * dpr < picture.width - 1 : false
   const showVideo =
-    status === 'connected' || status === 'reconnecting' || status === 'restarting' || (status === 'closed' && firstFrame)
+    status === 'connected' ||
+    status === 'reconnecting' ||
+    status === 'restarting' ||
+    (status === 'closed' && firstFrame)
 
   return (
     <div className="dark relative h-full w-full overflow-hidden bg-[#0b0b0d] text-white select-none">

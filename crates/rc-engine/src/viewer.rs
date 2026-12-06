@@ -23,6 +23,7 @@ use crate::files::{self, Files};
 use crate::identity::{Identity, KnownHosts, display_name};
 use crate::link::Link;
 use crate::platform::Platform;
+use crate::recorder::{self, Recorder};
 use crate::relay::{self, RelayError, RelayIn};
 use crate::video;
 
@@ -120,6 +121,7 @@ struct ViewState {
     audio_config: Option<SessionEvent>,
     /// Lock the host when we end the session.
     lock_on_end: bool,
+    recording: Option<SessionEvent>,
 }
 
 struct Shared {
@@ -136,6 +138,7 @@ struct ViewerInner {
     session_id: String,
     device_id: String,
     shared: Mutex<Shared>,
+    recorder: Mutex<Option<Recorder>>,
     cmd: mpsc::UnboundedSender<ViewerCmd>,
     done: watch::Receiver<bool>,
 }
@@ -169,6 +172,7 @@ impl ViewerInner {
                     }
                 }
                 SessionEvent::Stats { .. } => s.state.stats = Some(ev.clone()),
+                SessionEvent::Recording { .. } => s.state.recording = Some(ev.clone()),
                 _ => {}
             }
             s.events.clone()
@@ -189,6 +193,54 @@ impl ViewerInner {
 
     fn video_sink(&self) -> Option<VideoSink> {
         self.shared.lock().video.clone()
+    }
+
+    /// Hands a frame to the recording, if one runs. Returns true when a key frame should be requested.
+    fn record_frame(&self, seq: u32, key: bool, ts_us: u64, data: &[u8]) -> bool {
+        self.recorder
+            .lock()
+            .as_mut()
+            .is_some_and(|r| r.frame(seq, key, ts_us, data))
+    }
+
+    /// Starts or stops recording. Returns true when a recording started (it waits for a key frame).
+    fn set_recording(self: &Arc<Self>, enabled: bool, dir: Option<String>) -> bool {
+        let mut slot = self.recorder.lock();
+        if !enabled {
+            if let Some(r) = slot.as_mut() {
+                r.stop();
+            }
+            return false;
+        }
+        if slot.as_ref().is_some_and(Recorder::is_active) {
+            return false;
+        }
+        let host = self
+            .shared
+            .lock()
+            .state
+            .host
+            .as_ref()
+            .map(|h| h.name.clone());
+        let host = host.unwrap_or_else(|| rc_proto::id::format_id(&self.device_id));
+        let dir = dir
+            .filter(|d| !d.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(recorder::default_dir);
+        let weak = Arc::downgrade(self);
+        let events = Arc::new(move |e: SessionEvent| {
+            if let Some(me) = weak.upgrade() {
+                me.emit(e);
+            }
+        });
+        *slot = Recorder::start(dir, &host, events);
+        slot.is_some()
+    }
+
+    fn stop_recording(&self) {
+        if let Some(r) = self.recorder.lock().as_mut() {
+            r.stop();
+        }
     }
 }
 
@@ -232,12 +284,14 @@ impl ViewerSession {
                     audio_on: false,
                     audio_config: None,
                     lock_on_end: false,
+                    recording: None,
                 },
                 events: None,
                 video: None,
                 offered_key: None,
                 restart_confirmed: None,
             }),
+            recorder: Mutex::new(None),
             cmd: cmd_tx,
             done: done_rx,
         });
@@ -260,12 +314,15 @@ impl ViewerSession {
     /// `session_attach`: routes events and video to a (new) window and returns the current state. A key frame is
     /// requested so the window gets a picture right away.
     pub fn attach(&self, events: EventSink, video: VideoSink) -> SessionSnapshot {
-        let snap = {
+        let (snap, recording) = {
             let mut s = self.inner.shared.lock();
             s.events = Some(events);
             s.video = Some(video);
-            self.snapshot_locked(&s)
+            (self.snapshot_locked(&s), s.state.recording.clone())
         };
+        if let Some(ev @ SessionEvent::Recording { active: true, .. }) = recording {
+            self.inner.emit(ev);
+        }
         let _ = self.inner.cmd.send(ViewerCmd::Attached);
         snap
     }
@@ -304,8 +361,21 @@ impl ViewerSession {
         let _ = self.inner.cmd.send(ViewerCmd::Input(events));
     }
 
-    /// `session_command`.
+    /// `session_command`. Recording starts and stops in any state, also while reconnecting.
     pub fn command(&self, cmd: SessionCommand) {
+        match cmd {
+            SessionCommand::Record { enabled, dir } => {
+                if self.inner.set_recording(enabled, dir) {
+                    let _ = self
+                        .inner
+                        .cmd
+                        .send(ViewerCmd::Command(SessionCommand::Keyframe));
+                }
+                return;
+            }
+            SessionCommand::Disconnect => self.inner.stop_recording(),
+            _ => {}
+        }
         let _ = self.inner.cmd.send(ViewerCmd::Command(cmd));
     }
 
@@ -332,7 +402,7 @@ impl ViewerSession {
             .map(|k| rc_proto::keys::fingerprint(&k))
     }
 
-    /// Waits until the session task has ended (after `disconnect`).
+    /// Waits until the session task has ended (after `disconnect`), including a running recording's last file.
     pub async fn wait_ended(&self) {
         let mut rx = self.inner.done.clone();
         let _ = rx.wait_for(|d| *d).await;
@@ -441,10 +511,29 @@ fn retryable(code: CloseCode) -> bool {
 
 async fn run(
     inner: std::sync::Weak<ViewerInner>,
+    opts: ViewerOptions,
+    platform: Platform,
+    cmd_rx: mpsc::UnboundedReceiver<ViewerCmd>,
+    done: watch::Sender<bool>,
+) {
+    run_session(&inner, opts, platform, cmd_rx).await;
+    let writer = inner.upgrade().and_then(|me| {
+        let mut slot = me.recorder.lock();
+        let r = slot.as_mut()?;
+        r.stop();
+        r.take_thread()
+    });
+    if let Some(w) = writer {
+        let _ = tokio::task::spawn_blocking(move || w.join()).await;
+    }
+    let _ = done.send(true);
+}
+
+async fn run_session(
+    inner: &std::sync::Weak<ViewerInner>,
     mut opts: ViewerOptions,
     platform: Platform,
     mut cmd_rx: mpsc::UnboundedReceiver<ViewerCmd>,
-    done: watch::Sender<bool>,
 ) {
     if opts.identity.is_none() {
         opts.identity = Some(Identity::ephemeral());
@@ -503,7 +592,7 @@ async fn run(
                 code: None,
             });
             drop(me);
-            match wait_for_host(&opts, &inner, &mut cmd_rx, until, offline_first).await {
+            match wait_for_host(&opts, inner, &mut cmd_rx, until, offline_first).await {
                 HostWait::Back => continue,
                 HostWait::Stop => break,
                 HostWait::GaveUp => {
@@ -516,8 +605,7 @@ async fn run(
             }
             let Some(again) = inner.upgrade() else { break };
             return_closed(&again, &result);
-            if !wait_for_retry(&inner, &mut opts, &mut cmd_rx, &mut otp_used).await {
-                let _ = done.send(true);
+            if !wait_for_retry(inner, &mut opts, &mut cmd_rx, &mut otp_used).await {
                 return;
             }
             retries = 0;
@@ -547,7 +635,7 @@ async fn run(
                 WaitEnd::Stop => break,
                 WaitEnd::Cmd(c) => {
                     otp_used &= !matches!(c, ViewerCmd::RetryWithPassword(_));
-                    if !restart_cmd(&inner, &mut opts, c) {
+                    if !restart_cmd(inner, &mut opts, c) {
                         break;
                     }
                     continue;
@@ -559,18 +647,17 @@ async fn run(
             break;
         }
         drop(me);
-        if !wait_for_retry(&inner, &mut opts, &mut cmd_rx, &mut otp_used).await {
-            let _ = done.send(true);
+        if !wait_for_retry(inner, &mut opts, &mut cmd_rx, &mut otp_used).await {
             return;
         }
         retries = 0;
         retry_since = None;
     }
-    let _ = done.send(true);
 }
 
 fn return_closed(me: &ViewerInner, result: &Closed) {
     tracing::info!(code = ?result.code, reason = %result.reason, "viewer session closed");
+    me.stop_recording();
     me.emit(SessionEvent::Status {
         status: SessionStatus::Closed,
         sas: None,
@@ -1243,6 +1330,9 @@ impl Live {
     }
 
     async fn on_video(&mut self, seq: u32, key: bool, ts_us: u64, data: Vec<u8>) {
+        if self.me.record_frame(seq, key, ts_us, &data) {
+            self.outbox.send(Msg::RequestKeyframe).await;
+        }
         if self.want_key && !key {
             self.outbox.send(Msg::VideoAck { seq }).await;
             return;
@@ -1639,6 +1729,11 @@ impl Live {
             SessionCommand::SecondFactor { .. } => {}
             SessionCommand::LockOnDisconnect { enabled } => {
                 self.me.shared.lock().state.lock_on_end = enabled;
+            }
+            SessionCommand::Record { enabled, dir } => {
+                if self.me.set_recording(enabled, dir) {
+                    self.outbox.send(Msg::RequestKeyframe).await;
+                }
             }
             SessionCommand::Disconnect => {
                 return Some(closed(CloseCode::ClosedByMe, "disconnected"));
