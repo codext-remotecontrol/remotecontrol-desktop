@@ -2,6 +2,7 @@ target/
 node_modules/
 dist/
 .DS_Store
+__pycache__/
 *.log
 .env
 .env.*
