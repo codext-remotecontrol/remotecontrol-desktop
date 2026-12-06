@@ -4,7 +4,8 @@
 //! profile (High / Main as fallbacks) at an automatic level, key frames only on demand, live bitrate changes. Output
 //! is converted from AVCC to Annex B with SPS/PPS in front of every key frame. BT.601 limited range, like OpenH264.
 //! CAVLC, not CABAC: viewers without WebCodecs decode with OpenH264, which turns VideoToolbox's CABAC P frames into
-//! garbage within a few frames.
+//! garbage within a few frames. Where VideoToolbox encodes CABAC anyway (the CI runners' virtual Macs), the session
+//! runs in Constrained Baseline, which has no CABAC.
 //!
 //! VideoToolbox encodes in a separate service process, and its calls block, without a timeout, while that service
 //! does not answer (a stopped service stalls `VTCompressionSessionEncodeFrame` for as long as it is stopped). The
@@ -328,6 +329,8 @@ struct Core {
     gpu_convert: bool,
     need_key: bool,
     last_convert: Duration,
+    /// VideoToolbox ignored the request for CAVLC: only Baseline profiles keep it from using CABAC.
+    baseline: bool,
 }
 
 // SAFETY: VTCompressionSession and CVPixelBufferPool are thread-safe CF objects; access goes through `&mut self`.
@@ -373,6 +376,7 @@ impl VtEncoder {
             gpu_convert: false,
             need_key: true,
             last_convert: Duration::ZERO,
+            baseline: false,
         };
         let mut enc = Self {
             core: Some(Box::new(core)),
@@ -382,7 +386,15 @@ impl VtEncoder {
         };
         enc.call("open", OPEN_LIMIT, |c| {
             c.session = Some(c.create_session()?);
-            c.verify_color()?;
+            if c.verify_stream()? {
+                c.baseline = true;
+                c.session = Some(c.create_session()?);
+                if c.verify_stream()? {
+                    return Err(MediaError::Unsupported(
+                        "VideoToolbox encodes CABAC even in Baseline",
+                    ));
+                }
+            }
             c.need_key = true;
             Ok(())
         })?;
@@ -420,7 +432,8 @@ impl VtEncoder {
         }
     }
 
-    /// The H.264 profile the session runs with ("ConstrainedHigh", "High" or "Main").
+    /// The H.264 profile the session runs with ("ConstrainedHigh", "High", "Main", "ConstrainedBaseline" or
+    /// "Baseline").
     pub fn profile(&self) -> &'static str {
         self.core
             .as_ref()
@@ -508,14 +521,24 @@ impl Core {
             CFBoolean::new(false),
         )?;
         let profiles = unsafe {
-            [
-                (
-                    kVTProfileLevel_H264_ConstrainedHigh_AutoLevel,
-                    "ConstrainedHigh",
-                ),
-                (kVTProfileLevel_H264_High_AutoLevel, "High"),
-                (kVTProfileLevel_H264_Main_AutoLevel, "Main"),
-            ]
+            if self.baseline {
+                vec![
+                    (
+                        kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel,
+                        "ConstrainedBaseline",
+                    ),
+                    (kVTProfileLevel_H264_Baseline_AutoLevel, "Baseline"),
+                ]
+            } else {
+                vec![
+                    (
+                        kVTProfileLevel_H264_ConstrainedHigh_AutoLevel,
+                        "ConstrainedHigh",
+                    ),
+                    (kVTProfileLevel_H264_High_AutoLevel, "High"),
+                    (kVTProfileLevel_H264_Main_AutoLevel, "Main"),
+                ]
+            }
         };
         for (level, name) in profiles {
             if s.set(unsafe { kVTCompressionPropertyKey_ProfileLevel }, level) == 0 {
@@ -609,8 +632,9 @@ impl Core {
     }
 
     /// Encodes a mid-gray key frame and checks that VideoToolbox signals BT.601 limited range, like every other
-    /// encoder here. Some systems (e.g. virtual machines) encode full range no matter what we ask for.
-    fn verify_color(&mut self) -> Result<()> {
+    /// encoder here. Some systems (e.g. virtual machines) encode full range no matter what we ask for. Returns
+    /// whether the stream is CABAC.
+    fn verify_stream(&mut self) -> Result<bool> {
         let session = self.session.as_ref().ok_or_else(|| os_err("session", 0))?;
         let pool = session
             .pool
@@ -635,8 +659,12 @@ impl Core {
             .as_ref()
             .and_then(|f| h264::find_nal(&f.data, 7))
             .and_then(h264::parse_sps);
+        let cabac = out
+            .as_ref()
+            .and_then(|f| h264::find_nal(&f.data, 8))
+            .and_then(h264::pps_cabac);
         match sps.and_then(|s| s.color) {
-            Some(c) if !c.full_range && c.matrix == 6 => Ok(()),
+            Some(c) if !c.full_range && c.matrix == 6 => Ok(cabac.unwrap_or(true)),
             other => Err(MediaError::Unsupported(if other.is_some() {
                 "VideoToolbox ignores the requested BT.601 limited range here"
             } else {
@@ -877,55 +905,32 @@ mod tests {
     }
 
     /// Moving content without key frames in between, decoded by OpenH264 as viewers without WebCodecs do. With
-    /// CABAC the picture fell apart from the second P frame on (PSNR about 20 dB). Each picture is compared with the
-    /// last inputs: a slow encoder (the CI runners') hands a frame out one or two calls after it got it.
+    /// CABAC the picture fell apart from the second P frame on (PSNR about 20 dB).
     #[test]
     fn long_sequence_decodes_with_openh264() {
         hardware_test(|| {
             let (w, h) = (640, 360);
-            let luma = (w * h) as usize;
             let Some(mut enc) = encoder(w, h, 4_000_000) else {
                 return;
             };
             let mut dec = crate::openh264_codec::OpenH264Decoder::new().unwrap();
             let mut cap = crate::synthetic::SyntheticCapturer::new(w, h, 1000);
-            let mut inputs = std::collections::VecDeque::new();
-            let (mut n, mut late) = (0, 0);
+            let mut yuv = crate::color::I420::default();
+            let mut n = 0;
             while n < 120 {
                 let Captured::Frame(f) = cap.next(Duration::from_millis(100)).unwrap() else {
                     continue;
                 };
                 let src = f.bgra.to_vec();
-                let mut yuv = crate::color::I420::default();
-                crate::color::bgra_to_i420(&src, w as usize * 4, w, h, &mut yuv).unwrap();
-                inputs.push_front(yuv);
-                inputs.truncate(3);
                 let Some(out) = enc.encode(&frame_ref(&src, w, h), false).unwrap() else {
                     continue;
                 };
                 let d = dec.decode(&out.data).unwrap().expect("decoded picture");
-                let p: Vec<f64> = inputs
-                    .iter()
-                    .map(|i| crate::color::psnr(&i.data[..luma], &d.i420[..luma]))
-                    .collect();
-                let (behind, best) = p
-                    .iter()
-                    .enumerate()
-                    .max_by(|a, b| a.1.total_cmp(b.1))
-                    .unwrap();
-                assert!(
-                    *best > 35.0,
-                    "frame {n}: Y PSNR {p:.1?} dB against the last inputs"
-                );
-                late += (behind > 0) as u32;
+                crate::color::bgra_to_i420(&src, w as usize * 4, w, h, &mut yuv).unwrap();
+                let luma = (w * h) as usize;
+                let p = crate::color::psnr(&yuv.data[..luma], &d.i420[..luma]);
+                assert!(p > 35.0, "frame {n}: Y PSNR {p:.1} dB");
                 n += 1;
-            }
-            if late > 0 {
-                use std::io::Write;
-                let _ = writeln!(
-                    std::io::stdout(),
-                    "::notice title=rc-media encoder::{late} of 120 VideoToolbox frames came out one or two calls late"
-                );
             }
         })
     }
@@ -953,7 +958,15 @@ mod tests {
                 .unwrap();
             let sps = h264::parse_sps(h264::find_nal(&key.data, 7).unwrap()).unwrap();
             eprintln!("{sps:?}");
-            assert!(matches!(sps.profile_idc, 77 | 100), "main or high profile");
+            let baseline = enc.profile().contains("Baseline");
+            assert!(
+                matches!((baseline, sps.profile_idc), (false, 77 | 100) | (true, 66)),
+                "{} profile, profile_idc {}",
+                enc.profile(),
+                sps.profile_idc
+            );
+            let pps = h264::find_nal(&key.data, 8).and_then(h264::pps_cabac);
+            assert_eq!(pps, Some(false), "CAVLC");
             assert_eq!((sps.width, sps.height), (640, 360));
             let color = sps.color.expect("VUI colour description");
             assert_eq!(
