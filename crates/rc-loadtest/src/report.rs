@@ -43,7 +43,12 @@ pub struct Report {
     pub counts: BTreeMap<String, u64>,
     pub hists: BTreeMap<String, Hist>,
     pub timeline: Vec<Sample>,
+    /// (unix ms, kind) of every dropped connection (at most `MAX_DROPS`).
+    #[serde(default)]
+    pub drops: Vec<(u64, String)>,
 }
+
+const MAX_DROPS: usize = 50_000;
 
 #[derive(Default)]
 pub struct Metrics {
@@ -57,6 +62,7 @@ pub struct Metrics {
     pub frames_sent: AtomicU64,
     pub frames_recv: AtomicU64,
     pub acks_recv: AtomicU64,
+    drops: Mutex<Vec<(u64, String)>>,
 }
 
 impl Metrics {
@@ -101,6 +107,19 @@ impl Metrics {
             c.insert(k.into(), v.load(Ordering::Relaxed));
         }
         c
+    }
+
+    /// Counts a dropped connection and keeps when it happened.
+    pub fn dropped(&self, key: &str) {
+        self.count(key);
+        let mut d = self.drops.lock();
+        if d.len() < MAX_DROPS {
+            d.push((crate::run::now_ms(), key.to_owned()));
+        }
+    }
+
+    pub fn drops(&self) -> Vec<(u64, String)> {
+        self.drops.lock().clone()
     }
 
     pub fn count_of(&self, key: &str) -> u64 {
@@ -161,6 +180,8 @@ pub struct Summary {
     pub hold_relayed_mbit_per_s: f64,
     pub counts: BTreeMap<String, u64>,
     pub latency_ms: BTreeMap<String, HistSummary>,
+    /// Seconds (unix) with dropped connections and how many, over all generators.
+    pub drops_per_second: Vec<(u64, u64)>,
     pub timeline: Vec<Sample>,
 }
 
@@ -169,7 +190,11 @@ fn collect(path: &Path, out: &mut Vec<PathBuf>) -> anyhow::Result<()> {
         for e in std::fs::read_dir(path)? {
             collect(&e?.path(), out)?;
         }
-    } else if path.extension().is_some_and(|e| e == "json") {
+    } else if path.extension().is_some_and(|e| e == "json")
+        && !path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("summary"))
+    {
         out.push(path.to_owned());
     }
     Ok(())
@@ -215,6 +240,12 @@ pub fn aggregate(
         }
     }
     let timeline: Vec<Sample> = grid.into_values().collect();
+    let mut per_second = BTreeMap::<u64, u64>::new();
+    for r in &reports {
+        for (t, _) in &r.drops {
+            *per_second.entry(t / 1000).or_default() += 1;
+        }
+    }
 
     let mut goal_held = 0u64;
     let mut run_start: Option<u64> = None;
@@ -296,6 +327,7 @@ pub fn aggregate(
             .iter()
             .map(|(k, h)| (k.clone(), HistSummary::from(h)))
             .collect(),
+        drops_per_second: per_second.into_iter().collect(),
         timeline,
     })
 }
@@ -364,6 +396,17 @@ pub fn markdown(s: &Summary) -> String {
             "| {k} | {} | {} | {} | {} | {} |",
             h.n, h.p50, h.p95, h.p99, h.max
         );
+    }
+    let mut bursts = s.drops_per_second.clone();
+    bursts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    if !bursts.is_empty() {
+        let _ = writeln!(
+            o,
+            "\n| Drops in one second (largest) | connections |\n|---|---|"
+        );
+        for (t, n) in bursts.iter().take(10) {
+            let _ = writeln!(o, "| unix {t} | {n} |");
+        }
     }
     let _ = writeln!(o, "\n| Counter | value |\n|---|---|");
     for (k, v) in &s.counts {

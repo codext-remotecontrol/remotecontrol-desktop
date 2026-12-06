@@ -89,7 +89,13 @@ pub fn ws_error_kind(e: &tungstenite::Error) -> String {
         tungstenite::Error::Http(resp) => format!("http{}", resp.status().as_u16()),
         tungstenite::Error::Io(io) => format!("io.{:?}", io.kind()),
         tungstenite::Error::Tls(_) => "tls".into(),
-        tungstenite::Error::Protocol(_) => "protocol".into(),
+        tungstenite::Error::Protocol(p) => {
+            let variant: String = format!("{p:?}")
+                .chars()
+                .take_while(|c| c.is_alphanumeric())
+                .collect();
+            format!("protocol.{variant}")
+        }
         tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed => "eof".into(),
         tungstenite::Error::Capacity(_) => "capacity".into(),
         _ => "ws".into(),

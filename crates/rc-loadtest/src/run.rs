@@ -268,7 +268,7 @@ async fn idle_host(ctx: Arc<Ctx>, slot: usize, id: String, at: tokio::time::Inst
                 if why == "stop" {
                     return;
                 }
-                ctx.m.count(format!("host.drop.{why}"));
+                ctx.m.dropped(&format!("host.drop.{why}"));
                 if pause(&mut stop, backoff(0)).await {
                     return;
                 }
@@ -311,7 +311,7 @@ async fn session_control(
                 if why == "stop" {
                     return;
                 }
-                ctx.m.count(format!("shost.drop.{why}"));
+                ctx.m.dropped(&format!("shost.drop.{why}"));
                 if pause(&mut stop, backoff(0)).await {
                     return;
                 }
@@ -490,7 +490,7 @@ async fn session(ctx: Arc<Ctx>, slot: usize, id: String, at: tokio::time::Instan
                 if why == "stop" {
                     break;
                 }
-                ctx.m.count(format!("session.drop.{why}"));
+                ctx.m.dropped(&format!("session.drop.{why}"));
                 if pause(&mut stop, backoff(0)).await {
                     break;
                 }
@@ -763,6 +763,7 @@ pub async fn run(args: RunArgs) -> anyhow::Result<()> {
         counts: ctx.m.counts(),
         hists: ctx.m.hists(),
         timeline,
+        drops: ctx.m.drops(),
     };
     std::fs::write(&args.out, serde_json::to_vec(&report)?)?;
     eprintln!(
