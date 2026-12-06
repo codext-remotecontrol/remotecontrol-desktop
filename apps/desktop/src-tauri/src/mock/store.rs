@@ -82,6 +82,14 @@ pub fn fake_fingerprint(device_id: &str, generation: u32) -> String {
     rc_proto::keys::fingerprint(&key)
 }
 
+/// The wake-on-LAN address the simulated host of a device reports (range reserved for documentation, RFC 7042).
+pub fn fake_macs(device_id: &str) -> Vec<String> {
+    let n = device_id
+        .bytes()
+        .fold(0u8, |a, b| a.wrapping_mul(31).wrapping_add(b));
+    vec![format!("00:00:5e:00:53:{n:02x}")]
+}
+
 pub struct SeedDevice {
     pub id: &'static str,
     pub name: &'static str,
@@ -143,6 +151,11 @@ fn seed_devices(now: u64) -> Vec<SavedDevice> {
             has_password: i == 1,
             fingerprint: last_connected.map(|_| fake_fingerprint(s.id, 0)),
             pinned: i == 0,
+            macs: if (1..=3).contains(&i) {
+                fake_macs(s.id)
+            } else {
+                Vec::new()
+            },
         })
         .collect()
 }
@@ -159,6 +172,7 @@ mod tests {
         assert_eq!(data.devices.len(), 5);
         assert!(data.devices.iter().any(|d| d.pinned));
         assert!(data.devices.iter().any(|d| d.has_password));
+        assert!(data.devices.iter().any(|d| !d.macs.is_empty()));
         data.settings.device_name = "Desk".into();
         store.save(&data);
         assert_eq!(store.load(), data);

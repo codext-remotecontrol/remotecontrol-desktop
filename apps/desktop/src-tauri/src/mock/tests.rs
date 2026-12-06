@@ -270,6 +270,54 @@ fn password_scenarios() {
 }
 
 #[test]
+fn wake_up_needs_known_addresses_and_brings_the_device_online() {
+    tauri::async_runtime::block_on(async {
+        let (backend, _) = setup();
+        let err = backend.wake_device("350672140".into()).await.unwrap_err();
+        assert_eq!(err.code, "unsupported");
+        let err = backend.wake_device("999888777".into()).await.unwrap_err();
+        assert_eq!(err.code, "not-found");
+
+        let (sid, rec) = open(&backend, "300000001", Some("demo")).await;
+        wait_for(&rec, "connected", 3000).await;
+        let macs = rec
+            .events
+            .lock()
+            .iter()
+            .find(|e| e["type"] == "wake-info")
+            .map(|e| e["macs"].clone())
+            .expect("wake-info event");
+        let saved = backend.list_devices().await.unwrap();
+        let device = saved.iter().find(|d| d.id == "300000001").unwrap();
+        assert_eq!(serde_json::to_value(&device.macs).unwrap(), macs);
+        assert!(!device.macs.is_empty());
+        backend.wake_device("300 000 001".into()).await.unwrap();
+        backend
+            .session_command(sid, SessionCommand::Disconnect)
+            .await
+            .unwrap();
+
+        let offline = "350672140".to_string();
+        backend
+            .inner
+            .st
+            .lock()
+            .data
+            .devices
+            .iter_mut()
+            .for_each(|d| {
+                if d.id == offline {
+                    d.macs = super::store::fake_macs(&offline);
+                }
+            });
+        backend.wake_device(offline.clone()).await.unwrap();
+        assert!(!backend.presence(vec![offline.clone()]).await.unwrap()[&offline].online);
+        backend.inner.st.lock().woken.insert(offline.clone(), 0);
+        assert!(backend.presence(vec![offline.clone()]).await.unwrap()[&offline].online);
+    });
+}
+
+#[test]
 fn offline_host_key_and_denied() {
     tauri::async_runtime::block_on(async {
         let (backend, _) = setup();

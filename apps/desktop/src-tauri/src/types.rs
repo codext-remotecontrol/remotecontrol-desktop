@@ -325,6 +325,9 @@ pub struct SavedDevice {
     pub has_password: bool,
     pub fingerprint: Option<String>,
     pub pinned: bool,
+    /// MAC addresses for wake-on-LAN ("aa:bb:cc:dd:ee:ff"), learned when a session to the device connects.
+    #[serde(default)]
+    pub macs: Vec<String>,
 }
 
 /// Arguments of `save_device`. `password`: `None` = unchanged, `Some(None)` = forget, `Some(Some(_))` = store.
@@ -644,6 +647,9 @@ pub enum SessionEvent {
         action: String,
         error: Option<String>,
     },
+    WakeInfo {
+        macs: Vec<String>,
+    },
 }
 
 #[derive(Serialize)]
@@ -945,6 +951,24 @@ mod tests {
             serde_json::to_value(SessionEvent::VideoConfig(video)).unwrap(),
             v["video"]
         );
+    }
+
+    #[test]
+    fn wake_info_event_and_device_macs() {
+        assert_eq!(
+            serde_json::to_value(SessionEvent::WakeInfo {
+                macs: vec!["00:00:5e:00:53:01".into()]
+            })
+            .unwrap(),
+            json!({ "type": "wake-info", "macs": ["00:00:5e:00:53:01"] })
+        );
+        let d: SavedDevice = serde_json::from_value(json!({
+            "id": "123456789", "name": "Mac", "os": null, "lastConnected": null,
+            "hasPassword": false, "fingerprint": null, "pinned": false
+        }))
+        .unwrap();
+        assert!(d.macs.is_empty());
+        assert_eq!(serde_json::to_value(&d).unwrap()["macs"], json!([]));
     }
 
     #[test]

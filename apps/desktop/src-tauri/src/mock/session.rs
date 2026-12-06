@@ -422,7 +422,12 @@ impl Session {
                 permissions: st.permissions,
                 auth_mode,
                 fingerprint: fingerprint.clone(),
-                features: vec!["restart".into(), "lock".into(), "autostart".into()],
+                features: vec![
+                    "restart".into(),
+                    "lock".into(),
+                    "autostart".into(),
+                    "wake-info".into(),
+                ],
             });
             st.video = Some(VideoConfig {
                 display: display.id,
@@ -435,6 +440,9 @@ impl Session {
 
         self.send_host_events();
         self.set_status(SessionStatus::Connected, None, None, None);
+        self.emit(SessionEvent::WakeInfo {
+            macs: super::store::fake_macs(&self.device_id),
+        });
         self.send_cursor_events();
         if let Some(inner) = self.inner.upgrade() {
             inner.record_connection(

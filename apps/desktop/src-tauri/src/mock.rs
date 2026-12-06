@@ -20,7 +20,10 @@ use tauri::async_runtime::JoinHandle;
 use crate::backend::{AppEvent, Backend, BackendError, BackendResult, SessionSink, Shell};
 use crate::types::*;
 use session::{HostProfile, Session, SessionConfig};
-use store::{Persisted, SEEDS, Store, fake_fingerprint};
+use store::{Persisted, SEEDS, Store, fake_fingerprint, fake_macs};
+
+/// How long a simulated computer takes to wake up.
+const WAKE_DELAY_MS: u64 = 8_000;
 
 pub(crate) fn spawn<F: Future<Output = ()> + Send + 'static>(future: F) -> JoinHandle<()> {
     tauri::async_runtime::spawn(future)
@@ -71,6 +74,8 @@ struct State {
     host_tasks: HashMap<String, Vec<JoinHandle<()>>>,
     accepted_host_keys: HashSet<String>,
     host_replies: usize,
+    /// Devices sent a wake-up, with when.
+    woken: HashMap<String, u64>,
 }
 
 pub(crate) struct Inner {
@@ -125,6 +130,7 @@ impl MockBackend {
                 host_tasks: HashMap::new(),
                 accepted_host_keys: HashSet::new(),
                 host_replies: 0,
+                woken: HashMap::new(),
             }),
         });
         inner.persist();
@@ -297,6 +303,7 @@ impl Inner {
                     d.last_connected = Some(now);
                     d.fingerprint = Some(fingerprint.to_string());
                     d.has_password |= remember_password;
+                    d.macs = fake_macs(device_id);
                 }
                 None => st.data.devices.push(SavedDevice {
                     id: device_id.to_string(),
@@ -306,6 +313,7 @@ impl Inner {
                     has_password: remember_password,
                     fingerprint: Some(fingerprint.to_string()),
                     pinned: false,
+                    macs: fake_macs(device_id),
                 }),
             }
         }
@@ -699,6 +707,7 @@ impl Backend for MockBackend {
                         has_password: false,
                         fingerprint: None,
                         pinned: false,
+                        macs: Vec::new(),
                     });
                     st.data.devices.len() - 1
                 }
@@ -739,11 +748,13 @@ impl Backend for MockBackend {
 
     async fn presence(&self, ids: Vec<String>) -> BackendResult<HashMap<String, Presence>> {
         let now = now_ms();
+        let woken = self.inner.st.lock().woken.clone();
+        let awake = |id: &str| woken.get(id).is_some_and(|t| now >= t + WAKE_DELAY_MS);
         Ok(ids
             .into_iter()
             .map(|raw| {
                 let presence = match rc_proto::id::normalize_id(&raw) {
-                    Some(id) if id.ends_with('0') => {
+                    Some(id) if id.ends_with('0') && !awake(&id) => {
                         let hours = 2 + id.bytes().map(|b| b as u64).sum::<u64>() % 20;
                         Presence {
                             online: false,
@@ -762,6 +773,24 @@ impl Backend for MockBackend {
                 (raw, presence)
             })
             .collect())
+    }
+
+    /// Simulated computers whose ids end in 0 (offline) come online [`WAKE_DELAY_MS`] after a wake-up.
+    async fn wake_device(&self, id: String) -> BackendResult<()> {
+        let id = rc_proto::id::normalize_id(&id)
+            .ok_or_else(|| BackendError::invalid_id("This is not a valid ID"))?;
+        let macs = {
+            let st = self.inner.st.lock();
+            let device =
+                st.data.devices.iter().find(|d| d.id == id).ok_or_else(|| {
+                    BackendError::not_found("This device is not in the address book")
+                })?;
+            device.macs.clone()
+        };
+        crate::engine_backend::wake_macs(&macs)?;
+        sleep(150).await;
+        self.inner.st.lock().woken.insert(id, now_ms());
+        Ok(())
     }
 
     async fn connect(

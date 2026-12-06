@@ -168,6 +168,7 @@ pub fn run() {
             commands::save_device,
             commands::remove_device,
             commands::presence,
+            commands::wake_device,
             commands::connect,
             commands::session_attach,
             commands::session_input,
