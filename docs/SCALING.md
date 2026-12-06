@@ -62,7 +62,7 @@ in the first 540 s), hold 420 s.
 | Ping to pong: p50 / p99 | 22 / 47 ms | 22 / 47 ms |
 | Presence, 100 ids: p50 / p95 / p99 | 629 / 2,106 / 7,190 ms | 668 / 1,762 / 2,148 ms |
 | Production `/v1/health` from generator 0 | 116 / 116 OK, p99 119 ms | 117 / 117 OK, p99 69 ms |
-| Production `/v1/health` from outside GitHub (every 10 s) | 247 / 247 OK, max 447 ms | 159 / 159 OK, max 450 ms |
+| Production `/v1/health` from outside GitHub (every 10 s) | 247 / 247 OK, max 447 ms | 266 / 266 OK, max 450 ms |
 | Production Worker errors during the run | 0 | 0 |
 
 Latencies are measured on GitHub's runners (Azure, US); the Durable Objects ran in SJC, LAX, IAD, EWR, ORD and DFW.
@@ -74,9 +74,9 @@ Earlier runs: [one generator, 6,000 hosts + 50 sessions](https://github.com/code
 ## What limited it
 
 * **Nothing on the relay side.** Every generator that could open TCP connections reached its target, the
-  Worker reported 0 errors, the Durable Objects 0 CPU, memory or internal-limit errors, and latencies stayed flat
-  from the first to the last socket. The generators were idle too: about 184 MiB RSS and a load average below 1 on
-  4 vCPUs per 6,670 sockets. Production was not affected (table above).
+  Worker reported 0 errors and the Durable Objects 0 CPU, memory or internal-limit errors. The generators had
+  headroom too (run 1: about 184 MiB RSS and a load average below 1 on 4 vCPUs per 6,670 sockets). Production was
+  not affected (table above).
 * **One runner's network in run 2.** Generator 3 stopped at about 4,085 concurrent TCP connections (01:11:40 UTC);
   every new connect from it then timed out (38,133) or was refused (2,819) at the TCP level, while its open sockets
   kept working and the 15 other runners had no failure against the same two Cloudflare addresses at the same
@@ -89,11 +89,11 @@ Earlier runs: [one generator, 6,000 hosts + 50 sessions](https://github.com/code
   came in bursts that hit several runners in the same second (run 2: 56 sockets from generators 2, 10 and 13 at
   01:20:47 UTC). The relay never closes a socket without a close code, so these are connection losses on the path,
   most likely single Cloudflare edge servers being restarted (inferred, not visible from outside). Each host
-  reconnected within about 2 s, as the app does.
+  reconnected within a few seconds, as the app does.
 * **Exceptions.** Run 1 recorded 23 to 51 (sampled) uncaught exceptions in WebSocket event handlers, all within
   one minute (00:27 UTC, during the ramp). Run 2, with the same load, had none, also in a live error tail. Their
-  message is unknown (Workers Logs were not readable with the available token); no socket failed because of them
-  beyond the counts above.
+  message is unknown (Workers Logs were not readable with the available token); whatever they caused is included
+  in the counts above.
 * **Presence** is the slowest call: one RPC to each of the 100 Durable Objects, most of them hibernated. Answers
   were always correct; p99 was 2.1 to 7.2 s.
 
@@ -124,7 +124,7 @@ Unit costs from these numbers:
 * An idle, connected host costs nothing: keep-alive pings are answered by the WebSocket auto-response (not billed,
   no duration) and its Durable Object hibernates. Each (re)connect costs about $0.8 per million in requests (one
   Worker request, the upgrade, the `Limiter` RPC, the auth-deadline alarm, the auth message at 1/20) plus up to
-  $2 per million in rows written (measured: 1.8 rows per new id).
+  $2 per million in rows written (measured: about 2 rows per new id).
 * A session at 30 frames/s plus acks is 60 incoming messages/s, or 3 billed requests/s: about $1.6 per 1,000
   session-hours, plus about $0.3 per 1,000 session-hours of duration.
 * Presence costs one Durable Object request per id and query; the app polls every 15 s while the device list is
