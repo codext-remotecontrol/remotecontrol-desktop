@@ -466,6 +466,7 @@ impl MfEncoder {
     }
 
     /// Configures `mft` and runs the self test. `activate` (if any) is shut down with the encoder.
+    #[cfg(test)]
     pub(super) fn start(
         mft: IMFTransform,
         activate: Option<IMFActivate>,

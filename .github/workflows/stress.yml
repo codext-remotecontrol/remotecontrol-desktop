@@ -58,10 +58,6 @@ jobs:
       - name: Build tests
         run: cargo test --workspace --locked --no-run
         shell: bash
-      - name: Clippy with tests (rc-media, Windows)
-        if: runner.os == 'Windows'
-        run: cargo clippy -p rc-media --all-targets --no-deps --locked -- -D warnings
-        continue-on-error: true
       - name: Encoder tests with output (Windows)
         if: runner.os == 'Windows'
         run: cargo test -p rc-media --lib --locked -- --nocapture --test-threads=1 encoder::unit
@@ -97,8 +93,12 @@ jobs:
           retention-days: 7
 
   vt:
-    name: rc-media macOS tests 150 times with stack samples on a hang (macos-15)
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[stress]')
+    name: rc-media tests 300 times with stack samples on a hang (macos-15, ${{ matrix.n }})
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[vt]')
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3]
     runs-on: macos-15
     timeout-minutes: 120
     steps:
@@ -112,31 +112,72 @@ jobs:
           cargo test -p rc-media --lib --locked --no-run --message-format=json \
             | jq -r 'select(.profile.test == true and .executable != null) | .executable' > bin.txt
           cat bin.txt
-      - name: Run 150 times
+      - name: Run 300 times
         run: |
           bin=$(head -1 bin.txt)
           mkdir -p vt-logs
           fails=0; hangs=0
-          for i in $(seq 1 150); do
-            "$bin" macos:: > "vt-logs/run-$i.log" 2>&1 &
+          for i in $(seq 1 300); do
+            "$bin" > "vt-logs/run-$i.log" 2>&1 &
             pid=$!; t=0
             while kill -0 $pid 2>/dev/null && [ $t -lt 120 ]; do sleep 1; t=$((t+1)); done
             if kill -0 $pid 2>/dev/null; then
               hangs=$((hangs+1)); echo "run $i: HANG"
               sample $pid 3 -file "vt-logs/hang-$i.txt" > /dev/null 2>&1 || true
+              grep -E "Thread_|rc_media|VT|SC|parking_lot|Condvar" "vt-logs/hang-$i.txt" | head -80 || true
               grep -E "has been running" "vt-logs/run-$i.log" || true
               kill -9 $pid; wait $pid 2>/dev/null || true
             elif ! wait $pid; then
               fails=$((fails+1)); echo "run $i: FAILED"; grep -E "panicked|FAILED" -A2 "vt-logs/run-$i.log" | head -8
             fi
           done
-          echo "150 runs: $fails failed, $hangs hung"
+          echo "300 runs: $fails failed, $hangs hung"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: vt-logs
+          name: vt-logs-${{ matrix.n }}
           path: vt-logs
           retention-days: 7
+
+  clippy:
+    name: Clippy, all targets (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: apps/desktop/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libx11-dev libxext-dev libxtst-dev libxfixes-dev libxrandr-dev libxcb1-dev libxcb-shm0-dev \
+            libxcb-xfixes0-dev libxcb-xtest0-dev libxcb-randr0-dev libpipewire-0.3-dev libclang-dev nasm \
+            libdbus-1-dev pkg-config
+      - name: Desktop UI build
+        working-directory: apps/desktop
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+        shell: bash
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        shell: bash
 
   relay:
     name: Viewer close/approval tests under load, ${{ matrix.variant }} (ubuntu-24.04)
