@@ -6,7 +6,7 @@ export default defineConfig({
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
-        bindings: { AUTH_TIMEOUT_MS: "800", SESSION_TIMEOUT_MS: "1000" },
+        bindings: { AUTH_TIMEOUT_MS: "800", SESSION_TIMEOUT_MS: "3000" },
       },
     }),
   ],
