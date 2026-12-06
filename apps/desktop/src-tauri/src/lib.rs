@@ -3,6 +3,7 @@ pub mod commands;
 pub mod engine_backend;
 pub mod h264;
 pub mod mock;
+pub mod second_factor;
 pub mod secrets;
 pub mod shell;
 pub mod tray;
@@ -179,6 +180,10 @@ pub fn run() {
             commands::host_session_update,
             commands::host_session_disconnect,
             commands::host_chat,
+            commands::second_factor_setup,
+            commands::second_factor_enable,
+            commands::second_factor_disable,
+            commands::forget_trusted_devices,
             commands::debug_action,
             commands::ui_ready,
             commands::log_metric,

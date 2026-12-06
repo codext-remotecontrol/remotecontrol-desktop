@@ -71,6 +71,7 @@ struct State {
     host_tasks: HashMap<String, Vec<JoinHandle<()>>>,
     accepted_host_keys: HashSet<String>,
     host_replies: usize,
+    pending_second_factor: Option<Vec<u8>>,
 }
 
 pub(crate) struct Inner {
@@ -125,6 +126,7 @@ impl MockBackend {
                 host_tasks: HashMap::new(),
                 accepted_host_keys: HashSet::new(),
                 host_replies: 0,
+                pending_second_factor: None,
             }),
         });
         inner.persist();
@@ -183,6 +185,8 @@ impl Inner {
                 host_sessions: st.host_sessions.clone(),
                 viewer_sessions: Vec::new(),
                 host_error: None,
+                second_factor: st.data.second_factor.is_some(),
+                trusted_devices: 0,
             };
             let names: HashMap<String, String> = st
                 .data
@@ -943,6 +947,35 @@ impl Backend for MockBackend {
             t.abort();
         }
         self.inner.emit_app_state();
+        Ok(())
+    }
+
+    async fn second_factor_setup(&self) -> BackendResult<SecondFactorSetup> {
+        let (secret, shown) = crate::second_factor::setup("Mock (000 000 000)")?;
+        self.inner.st.lock().pending_second_factor = Some(secret);
+        Ok(shown)
+    }
+
+    async fn second_factor_enable(&self, code: String) -> BackendResult<()> {
+        {
+            let mut st = self.inner.st.lock();
+            crate::second_factor::confirm(st.pending_second_factor.as_deref(), &code)?;
+            let secret = st.pending_second_factor.take().expect("confirmed above");
+            st.data.second_factor = Some(crate::second_factor::encode(&secret));
+        }
+        self.inner.persist();
+        self.inner.emit_app_state();
+        Ok(())
+    }
+
+    async fn second_factor_disable(&self) -> BackendResult<()> {
+        self.inner.st.lock().data.second_factor = None;
+        self.inner.persist();
+        self.inner.emit_app_state();
+        Ok(())
+    }
+
+    async fn forget_trusted_devices(&self) -> BackendResult<()> {
         Ok(())
     }
 

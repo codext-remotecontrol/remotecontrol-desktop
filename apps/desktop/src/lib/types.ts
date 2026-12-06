@@ -33,7 +33,13 @@ export type AppState = {
   viewerSessions: ViewerSessionInfo[]
   /** A host session that just failed, shown by the overlay for a few seconds. */
   hostError?: HostErrorEvent
+  /** The permanent password also needs a code from an authenticator app. */
+  secondFactor: boolean
+  /** Viewer devices that skip the code for now. */
+  trustedDevices: number
 }
+
+export type SecondFactorSetup = { secret: string; uri: string; qrSvg: string }
 
 export type AcceptIncoming = 'ask' | 'password-only' | 'off'
 export type Theme = 'system' | 'light' | 'dark'
@@ -118,12 +124,14 @@ export type SessionCommand =
   | { t: 'restart' }
   | { t: 'lock-screen' }
   | { t: 'lock-on-disconnect'; enabled: boolean }
+  | { t: 'second-factor'; code: string; trust: boolean }
   | { t: 'disconnect' }
 
 export type SessionStatus =
   | 'connecting'
   | 'handshaking'
   | 'awaiting-approval'
+  | 'awaiting-code'
   | 'connected'
   | 'reconnecting'
   | 'restarting'

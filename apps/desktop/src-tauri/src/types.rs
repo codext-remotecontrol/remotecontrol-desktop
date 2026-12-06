@@ -151,6 +151,23 @@ pub struct AppState {
     /// A host session that just failed (for example no screen recording permission), shown for a few seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_error: Option<HostErrorEvent>,
+    /// The permanent password also needs a code from an authenticator app.
+    #[serde(default)]
+    pub second_factor: bool,
+    /// Viewer devices that skip the code for now.
+    #[serde(default)]
+    pub trusted_devices: usize,
+}
+
+/// What the UI shows to set up the authenticator app (`second_factor_setup`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecondFactorSetup {
+    /// Base32, in groups of four.
+    pub secret: String,
+    pub uri: String,
+    /// The `uri` as a QR code (SVG document).
+    pub qr_svg: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -484,6 +501,11 @@ pub enum SessionCommand {
     },
     Restart,
     LockScreen,
+    SecondFactor {
+        code: String,
+        #[serde(default)]
+        trust: bool,
+    },
     LockOnDisconnect {
         enabled: bool,
     },
@@ -496,6 +518,7 @@ pub enum SessionStatus {
     Connecting,
     Handshaking,
     AwaitingApproval,
+    AwaitingCode,
     Connected,
     Reconnecting,
     Restarting,

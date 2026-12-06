@@ -15,12 +15,13 @@ mod link;
 pub mod pipeline;
 pub mod platform;
 pub mod relay;
+pub mod totp;
 pub mod video;
 pub mod viewer;
 
 pub use api::*;
 pub use host::{DirectConfig, HostConfig, HostEventFn, HostService, HostState};
-pub use identity::{Identity, KnownHosts};
+pub use identity::{Identity, KnownHosts, TrustedViewers};
 pub use pipeline::PipelineStats;
 pub use platform::{
     ClipboardAccess, MemoryClipboard, Platform, PowerAction, SyntheticFrameInfo, SyntheticHandles,

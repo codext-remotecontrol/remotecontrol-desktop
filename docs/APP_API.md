@@ -38,6 +38,8 @@ type AppState = {
   hostSessions: HostSession[]      // people connected to THIS computer
   viewerSessions: { sessionId: string; deviceId: string; name: string }[]
   hostError?: { sessionId: string | null; message: string }  // last host-side error (screen can't be shared), shown for ~10 s
+  secondFactor: boolean            // the permanent password also needs a code from an authenticator app
+  trustedDevices: number           // viewer devices that skip that code for now ("don't ask again for 30 days")
 }
 
 type HostSession = {
@@ -102,6 +104,13 @@ type FileTransfer = {
 | `request_permission` | `{ kind: 'screenRecording' \| 'accessibility' }` | - |
 | `open_permission_settings` | `{ kind }` | - |
 | `copy_text` | `{ text: string }` | - |
+| `second_factor_setup` | - | `{ secret: string; uri: string; qrSvg: string }` (new secret, not active yet; `secret` is base32 in groups of 4, `uri` is `otpauth://totp/...`) |
+| `second_factor_enable` | `{ code: string }` | - (activates the secret from the last setup when the code is right, else `invalid-argument`) |
+| `second_factor_disable` | - | - |
+| `forget_trusted_devices` | - | - (every device has to enter the code again) |
+
+`second_factor_*` and the security-related settings are refused (`locked`) while someone is connected to this
+computer.
 
 ### Address book
 | Command | Args | Returns |
@@ -146,9 +155,12 @@ type SessionCommand =
   | { t: 'restart' }                                    // host feature 'restart'; answered with an 'action' event
   | { t: 'lock-screen' }                                // host feature 'lock'; answered with an 'action' event
   | { t: 'lock-on-disconnect'; enabled: boolean }       // lock the host when this side ends the session
+  | { t: 'second-factor'; code: string; trust: boolean } // while 'awaiting-code'; trust = don't ask this device for 30 days
   | { t: 'disconnect' }
 
-type SessionStatus = 'connecting' | 'handshaking' | 'awaiting-approval' | 'connected' | 'reconnecting'
+type SessionStatus = 'connecting' | 'handshaking' | 'awaiting-approval'
+  | 'awaiting-code'  // the host wants the code from its authenticator app (reason 'wrong-code' after a wrong one)
+  | 'connected' | 'reconnecting'
   | 'restarting'   // the host restarts at our request; the session reconnects when it is back (up to 10 min)
   | 'closed'
 

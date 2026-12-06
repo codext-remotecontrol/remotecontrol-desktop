@@ -163,6 +163,14 @@ host   -> viewer sealed Msg::AuthOk | sealed Msg::AwaitingApproval | Handshake::
   password may the host choose approval: a viewer that offered a password accepts only password keys, and aborts
   when `AuthOk.mode` differs from the mode its keys proved, or when an approval arrives without `AwaitingApproval`
   first.
+* **Second factor (v2.1).** A host can require a code from an authenticator app (TOTP, RFC 6238: HMAC-SHA1, 6
+  digits, 30 s, one step of drift either side) for sessions with the permanent password. Its first sealed message is
+  then `SecondFactorRequired { wrong: false }` instead of `AuthOk`. A viewer that can answer sends `Features` with
+  `second-factor` at once and later `SecondFactor { code, trust }`; the host answers `SecondFactorRequired { wrong:
+  true }` or `AuthOk`. A viewer that stays silent for 5 s (2.0 drops the message) gets `Bye { "error: ..." }` with
+  the reason. Wrong codes count toward the password limit below; a code works once; the viewer has 2 minutes.
+  `trust: true` makes the host skip the code for this viewer key for 30 days (the host user can forget all trusted
+  keys; a new secret forgets them too). The one-time password and approvals never ask for a code.
 * **Host key pinning.** The viewer pins the host key per id (trust on first use) only after a password session or
   an approval with the code shown, and refuses a changed key unless the user confirms.
 * **Limits.** Wrong passwords: 5 failures per 10 minutes, then `LockedOut` for 5 minutes. Each attempt is reserved

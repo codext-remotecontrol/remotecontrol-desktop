@@ -51,4 +51,5 @@ gethostname = "1.1"
 sys-locale = "0.3"
 dirs = "6"
 keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

@@ -317,9 +317,10 @@ pub enum Msg {
     SecondFactorRequired {
         wrong: bool,
     },
-    /// Viewer -> host: the 6-digit code.
+    /// Viewer -> host: the 6-digit code. `trust` asks the host to skip the code for this viewer key for a while.
     SecondFactor {
         code: String,
+        trust: bool,
     },
 }
 
@@ -396,6 +397,7 @@ mod tests {
             Msg::SecondFactorRequired { wrong: true },
             Msg::SecondFactor {
                 code: "123456".into(),
+                trust: true,
             },
         ];
         for m in msgs {
@@ -413,7 +415,13 @@ mod tests {
             41
         );
         assert_eq!(index(Msg::Features { list: vec![] }), 42);
-        assert_eq!(index(Msg::SecondFactor { code: "".into() }), 48);
+        assert_eq!(
+            index(Msg::SecondFactor {
+                code: "".into(),
+                trust: false
+            }),
+            48
+        );
         let big = Msg::VideoFrame {
             seq: 1,
             key: false,

@@ -26,6 +26,7 @@ import type {
   VideoConfigEvent,
 } from '../types'
 import { MockScreen } from './screen'
+import secondFactorQr from './second-factor-demo.svg?raw'
 
 type Listener = (payload: never) => void
 
@@ -185,7 +186,7 @@ class Bus {
   }
 }
 
-type Freeze = 'connecting' | 'awaiting' | 'connected' | CloseCode | null
+type Freeze = 'connecting' | 'awaiting' | 'code' | 'connected' | CloseCode | null
 
 class MockSession {
   status: SessionStatus = 'connecting'
@@ -268,6 +269,13 @@ class MockSession {
       this.later(
         300,
         guard(() => this.setStatus('awaiting-approval', { sas: '482913' })),
+      )
+      return
+    }
+    if (this.freeze === 'code') {
+      this.later(
+        300,
+        guard(() => this.setStatus('awaiting-code')),
       )
       return
     }
@@ -580,6 +588,11 @@ class MockSession {
         this.stop()
         this.setStatus('closed', { code: 'closed-by-me' })
         break
+      case 'second-factor':
+        if (this.status !== 'awaiting-code') break
+        if (c.code === '000000') this.later(300, () => this.setStatus('awaiting-code', { reason: 'wrong-code' }))
+        else this.later(300, () => this.connected('permanent-password'))
+        break
       case 'lock-screen':
         this.later(200, () => this.emit({ type: 'action', action: 'lock', error: null }))
         break
@@ -767,13 +780,15 @@ export class MockBackend {
       os,
       relay: { url: 'wss://rc-relay.codext.de', custom: false, status: 'connecting' },
       oneTimePassword: 'k7m2xq',
-      permanentPasswordSet: false,
+      permanentPasswordSet: flags.has('unattended'),
       permissions: {
         screenRecording: os !== 'macos' ? 'not-needed' : needsPerms ? 'denied' : 'granted',
         accessibility: os !== 'macos' ? 'not-needed' : needsPerms ? 'unknown' : 'granted',
       },
       hostSessions: [],
       viewerSessions: [],
+      secondFactor: flags.has('2fa'),
+      trustedDevices: flags.has('2fa') ? 2 : 0,
     }
     const offline = flags.has('offline')
     setTimeout(
@@ -816,8 +831,8 @@ export class MockBackend {
       if (m) {
         const scenario = m[1] ?? 'connected'
         const freeze: Freeze =
-          scenario === 'awaiting'
-            ? 'awaiting'
+          scenario === 'awaiting' || scenario === 'code'
+            ? scenario
             : scenario === 'connecting'
               ? 'connecting'
               : scenario === 'connected'
@@ -906,6 +921,29 @@ export class MockBackend {
         return this.state.oneTimePassword
       case 'set_permanent_password':
         this.state.permanentPasswordSet = !!a.password
+        if (!a.password) this.state.secondFactor = false
+        this.publish()
+        return null
+      case 'second_factor_setup':
+        return {
+          secret: 'JBSW Y3DP EHPK 3PXP JBSW Y3DP EHPK 3PXP',
+          uri: 'otpauth://totp/RemoteControl%3AAnna%27s%20MacBook%20Pro?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=RemoteControl',
+          qrSvg: secondFactorQr,
+        }
+      case 'second_factor_enable':
+        if (!/^\d{6}$/.test(String(a.code)) || a.code === '000000')
+          throw err('invalid-argument', 'This code is not right. Check the time on both devices and try the current code.')
+        this.state.secondFactor = true
+        this.state.trustedDevices = 0
+        this.publish()
+        return null
+      case 'second_factor_disable':
+        this.state.secondFactor = false
+        this.state.trustedDevices = 0
+        this.publish()
+        return null
+      case 'forget_trusted_devices':
+        this.state.trustedDevices = 0
         this.publish()
         return null
       case 'test_relay': {

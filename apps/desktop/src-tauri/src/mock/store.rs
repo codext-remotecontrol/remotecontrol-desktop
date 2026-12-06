@@ -12,6 +12,8 @@ pub struct Persisted {
     pub settings: Settings,
     pub devices: Vec<SavedDevice>,
     pub permanent_password_set: bool,
+    /// Base64 TOTP secret when the second factor is on.
+    pub second_factor: Option<String>,
 }
 
 impl Default for Persisted {
@@ -21,6 +23,7 @@ impl Default for Persisted {
             settings: Settings::default(),
             devices: seed_devices(now_ms()),
             permanent_password_set: false,
+            second_factor: None,
         }
     }
 }

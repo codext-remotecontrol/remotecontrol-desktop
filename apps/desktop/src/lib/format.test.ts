@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { formatBytes, formatDuration, formatRelative, passwordStrength, safeText } from './format'
+import { authCode, formatBytes, formatDuration, formatRelative, passwordStrength, safeText } from './format'
 import { resolveLocale, translate } from './i18n'
 
 describe('format', () => {
+  it('keeps the digits of an authenticator code', () => {
+    expect(authCode('123 456')).toBe('123456')
+    expect(authCode('12-34-56-78')).toBe('123456')
+    expect(authCode('abc')).toBe('')
+  })
+
   it('formats durations', () => {
     expect(formatDuration(0)).toBe('00:00')
     expect(formatDuration(192_000)).toBe('03:12')

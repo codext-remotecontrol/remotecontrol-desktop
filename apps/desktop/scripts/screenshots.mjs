@@ -69,6 +69,18 @@ await shot('device-menu', {
 for (const tab of ['general', 'security', 'connection', 'about']) {
   await shot(`settings-${tab}`, { url: `?mock=instant,light&settings=${tab}`, wait: 1000 })
 }
+await shot('settings-two-factor', { url: '?mock=instant,light,unattended,2fa&settings=security', wait: 1000 })
+await shot('two-factor-setup', {
+  url: '?mock=instant,light,unattended&settings=security',
+  height: 720,
+  wait: 1000,
+  run: async (page) => {
+    await page.getByRole('button', { name: 'Set up…' }).click()
+    await page.waitForTimeout(500)
+    await page.getByRole('textbox', { name: '6-digit code' }).fill('482')
+    await page.waitForTimeout(200)
+  },
+})
 await shot('settings-security-dark', { url: '?mock=instant,dark&settings=security', scheme: 'dark', wait: 1000 })
 
 const session = { width: 1280, height: 800 }
@@ -187,6 +199,7 @@ await shot('session-restarting', {
     await page.waitForTimeout(1600)
   },
 })
+await shot('session-code', { ...session, url: '?mock=instant#/session/demo-code', wait: 1200 })
 await shot('session-wrong-password', { ...session, url: '?mock=instant#/session/demo-wrong-password', wait: 1200 })
 await shot('session-host-key-changed', { ...session, url: '?mock=instant#/session/demo-host-key-changed', wait: 1200 })
 await shot('session-offline', { ...session, url: '?mock=instant#/session/demo-offline', wait: 1200 })

@@ -85,3 +85,8 @@ export function passwordStrength(pw: string): Strength {
   if (score <= 3) return 'good'
   return 'strong'
 }
+
+/** Digits of an authenticator code as typed or pasted ("123 456", "123-456"), at most six. */
+export function authCode(input: string): string {
+  return input.replace(/\D/g, '').slice(0, 6)
+}

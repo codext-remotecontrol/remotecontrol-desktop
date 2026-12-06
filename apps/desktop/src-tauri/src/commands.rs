@@ -260,6 +260,29 @@ pub async fn host_chat(backend: Backends<'_>, session_id: String, text: String) 
 }
 
 #[tauri::command]
+pub async fn second_factor_setup(backend: Backends<'_>) -> Result<SecondFactorSetup> {
+    refuse_while_shared(&**backend).await?;
+    backend.second_factor_setup().await
+}
+
+#[tauri::command]
+pub async fn second_factor_enable(backend: Backends<'_>, code: String) -> Result<()> {
+    refuse_while_shared(&**backend).await?;
+    backend.second_factor_enable(code).await
+}
+
+#[tauri::command]
+pub async fn second_factor_disable(backend: Backends<'_>) -> Result<()> {
+    refuse_while_shared(&**backend).await?;
+    backend.second_factor_disable().await
+}
+
+#[tauri::command]
+pub async fn forget_trusted_devices(backend: Backends<'_>) -> Result<()> {
+    backend.forget_trusted_devices().await
+}
+
+#[tauri::command]
 pub async fn debug_action(backend: Backends<'_>, action: String) -> Result<()> {
     if !cfg!(debug_assertions) {
         return Err(BackendError::unsupported(

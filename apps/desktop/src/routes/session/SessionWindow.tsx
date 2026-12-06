@@ -409,6 +409,7 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
         .sessionRetryWithPassword(sessionId, password, remember)
         .catch((e) => toast(String(e?.message ?? e), 'error')),
     trustNewKey: () => void api.acceptHostKeyChange(sessionId).catch((e) => toast(String(e?.message ?? e), 'error')),
+    secondFactor: (code, trust) => command({ t: 'second-factor', code, trust }),
   }
 
   const scaledDown = rect && picture ? rect.width * dpr < picture.width - 1 : false

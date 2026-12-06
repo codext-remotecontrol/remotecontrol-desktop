@@ -60,6 +60,8 @@ export type SessionState = {
   audioState: AudioPlayerState
   /** Lock the remote computer when this side disconnects (kept in localStorage). */
   lockOnDisconnect: boolean
+  /** Counts the host's requests for an authenticator code. */
+  codePrompts: number
 }
 
 const LOCK_ON_DISCONNECT_KEY = 'rc.lockOnDisconnect'
@@ -103,6 +105,7 @@ export const useSession = create<SessionState>(() => ({
   audioOn: false,
   audioState: 'off',
   lockOnDisconnect: storedLockOnDisconnect(),
+  codePrompts: 0,
 }))
 
 export function applySnapshot(s: SessionSnapshot) {
@@ -136,6 +139,7 @@ export function applyEvent(e: SessionEvent): void {
       if (e.status === 'connecting' || e.status === 'handshaking' || e.status === 'awaiting-approval') {
         set({ firstFrame: false })
       }
+      if (e.status === 'awaiting-code') set({ firstFrame: false, codePrompts: get().codePrompts + 1 })
       break
     case 'host':
       set({ host: e, permissions: e.permissions })

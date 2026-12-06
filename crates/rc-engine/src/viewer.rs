@@ -842,11 +842,12 @@ async fn connect_once(
     }
     let (channel, mut events) = channel::spawn(Role::Viewer, &keys, link, Some(first));
 
-    // Authorization: AuthOk, or AwaitingApproval followed by AuthOk / Bye.
+    // Authorization: AuthOk, or AwaitingApproval / SecondFactorRequired followed by AuthOk / Bye.
     let mut approval = false;
+    let mut code_asked = false;
     let deadline = tokio::time::Instant::now() + HANDSHAKE_STEP;
     let permissions = loop {
-        let wait = if approval {
+        let wait = if approval || code_asked {
             APPROVAL_TIMEOUT
         } else {
             deadline.saturating_duration_since(tokio::time::Instant::now())
@@ -854,9 +855,16 @@ async fn connect_once(
         let ev = tokio::select! {
             ev = tokio::time::timeout(wait, events.recv()) => ev,
             c = cmd_rx.recv() => {
-                if matches!(c, None | Some(ViewerCmd::Command(SessionCommand::Disconnect))) {
-                    channel.close(Some("closed-by-viewer".into())).await;
-                    return closed(CloseCode::ClosedByMe, "disconnected");
+                match c {
+                    None | Some(ViewerCmd::Command(SessionCommand::Disconnect)) => {
+                        channel.close(Some("closed-by-viewer".into())).await;
+                        return closed(CloseCode::ClosedByMe, "disconnected");
+                    }
+                    Some(ViewerCmd::Command(SessionCommand::SecondFactor { code, trust })) if code_asked => {
+                        let code: String = code.chars().take(16).collect();
+                        channel.outbox.send(Msg::SecondFactor { code, trust }).await;
+                    }
+                    _ => {}
                 }
                 continue;
             }
@@ -875,6 +883,25 @@ async fn connect_once(
             }
             Ok(None) | Ok(Some(ChannelEvent::Closed(_))) => {
                 return closed(CloseCode::PeerLeft, "the computer closed the connection");
+            }
+            Ok(Some(ChannelEvent::Msg(Msg::SecondFactorRequired { wrong })))
+                if pending.with_password =>
+            {
+                if !code_asked {
+                    code_asked = true;
+                    channel
+                        .outbox
+                        .send(Msg::Features {
+                            list: vec![feature::SECOND_FACTOR.to_string()],
+                        })
+                        .await;
+                }
+                me.emit(SessionEvent::Status {
+                    status: SessionStatus::AwaitingCode,
+                    sas: None,
+                    reason: wrong.then(|| "wrong-code".to_string()),
+                    code: None,
+                });
             }
             Ok(Some(ChannelEvent::Msg(Msg::AwaitingApproval))) => {
                 approval = true;
@@ -1602,6 +1629,7 @@ impl Live {
             }
             SessionCommand::Restart => self.power(Msg::Restart, feature::RESTART, "restart").await,
             SessionCommand::LockScreen => self.power(Msg::LockScreen, feature::LOCK, "lock").await,
+            SessionCommand::SecondFactor { .. } => {}
             SessionCommand::LockOnDisconnect { enabled } => {
                 self.me.shared.lock().state.lock_on_end = enabled;
             }

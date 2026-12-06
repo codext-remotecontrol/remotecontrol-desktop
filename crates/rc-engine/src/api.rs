@@ -333,6 +333,13 @@ pub enum SessionCommand {
     Restart,
     /// Lock the remote computer's screen (host feature "lock").
     LockScreen,
+    /// The code from the authenticator app while the status is `awaiting-code`. `trust` = skip the code on this
+    /// device for 30 days.
+    SecondFactor {
+        code: String,
+        #[serde(default)]
+        trust: bool,
+    },
     /// Lock the remote computer when this side ends the session (host feature "lock"); kept across reconnects.
     LockOnDisconnect {
         enabled: bool,
@@ -346,6 +353,8 @@ pub enum SessionStatus {
     Connecting,
     Handshaking,
     AwaitingApproval,
+    /// The host wants the code from its owner's authenticator app (`reason: "wrong-code"` after a wrong one).
+    AwaitingCode,
     Connected,
     Reconnecting,
     /// The remote computer restarts at our request; the session reconnects when it is back online.

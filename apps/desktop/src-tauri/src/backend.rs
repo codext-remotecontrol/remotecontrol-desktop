@@ -186,6 +186,12 @@ pub trait Backend: Send + Sync + 'static {
     async fn host_session_disconnect(&self, session_id: String) -> BackendResult<()>;
     async fn host_chat(&self, session_id: String, text: String) -> BackendResult<()>;
 
+    /// Starts setting up the authenticator app; the secret only takes effect with `second_factor_enable`.
+    async fn second_factor_setup(&self) -> BackendResult<SecondFactorSetup>;
+    async fn second_factor_enable(&self, code: String) -> BackendResult<()>;
+    async fn second_factor_disable(&self) -> BackendResult<()>;
+    async fn forget_trusted_devices(&self) -> BackendResult<()>;
+
     /// Called once when the app quits; ends sessions cleanly.
     async fn shutdown(&self) {}
 

@@ -312,6 +312,73 @@ pub fn display_name(name: &str) -> String {
         .to_string()
 }
 
+const TRUSTED_VIEWERS_FILE: &str = "trusted_viewers.json";
+
+/// Viewer keys that passed the second factor and asked to be trusted, with the time (Unix ms) the trust ends.
+#[derive(Clone, Default)]
+pub struct TrustedViewers {
+    inner: Arc<Mutex<BTreeMap<String, u64>>>,
+    path: Option<PathBuf>,
+}
+
+impl TrustedViewers {
+    pub fn load(data_dir: &Path) -> Self {
+        let path = data_dir.join(TRUSTED_VIEWERS_FILE);
+        let map = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<BTreeMap<String, u64>>(&b).ok())
+            .unwrap_or_default();
+        Self {
+            inner: Arc::new(Mutex::new(map)),
+            path: Some(path),
+        }
+    }
+
+    pub fn in_memory() -> Self {
+        Self::default()
+    }
+
+    pub fn is_trusted(&self, key: &[u8; 32], now_ms: u64) -> bool {
+        let fp = rc_proto::keys::fingerprint(key);
+        self.inner
+            .lock()
+            .get(&fp)
+            .is_some_and(|until| *until > now_ms)
+    }
+
+    pub fn trust(&self, key: &[u8; 32], until_ms: u64) {
+        let fp = rc_proto::keys::fingerprint(key);
+        self.change(|m| {
+            m.insert(fp, until_ms);
+        });
+    }
+
+    /// Trusted keys whose trust has not ended.
+    pub fn count(&self, now_ms: u64) -> usize {
+        self.inner.lock().values().filter(|u| **u > now_ms).count()
+    }
+
+    pub fn clear(&self) {
+        self.change(|m| m.clear());
+    }
+
+    fn change(&self, f: impl FnOnce(&mut BTreeMap<String, u64>)) {
+        let body = {
+            let mut m = self.inner.lock();
+            f(&mut m);
+            serde_json::to_vec_pretty(&*m).unwrap_or_default()
+        };
+        if let Some(path) = &self.path {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(e) = write_private(path, &body) {
+                tracing::warn!("saving trusted viewers failed: {e}");
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

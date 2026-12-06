@@ -140,6 +140,8 @@ struct Inner {
     secrets: Secrets,
     st: Mutex<St>,
     tx: mpsc::UnboundedSender<Internal>,
+    /// Secret of an authenticator setup that waits for its first code.
+    pending_second_factor: Mutex<Option<Vec<u8>>>,
 }
 
 pub struct EngineBackend {
@@ -170,7 +172,13 @@ impl EngineBackend {
 
         let (tx, rx) = mpsc::unbounded_channel();
         let host_tx = tx.clone();
-        let cfg = host_config(&settings, secrets.get(secrets::PERMANENT_PASSWORD));
+        let cfg = host_config(
+            &settings,
+            secrets.get(secrets::PERMANENT_PASSWORD),
+            secrets
+                .get(secrets::SECOND_FACTOR)
+                .and_then(|s| crate::second_factor::decode(&s)),
+        );
         let host = engine::HostService::start(
             identity,
             engine::Platform::system(),
@@ -191,6 +199,7 @@ impl EngineBackend {
                 viewers: HashMap::new(),
             }),
             tx,
+            pending_second_factor: Mutex::new(None),
         });
         inner.save_settings();
         tokio::spawn(event_loop(Arc::downgrade(&inner), rx));
@@ -198,7 +207,11 @@ impl EngineBackend {
     }
 }
 
-fn host_config(settings: &Settings, permanent_password: Option<String>) -> engine::HostConfig {
+fn host_config(
+    settings: &Settings,
+    permanent_password: Option<String>,
+    second_factor: Option<Vec<u8>>,
+) -> engine::HostConfig {
     engine::HostConfig {
         relay_url: settings
             .relay_url
@@ -220,6 +233,7 @@ fn host_config(settings: &Settings, permanent_password: Option<String>) -> engin
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         lock_on_session_end: settings.lock_on_session_end,
         autostart: settings.launch_at_login,
+        second_factor,
         ..Default::default()
     }
 }
@@ -299,6 +313,8 @@ impl Inner {
             host_sessions,
             viewer_sessions,
             host_error: None,
+            second_factor: hs.second_factor,
+            trusted_devices: hs.trusted_devices,
         }
     }
 
@@ -514,6 +530,9 @@ impl Inner {
         let cfg = host_config(
             &self.st.lock().settings,
             self.secrets.get(secrets::PERMANENT_PASSWORD),
+            self.secrets
+                .get(secrets::SECOND_FACTOR)
+                .and_then(|s| crate::second_factor::decode(&s)),
         );
         if self.host.config() != cfg {
             self.host.set_config(cfg);
@@ -937,6 +956,49 @@ impl Backend for EngineBackend {
         } else {
             Err(BackendError::not_found("This session has ended"))
         }
+    }
+
+    async fn second_factor_setup(&self) -> BackendResult<SecondFactorSetup> {
+        let account = {
+            let name = self.inner.st.lock().settings.device_name.clone();
+            format!(
+                "{name} ({})",
+                rc_proto::id::format_id(&self.inner.host.device_id())
+            )
+        };
+        let (secret, shown) = crate::second_factor::setup(&account)?;
+        *self.inner.pending_second_factor.lock() = Some(secret);
+        Ok(shown)
+    }
+
+    async fn second_factor_enable(&self, code: String) -> BackendResult<()> {
+        let pending = self.inner.pending_second_factor.lock().clone();
+        crate::second_factor::confirm(pending.as_deref(), &code)?;
+        let secret = pending.expect("confirmed above");
+        self.inner
+            .secrets
+            .set(
+                secrets::SECOND_FACTOR,
+                &crate::second_factor::encode(&secret),
+            )
+            .map_err(BackendError::internal)?;
+        *self.inner.pending_second_factor.lock() = None;
+        self.inner.apply_host_config();
+        self.inner.emit_state();
+        Ok(())
+    }
+
+    async fn second_factor_disable(&self) -> BackendResult<()> {
+        self.inner.secrets.delete(secrets::SECOND_FACTOR);
+        self.inner.apply_host_config();
+        self.inner.emit_state();
+        Ok(())
+    }
+
+    async fn forget_trusted_devices(&self) -> BackendResult<()> {
+        self.inner.host.forget_trusted_devices();
+        self.inner.emit_state();
+        Ok(())
     }
 
     async fn shutdown(&self) {

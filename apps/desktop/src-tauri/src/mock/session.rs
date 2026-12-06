@@ -718,7 +718,7 @@ impl Session {
                 });
                 Ok(())
             }
-            SessionCommand::LockOnDisconnect { .. } => Ok(()),
+            SessionCommand::LockOnDisconnect { .. } | SessionCommand::SecondFactor { .. } => Ok(()),
             SessionCommand::Disconnect => Ok(()),
         }
     }

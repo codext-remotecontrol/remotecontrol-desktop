@@ -14,7 +14,7 @@ use parking_lot::Mutex;
 use rand::Rng;
 use rc_proto::cipher::Role;
 use rc_proto::handshake::{HandshakeError, HostAuth, HostAuthOutcome, PeerInfo};
-use rc_proto::msg::{Msg, Permissions};
+use rc_proto::msg::{Msg, Permissions, feature};
 use rc_proto::relay::{ClientMsg, ServerMsg};
 use rc_proto::{AuthMode as ProtoAuthMode, HostHandshake, HostPending};
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -26,13 +26,14 @@ use crate::api::{
     AcceptMode, AuthMode, ChatFrom, HostEvent, HostSession, IncomingRequest, Os, RelayState,
     RelayStatus, now_ms,
 };
-use crate::channel::{self, ChannelEvent};
+use crate::channel::{self, ChannelEvent, ChannelEvents, ChannelHandle};
 use crate::direct::DirectListener;
 use crate::host_session::{self, SessionCmd};
-use crate::identity::{Identity, KnownViewers, display_name};
+use crate::identity::{Identity, KnownViewers, TrustedViewers, display_name};
 use crate::link::Link;
 use crate::platform::Platform;
 use crate::relay::{self, RelayIn};
+use crate::totp;
 
 const HANDSHAKE_STEP: Duration = Duration::from_secs(15);
 const PING_EVERY: Duration = Duration::from_secs(25);
@@ -40,6 +41,12 @@ const PONG_DEADLINE: Duration = Duration::from_secs(60);
 const LOCKOUT_FAILURES: usize = 5;
 const LOCKOUT_WINDOW: Duration = Duration::from_secs(10 * 60);
 const LOCKOUT_FOR: Duration = Duration::from_secs(5 * 60);
+/// How long a viewer has to enter the authenticator code.
+const CODE_TIMEOUT: Duration = Duration::from_secs(120);
+/// A viewer that can enter a code says so this soon after it is asked; 2.0 viewers stay silent.
+const CODE_CAPABLE_WAIT: Duration = Duration::from_secs(5);
+/// How long "trust this device" skips the code.
+const TRUST_FOR: Duration = Duration::from_secs(30 * 24 * 3600);
 
 /// Direct (LAN / Tailscale) connections of the host.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,6 +92,8 @@ pub struct HostConfig {
     pub lock_on_session_end: bool,
     /// The app starts with the user's login session, so viewers can reconnect after a restart.
     pub autostart: bool,
+    /// TOTP secret: sessions with the permanent password also need a code from an authenticator app.
+    pub second_factor: Option<Vec<u8>>,
 }
 
 impl Default for HostConfig {
@@ -102,6 +111,7 @@ impl Default for HostConfig {
             app_version: env!("CARGO_PKG_VERSION").into(),
             lock_on_session_end: false,
             autostart: false,
+            second_factor: None,
         }
     }
 }
@@ -124,6 +134,10 @@ impl std::fmt::Debug for HostConfig {
             .field("app_version", &self.app_version)
             .field("lock_on_session_end", &self.lock_on_session_end)
             .field("autostart", &self.autostart)
+            .field(
+                "second_factor",
+                &self.second_factor.as_ref().map(|_| "<redacted>"),
+            )
             .finish()
     }
 }
@@ -137,6 +151,10 @@ pub struct HostState {
     pub permanent_password_set: bool,
     pub sessions: Vec<HostSession>,
     pub pending: Vec<IncomingRequest>,
+    /// Sessions with the permanent password also need an authenticator code.
+    pub second_factor: bool,
+    /// Viewer devices that skip the code for now ("trust this device").
+    pub trusted_devices: usize,
 }
 
 pub type HostEventFn = Arc<dyn Fn(HostEvent) + Send + Sync>;
@@ -266,6 +284,9 @@ pub(crate) struct HostInner {
     /// Viewer keys whose last request was declined or timed out, and when.
     declined: Mutex<HashMap<[u8; 32], Instant>>,
     known_viewers: KnownViewers,
+    trusted_viewers: TrustedViewers,
+    /// Time step of the last accepted authenticator code; a code works once.
+    last_code_step: Mutex<u64>,
     lockout: Mutex<Lockout>,
     /// Held by the sessions; gone (all sockets closed) when none is left.
     listener: Mutex<std::sync::Weak<DirectListener>>,
@@ -370,6 +391,10 @@ impl HostService {
             .data_dir()
             .map(KnownViewers::load)
             .unwrap_or_default();
+        let trusted_viewers = identity
+            .data_dir()
+            .map(TrustedViewers::load)
+            .unwrap_or_default();
         let inner = Arc::new(HostInner {
             identity,
             platform,
@@ -386,6 +411,8 @@ impl HostService {
             pending: Mutex::default(),
             declined: Mutex::default(),
             known_viewers,
+            trusted_viewers,
+            last_code_step: Mutex::new(0),
             lockout: Mutex::default(),
             listener: Mutex::default(),
             reconnect: Notify::new(),
@@ -420,7 +447,15 @@ impl HostService {
                 .is_some_and(|p| !p.trim().is_empty()),
             sessions: self.sessions(),
             pending: self.pending_requests(),
+            second_factor: cfg.second_factor.is_some(),
+            trusted_devices: self.inner.trusted_viewers.count(now_ms()),
         }
+    }
+
+    /// Makes every trusted device enter the authenticator code again.
+    pub fn forget_trusted_devices(&self) {
+        self.inner.trusted_viewers.clear();
+        self.inner.emit(HostEvent::StateChanged);
     }
 
     pub fn config(&self) -> HostConfig {
@@ -430,14 +465,18 @@ impl HostService {
     /// Applies new settings. Relay or name changes reconnect the control socket; turning direct connections off
     /// closes the listener (running sessions keep their current path).
     pub fn set_config(&self, cfg: HostConfig) {
-        let (reconnect, otp_toggle, direct_change) = {
+        let (reconnect, otp_toggle, direct_change, new_secret) = {
             let mut cur = self.inner.cfg.lock();
             let reconnect = cur.relay_url != cfg.relay_url || cur.device_name != cfg.device_name;
             let otp_toggle = cur.one_time_password != cfg.one_time_password;
             let direct_change = cur.direct != cfg.direct;
+            let new_secret = cur.second_factor != cfg.second_factor;
             *cur = cfg.clone();
-            (reconnect, otp_toggle, direct_change)
+            (reconnect, otp_toggle, direct_change, new_secret)
         };
+        if new_secret {
+            self.inner.trusted_viewers.clear();
+        }
         if direct_change {
             self.inner.close_listener();
         }
@@ -945,7 +984,13 @@ async fn accept_inner(
         }
         HostAuthOutcome::Password { slot, keys } => {
             drop(attempt);
-            let (channel, events) = channel::spawn(Role::Host, &keys, link, None);
+            let (channel, mut events) = channel::spawn(Role::Host, &keys, link, None);
+            if slot == rc_proto::PasswordSlot::Permanent
+                && let Some(secret) = cfg.second_factor.as_deref()
+                && !inner.trusted_viewers.is_trusted(&viewer_key, now_ms())
+            {
+                second_factor(inner, secret, &viewer_key, &channel, &mut events).await?;
+            }
             let mode = ProtoAuthMode::Password(slot);
             let info = HostSession {
                 session_id: new_session_id(),
@@ -1055,6 +1100,93 @@ async fn accept_inner(
                     Err("approval timed out".into())
                 }
             }
+        }
+    }
+}
+
+/// Asks the viewer for the code from the authenticator app until it is right, the viewer leaves, the time is up
+/// or wrong codes reach the password limit (they count like wrong passwords).
+async fn second_factor(
+    inner: &Arc<HostInner>,
+    secret: &[u8],
+    viewer_key: &[u8; 32],
+    channel: &ChannelHandle,
+    events: &mut ChannelEvents,
+) -> Result<(), String> {
+    channel
+        .outbox
+        .send(Msg::SecondFactorRequired { wrong: false })
+        .await;
+    let deadline = tokio::time::Instant::now() + CODE_TIMEOUT;
+    let capable_by = tokio::time::Instant::now() + CODE_CAPABLE_WAIT;
+    let mut capable = false;
+    loop {
+        let until = if capable { deadline } else { capable_by };
+        let ev = match tokio::time::timeout_at(until, events.recv()).await {
+            Ok(ev) => ev,
+            Err(_) if !capable => {
+                let why = "error: This computer also asks for a code from an authenticator app. Update RemoteControl to 2.1 or later to connect.";
+                channel.close(Some(why.into())).await;
+                return Err("the viewer can't enter a code".into());
+            }
+            Err(_) => {
+                channel.close(Some("timeout".into())).await;
+                return Err("no code in time".into());
+            }
+        };
+        match ev {
+            None | Some(ChannelEvent::Closed(_)) | Some(ChannelEvent::Msg(Msg::Bye { .. })) => {
+                return Err("viewer left before entering the code".into());
+            }
+            Some(ChannelEvent::Msg(Msg::Features { list })) => {
+                capable |= list.iter().any(|f| f == feature::SECOND_FACTOR);
+            }
+            Some(ChannelEvent::Msg(Msg::SecondFactor { code, trust })) => {
+                capable = true;
+                let reserved = inner.lockout.lock().reserve();
+                if let Err(secs) = reserved {
+                    let why = format!(
+                        "error: Too many wrong codes or passwords. Try again in {} min.",
+                        secs.div_ceil(60)
+                    );
+                    channel.close(Some(why)).await;
+                    return Err("locked out".into());
+                }
+                let attempt = Attempt {
+                    inner: inner.clone(),
+                    open: true,
+                };
+                let fresh = totp::verify(secret, &code, totp::unix_now()).is_some_and(|step| {
+                    let mut last = inner.last_code_step.lock();
+                    let fresh = step > *last;
+                    if fresh {
+                        *last = step;
+                    }
+                    fresh
+                });
+                if fresh {
+                    drop(attempt);
+                    if trust {
+                        inner
+                            .trusted_viewers
+                            .trust(viewer_key, now_ms() + TRUST_FOR.as_millis() as u64);
+                    }
+                    return Ok(());
+                }
+                if let HandshakeError::LockedOut { secs } = attempt.fail() {
+                    let why = format!(
+                        "error: Too many wrong codes or passwords. Try again in {} min.",
+                        secs.div_ceil(60)
+                    );
+                    channel.close(Some(why)).await;
+                    return Err("locked out".into());
+                }
+                channel
+                    .outbox
+                    .send(Msg::SecondFactorRequired { wrong: true })
+                    .await;
+            }
+            Some(_) => {}
         }
     }
 }
