@@ -696,10 +696,12 @@ fn recording_reports_its_file_and_ends_with_the_session() {
         assert_eq!(events[0]["path"], Value::Null);
         let last = events.last().unwrap();
         assert_eq!(last["active"], false);
-        let path = last["path"].as_str().unwrap();
+        let path = std::path::Path::new(last["path"].as_str().unwrap());
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert_eq!(path.parent(), Some(std::path::Path::new("/tmp/rc")));
         assert!(
-            path.starts_with("/tmp/rc/RemoteControl - ") && path.ends_with(".mp4"),
-            "{path}"
+            name.starts_with("RemoteControl - ") && name.ends_with(".mp4"),
+            "{name}"
         );
         assert!(last["durationMs"].as_u64().unwrap() >= 400);
 
