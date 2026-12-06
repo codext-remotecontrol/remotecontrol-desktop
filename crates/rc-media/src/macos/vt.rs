@@ -4,8 +4,7 @@
 //! profile (High / Main as fallbacks) at an automatic level, key frames only on demand, live bitrate changes. Output
 //! is converted from AVCC to Annex B with SPS/PPS in front of every key frame. BT.601 limited range, like OpenH264.
 //! CAVLC, not CABAC: viewers without WebCodecs decode with OpenH264, which turns VideoToolbox's CABAC P frames into
-//! garbage within a few frames. Where VideoToolbox encodes CABAC anyway (the CI runners' virtual Macs), the session
-//! runs in Constrained Baseline, which has no CABAC.
+//! garbage within a few frames.
 //!
 //! VideoToolbox encodes in a separate service process, and its calls block, without a timeout, while that service
 //! does not answer (a stopped service stalls `VTCompressionSessionEncodeFrame` for as long as it is stopped). The
@@ -329,8 +328,6 @@ struct Core {
     gpu_convert: bool,
     need_key: bool,
     last_convert: Duration,
-    /// VideoToolbox ignored the request for CAVLC: only Baseline profiles keep it from using CABAC.
-    baseline: bool,
 }
 
 // SAFETY: VTCompressionSession and CVPixelBufferPool are thread-safe CF objects; access goes through `&mut self`.
@@ -376,7 +373,6 @@ impl VtEncoder {
             gpu_convert: false,
             need_key: true,
             last_convert: Duration::ZERO,
-            baseline: false,
         };
         let mut enc = Self {
             core: Some(Box::new(core)),
@@ -386,15 +382,7 @@ impl VtEncoder {
         };
         enc.call("open", OPEN_LIMIT, |c| {
             c.session = Some(c.create_session()?);
-            if c.verify_stream()? {
-                c.baseline = true;
-                c.session = Some(c.create_session()?);
-                if c.verify_stream()? {
-                    return Err(MediaError::Unsupported(
-                        "VideoToolbox encodes CABAC even in Baseline",
-                    ));
-                }
-            }
+            c.verify_color()?;
             c.need_key = true;
             Ok(())
         })?;
@@ -432,8 +420,7 @@ impl VtEncoder {
         }
     }
 
-    /// The H.264 profile the session runs with ("ConstrainedHigh", "High", "Main", "ConstrainedBaseline" or
-    /// "Baseline").
+    /// The H.264 profile the session runs with ("ConstrainedHigh", "High" or "Main").
     pub fn profile(&self) -> &'static str {
         self.core
             .as_ref()
@@ -521,24 +508,14 @@ impl Core {
             CFBoolean::new(false),
         )?;
         let profiles = unsafe {
-            if self.baseline {
-                vec![
-                    (
-                        kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel,
-                        "ConstrainedBaseline",
-                    ),
-                    (kVTProfileLevel_H264_Baseline_AutoLevel, "Baseline"),
-                ]
-            } else {
-                vec![
-                    (
-                        kVTProfileLevel_H264_ConstrainedHigh_AutoLevel,
-                        "ConstrainedHigh",
-                    ),
-                    (kVTProfileLevel_H264_High_AutoLevel, "High"),
-                    (kVTProfileLevel_H264_Main_AutoLevel, "Main"),
-                ]
-            }
+            [
+                (
+                    kVTProfileLevel_H264_ConstrainedHigh_AutoLevel,
+                    "ConstrainedHigh",
+                ),
+                (kVTProfileLevel_H264_High_AutoLevel, "High"),
+                (kVTProfileLevel_H264_Main_AutoLevel, "Main"),
+            ]
         };
         for (level, name) in profiles {
             if s.set(unsafe { kVTCompressionPropertyKey_ProfileLevel }, level) == 0 {
@@ -632,9 +609,8 @@ impl Core {
     }
 
     /// Encodes a mid-gray key frame and checks that VideoToolbox signals BT.601 limited range, like every other
-    /// encoder here. Some systems (e.g. virtual machines) encode full range no matter what we ask for. Returns
-    /// whether the stream is CABAC.
-    fn verify_stream(&mut self) -> Result<bool> {
+    /// encoder here. Some systems (e.g. virtual machines) encode full range no matter what we ask for.
+    fn verify_color(&mut self) -> Result<()> {
         let session = self.session.as_ref().ok_or_else(|| os_err("session", 0))?;
         let pool = session
             .pool
@@ -659,12 +635,8 @@ impl Core {
             .as_ref()
             .and_then(|f| h264::find_nal(&f.data, 7))
             .and_then(h264::parse_sps);
-        let cabac = out
-            .as_ref()
-            .and_then(|f| h264::find_nal(&f.data, 8))
-            .and_then(h264::pps_cabac);
         match sps.and_then(|s| s.color) {
-            Some(c) if !c.full_range && c.matrix == 6 => Ok(cabac.unwrap_or(true)),
+            Some(c) if !c.full_range && c.matrix == 6 => Ok(()),
             other => Err(MediaError::Unsupported(if other.is_some() {
                 "VideoToolbox ignores the requested BT.601 limited range here"
             } else {
@@ -958,13 +930,7 @@ mod tests {
                 .unwrap();
             let sps = h264::parse_sps(h264::find_nal(&key.data, 7).unwrap()).unwrap();
             eprintln!("{sps:?}");
-            let baseline = enc.profile().contains("Baseline");
-            assert!(
-                matches!((baseline, sps.profile_idc), (false, 77 | 100) | (true, 66)),
-                "{} profile, profile_idc {}",
-                enc.profile(),
-                sps.profile_idc
-            );
+            assert!(matches!(sps.profile_idc, 77 | 100), "main or high profile");
             let pps = h264::find_nal(&key.data, 8).and_then(h264::pps_cabac);
             assert_eq!(pps, Some(false), "CAVLC");
             assert_eq!((sps.width, sps.height), (640, 360));
