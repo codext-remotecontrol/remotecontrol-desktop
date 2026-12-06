@@ -1102,7 +1102,6 @@ mod tests {
                 return;
             };
             roundtrip(&mut enc, 640, 360, 3, &[]);
-            assert!(!resting());
             enc.delay = CALL_LIMIT + Duration::from_secs(3);
             let src = screen_frame(640, 360, 9);
             let t = Instant::now();

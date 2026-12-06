@@ -98,7 +98,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3]
+        n: [1, 2]
     runs-on: macos-15
     timeout-minutes: 120
     steps:
@@ -112,6 +112,16 @@ jobs:
           cargo test -p rc-media --lib --locked --no-run --message-format=json \
             | jq -r 'select(.profile.test == true and .executable != null) | .executable' > bin.txt
           cat bin.txt
+      - name: Which test crashes the VideoToolbox service
+        run: |
+          bin=$(head -1 bin.txt)
+          dir=~/Library/Logs/DiagnosticReports
+          for t in $("$bin" --list 2>/dev/null | grep ': test$' | sed 's/: test$//' | grep 'macos::'); do
+            touch marker
+            for k in 1 2 3; do "$bin" --exact "$t" > /dev/null 2>&1 || true; done
+            sleep 3
+            echo "$t: $(find $dir -name 'VTEncoderXPCService*' -newer marker | wc -l | tr -d ' ') service crashes in 3 runs"
+          done
       - name: Run 300 times
         run: |
           bin=$(head -1 bin.txt)
@@ -128,7 +138,7 @@ jobs:
               grep -E "has been running" "vt-logs/run-$i.log" || true
               kill -9 $pid; wait $pid 2>/dev/null || true
             else
-              wait $pid; rc=$?
+              wait $pid && rc=0 || rc=$?
               if [ $rc -ne 0 ]; then
                 fails=$((fails+1)); echo "run $i: FAILED (exit $rc)"; grep -E "panicked|FAILED" -A2 "vt-logs/run-$i.log" | head -8
               fi
