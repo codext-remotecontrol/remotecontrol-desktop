@@ -197,11 +197,15 @@ function ToolbarContent({
 
   return (
     <>
-      <div data-tauri-drag-region="deep" className="flex h-full max-w-[180px] items-center gap-2 pr-2 pl-2.5">
+      {/* Narrow windows keep every button: the name goes first, then the stats. */}
+      <div
+        data-tauri-drag-region="deep"
+        className="flex h-full max-w-[180px] items-center gap-2 pr-2 pl-2.5 max-[880px]:hidden"
+      >
         <Lock className="size-3 shrink-0 text-white/45" strokeWidth={2.25} />
         <span className="truncate text-[13px] font-semibold text-white/90">{name}</span>
       </div>
-      <Sep />
+      <Sep className="max-[880px]:hidden" />
       <DropdownMenu {...menuProps}>
         <Tip label={t('tb.display')}>
           <DropdownMenuTrigger asChild disabled={!connected || displays.length < 2}>
@@ -661,7 +665,7 @@ function StatsChip({ menuProps, t }: { menuProps: MenuProps; t: TFn }) {
           <button
             type="button"
             aria-label={t('tb.details')}
-            className="mx-0.5 inline-flex h-[30px] items-center gap-2 rounded-[9px] px-2 text-[12px] font-medium text-white/80 outline-none transition-colors hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/60 data-[state=open]:bg-white/15"
+            className="mx-0.5 inline-flex h-[30px] items-center gap-2 rounded-[9px] px-2 text-[12px] font-medium whitespace-nowrap text-white/80 outline-none transition-colors hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/60 data-[state=open]:bg-white/15 max-[720px]:hidden"
           >
             <span className="tabular">{fps} fps</span>
             <span className="text-white/35">·</span>
@@ -737,6 +741,6 @@ function Badge({ n }: { n: number }) {
   )
 }
 
-function Sep() {
-  return <span className="mx-1 h-4 w-px bg-white/14" aria-hidden />
+function Sep({ className }: { className?: string }) {
+  return <span className={cn('mx-1 h-4 w-px bg-white/14', className)} aria-hidden />
 }
