@@ -134,6 +134,17 @@ impl Bits {
     }
 }
 
+/// Whether a PPS NAL unit (with its header byte) selects CABAC (`entropy_coding_mode_flag`).
+pub fn pps_cabac(nal: &[u8]) -> Option<bool> {
+    if nal.first()? & 0x1f != 8 {
+        return None;
+    }
+    let mut r = Bits::new(&nal[1..]);
+    r.ue()?;
+    r.ue()?;
+    Some(r.bit()? == 1)
+}
+
 /// Parses the fields of an SPS NAL unit (with its header byte) that matter to us.
 pub fn parse_sps(nal: &[u8]) -> Option<SpsInfo> {
     if nal.first()? & 0x1f != 7 {
@@ -280,6 +291,10 @@ mod tests {
         assert_eq!(out, [0, 0, 0, 1, 0x67, 0xAA, 0, 0, 0, 1, 0x68, 0, 0, 0, 1, 0x65, 0, 0]);
         assert_eq!(nal_types(&out), vec![7, 8, 5]);
         assert_eq!(find_nal(&out, 8), Some(&[0x68][..]));
+        // pps_id 0, sps_id 0, then entropy_coding_mode_flag
+        assert_eq!(pps_cabac(&[0x68, 0b1110_0000]), Some(true));
+        assert_eq!(pps_cabac(&[0x68, 0b1100_0000]), Some(false));
+        assert_eq!(pps_cabac(&[0x67, 0b1110_0000]), None);
         assert!(avcc_to_annex_b(&[0, 0, 0, 9, 1], 4, &mut out).is_err());
         let three = [0, 0, 1, 0x41, 7, 0, 0, 1, 0x41, 8];
         assert_eq!(nal_units(&three).collect::<Vec<_>>(), vec![&[0x41, 7][..], &[0x41, 8][..]]);

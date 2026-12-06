@@ -3,6 +3,8 @@
 //! Low-latency rate control (`EnableLowLatencyRateControl`), real time, no frame reordering, Constrained High
 //! profile (High / Main as fallbacks) at an automatic level, key frames only on demand, live bitrate changes. Output
 //! is converted from AVCC to Annex B with SPS/PPS in front of every key frame. BT.601 limited range, like OpenH264.
+//! CAVLC, not CABAC: viewers without WebCodecs decode with OpenH264, which turns VideoToolbox's CABAC P frames into
+//! garbage within a few frames.
 //!
 //! VideoToolbox encodes in a separate service process, and its calls block, without a timeout, while that service
 //! does not answer (a stopped service stalls `VTCompressionSessionEncodeFrame` for as long as it is stopped). The
@@ -540,7 +542,7 @@ impl Core {
             );
             s.set(
                 kVTCompressionPropertyKey_H264EntropyMode,
-                kVTH264EntropyMode_CABAC,
+                kVTH264EntropyMode_CAVLC,
             );
             s.set(
                 kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
@@ -874,6 +876,37 @@ mod tests {
         })
     }
 
+    /// Moving content without key frames in between, decoded by OpenH264 as viewers without WebCodecs do. With
+    /// CABAC the picture fell apart from the second P frame on (PSNR about 20 dB).
+    #[test]
+    fn long_sequence_decodes_with_openh264() {
+        hardware_test(|| {
+            let (w, h) = (640, 360);
+            let Some(mut enc) = encoder(w, h, 4_000_000) else {
+                return;
+            };
+            let mut dec = crate::openh264_codec::OpenH264Decoder::new().unwrap();
+            let mut cap = crate::synthetic::SyntheticCapturer::new(w, h, 1000);
+            let mut yuv = crate::color::I420::default();
+            let mut n = 0;
+            while n < 120 {
+                let Captured::Frame(f) = cap.next(Duration::from_millis(100)).unwrap() else {
+                    continue;
+                };
+                let src = f.bgra.to_vec();
+                let Some(out) = enc.encode(&frame_ref(&src, w, h), false).unwrap() else {
+                    continue;
+                };
+                let d = dec.decode(&out.data).unwrap().expect("decoded picture");
+                crate::color::bgra_to_i420(&src, w as usize * 4, w, h, &mut yuv).unwrap();
+                let luma = (w * h) as usize;
+                let p = crate::color::psnr(&yuv.data[..luma], &d.i420[..luma]);
+                assert!(p > 35.0, "frame {n}: Y PSNR {p:.1} dB");
+                n += 1;
+            }
+        })
+    }
+
     #[test]
     fn colors_survive_encoding() {
         hardware_test(|| {
@@ -898,6 +931,8 @@ mod tests {
             let sps = h264::parse_sps(h264::find_nal(&key.data, 7).unwrap()).unwrap();
             eprintln!("{sps:?}");
             assert!(matches!(sps.profile_idc, 77 | 100), "main or high profile");
+            let pps = h264::find_nal(&key.data, 8).and_then(h264::pps_cabac);
+            assert_eq!(pps, Some(false), "CAVLC");
             assert_eq!((sps.width, sps.height), (640, 360));
             let color = sps.color.expect("VUI colour description");
             assert_eq!(
