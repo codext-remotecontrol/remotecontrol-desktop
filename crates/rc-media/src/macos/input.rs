@@ -297,15 +297,11 @@ impl InputInjector for MacInjector {
         }
     }
 
+    /// One character per key event: many apps (Tk, Java, ...) read only the first character of an event's string.
     fn text(&mut self, text: &str) -> Result<()> {
-        let units: Vec<u16> = text.encode_utf16().collect();
-        let mut start = 0;
-        while start < units.len() {
-            let mut end = (start + 20).min(units.len());
-            if end < units.len() && (0xD800..0xDC00).contains(&units[end - 1]) {
-                end -= 1;
-            }
-            let chunk = &units[start..end];
+        let mut units = [0u16; 2];
+        for c in text.chars() {
+            let chunk = c.encode_utf16(&mut units);
             for down in [true, false] {
                 let event = self.key_event(0, down, CGEventFlags::from_bits_retain(0x100));
                 if let Some(e) = &event {
@@ -313,7 +309,6 @@ impl InputInjector for MacInjector {
                 }
                 post(event)?;
             }
-            start = end;
         }
         Ok(())
     }
