@@ -681,7 +681,7 @@ impl DxgiCapturer {
         );
     }
 
-    fn release(&mut self) {
+    fn release(&self) {
         if let Some(d) = &self.dup {
             unsafe {
                 let _ = d.dup.ReleaseFrame();
@@ -861,8 +861,8 @@ impl DxgiCapturer {
         };
         drop(tex);
         drop(resource);
-        self.release();
         if let Err(e) = copied {
+            self.release();
             tracing::warn!("video processor failed, scaling on the CPU from now on: {e}");
             self.disable_gpu();
             return Ok(None);
@@ -870,6 +870,7 @@ impl DxgiCapturer {
         if let Some(full) = reference
             && !self.gpu_matches_cpu(&full)
         {
+            self.release();
             self.disable_gpu();
             return Ok(None);
         }
@@ -877,11 +878,14 @@ impl DxgiCapturer {
         let dev = self.dev.as_ref().unwrap();
         let p = self.dup.as_ref().unwrap().pipeline.as_ref().unwrap();
         let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-        unsafe {
+        // The copies above are only queued, and the desktop image may change as soon as the frame is released:
+        // release it once Map has waited for them, or the picture mixes two desktop updates.
+        let mapped = unsafe {
             dev.ctx
                 .Map(&p.staging, 0, D3D11_MAP_READ, 0, Some(&mut map))
-        }
-        .map_err(|e| hr_err("Map", e))?;
+        };
+        self.release();
+        mapped.map_err(|e| hr_err("Map", e))?;
         let pitch = map.RowPitch as usize;
         let ptr = map.pData as *const u8;
         let turns = self.dup.as_ref().unwrap().turns;
