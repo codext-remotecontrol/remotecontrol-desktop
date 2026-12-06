@@ -85,6 +85,9 @@ def probe(a):
         pass
     canvas = tk.Canvas(root, width=w, height=h, bg=bg, highlightthickness=0, cursor="crosshair")
     canvas.pack(fill="both", expand=True)
+    # Windows: DXGI desktop duplication (any client, docs/TESTING.md) gets the bar cut short when only the bar's
+    # area is redrawn; repainting the whole window every tick keeps the captured picture what the screen shows.
+    backdrop = canvas.create_rectangle(0, 0, w, h, fill=bg, outline="") if sys.platform == "win32" else None
     bar = canvas.create_rectangle(0, 0, *BAR_SIZE, fill="#%02x%02x%02x" % BAR_RGB, outline="")
     label = canvas.create_text(w // 2, h // 2, text="rc-e2e probe", fill="white", font=("Helvetica", 32))
     state = {
@@ -124,6 +127,8 @@ def probe(a):
         pos[0] = (pos[0] + 12) % max(cw - BAR_SIZE[0] - 40, 1)
         top = int(ch * 0.8)
         canvas.coords(bar, pos[0], top, pos[0] + BAR_SIZE[0], top + BAR_SIZE[1])
+        if backdrop:
+            canvas.itemconfigure(backdrop, fill=bg)
         root.after(16, tick)
 
     def clipboard_text():

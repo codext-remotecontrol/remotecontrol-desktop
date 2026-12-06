@@ -16,7 +16,14 @@ export RC_PASSWORD
 pids=()
 cleanup() {
   for p in ${pids[@]+"${pids[@]}"}; do kill "$p" 2>/dev/null || true; done
-  for p in ${pids[@]+"${pids[@]}"}; do wait "$p" 2>/dev/null || true; done
+  for p in ${pids[@]+"${pids[@]}"}; do
+    for _ in $(seq 1 50); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
+    if kill -0 "$p" 2>/dev/null; then
+      echo "pid $p ($(ps -p "$p" -o comm= 2>/dev/null)) still running 5 s after SIGTERM, killing it"
+      kill -9 "$p" 2>/dev/null || true
+    fi
+    wait "$p" 2>/dev/null || true
+  done
 }
 trap cleanup EXIT
 
@@ -54,7 +61,7 @@ grep '^ID:' "$OUT/host.log" | tail -1
 echo "online, waiting for the viewer"
 wait_for "$OUT/host.log" 'session .* started' "${WAIT_VIEWER:-2700}" || { cat "$OUT/host.log" "$OUT/host.err"; exit 1; }
 grep 'started' "$OUT/host.log"
-wait_for "$OUT/host.log" 'session .* ended' 600 || true
+wait_for "$OUT/host.log" 'session .* ended' 600 && echo "session ended ($(date -u +%H:%M:%S))" || true
 sleep 2
 cleanup
 pids=()
