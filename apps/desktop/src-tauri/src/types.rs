@@ -151,6 +151,34 @@ pub struct AppState {
     /// A host session that just failed (for example no screen recording permission), shown for a few seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_error: Option<HostErrorEvent>,
+    /// The permanent password also needs a code from an authenticator app.
+    #[serde(default)]
+    pub second_factor: bool,
+    /// Viewer devices that skip the code for now.
+    #[serde(default)]
+    pub trusted_devices: usize,
+}
+
+/// A viewer device the user approved (`list_approved_devices`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovedDevice {
+    pub fingerprint: String,
+    pub device_ids: Vec<String>,
+    pub name: String,
+    /// Unix ms; 0 when approved before 2.1.
+    pub approved_at: u64,
+}
+
+/// What the UI shows to set up the authenticator app (`second_factor_setup`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecondFactorSetup {
+    /// Base32, in groups of four.
+    pub secret: String,
+    pub uri: String,
+    /// The `uri` as a QR code (SVG document).
+    pub qr_svg: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,6 +223,10 @@ pub struct Settings {
     pub theme: Theme,
     pub language: Language,
     pub auto_update: bool,
+    /// Lock this computer when the last remote session ends.
+    pub lock_on_session_end: bool,
+    /// The permanent password works only from devices approved before; others are asked for first.
+    pub approved_devices_only: bool,
 }
 
 impl Default for Settings {
@@ -212,6 +244,8 @@ impl Default for Settings {
             theme: Theme::System,
             language: Language::System,
             auto_update: true,
+            lock_on_session_end: false,
+            approved_devices_only: false,
         }
     }
 }
@@ -226,6 +260,8 @@ impl SettingsPatch {
             || self.direct_connections.is_some()
             || self.launch_at_login.is_some()
             || self.auto_update.is_some()
+            || self.lock_on_session_end.is_some()
+            || self.approved_devices_only.is_some()
     }
 }
 
@@ -267,6 +303,12 @@ impl Settings {
         if let Some(v) = patch.auto_update {
             self.auto_update = v;
         }
+        if let Some(v) = patch.lock_on_session_end {
+            self.lock_on_session_end = v;
+        }
+        if let Some(v) = patch.approved_devices_only {
+            self.approved_devices_only = v;
+        }
     }
 }
 
@@ -298,6 +340,10 @@ pub struct SettingsPatch {
     pub language: Option<Language>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_update: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lock_on_session_end: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approved_devices_only: Option<bool>,
 }
 
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
@@ -316,15 +362,41 @@ pub struct SavedDevice {
     pub has_password: bool,
     pub fingerprint: Option<String>,
     pub pinned: bool,
+    /// Address book group; `None` = not in a group.
+    #[serde(default)]
+    pub group: Option<String>,
+    /// MAC addresses for wake-on-LAN ("aa:bb:cc:dd:ee:ff"), learned when a session to the device connects.
+    #[serde(default)]
+    pub macs: Vec<String>,
 }
 
+pub const MAX_GROUP_CHARS: usize = 40;
+
 /// Arguments of `save_device`. `password`: `None` = unchanged, `Some(None)` = forget, `Some(Some(_))` = store.
+/// `group`: `None` = unchanged, `Some(None)` or an empty name = no group.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SaveDeviceRequest {
     pub id: String,
     pub name: Option<String>,
     pub password: Option<Option<String>>,
     pub pinned: Option<bool>,
+    pub group: Option<Option<String>>,
+}
+
+impl SaveDeviceRequest {
+    /// The group to store: trimmed, empty = none. `Err` when the name is too long.
+    pub fn normalized_group(&self) -> Result<Option<Option<String>>, String> {
+        let Some(group) = &self.group else {
+            return Ok(None);
+        };
+        let group = group.as_deref().map(str::trim).filter(|g| !g.is_empty());
+        if group.is_some_and(|g| g.chars().count() > MAX_GROUP_CHARS) {
+            return Err(format!(
+                "A group name has at most {MAX_GROUP_CHARS} characters"
+            ));
+        }
+        Ok(Some(group.map(str::to_string)))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -473,6 +545,21 @@ pub enum SessionCommand {
     CancelFile {
         id: u32,
     },
+    Restart,
+    LockScreen,
+    SecondFactor {
+        code: String,
+        #[serde(default)]
+        trust: bool,
+    },
+    LockOnDisconnect {
+        enabled: bool,
+    },
+    Record {
+        enabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dir: Option<String>,
+    },
     Disconnect,
 }
 
@@ -482,8 +569,10 @@ pub enum SessionStatus {
     Connecting,
     Handshaking,
     AwaitingApproval,
+    AwaitingCode,
     Connected,
     Reconnecting,
+    Restarting,
     Closed,
 }
 
@@ -549,6 +638,8 @@ pub struct HostEvent {
     pub permissions: Permissions,
     pub auth_mode: AuthMode,
     pub fingerprint: String,
+    #[serde(default)]
+    pub features: Vec<String>,
 }
 
 /// Payload of the `video-config` session event (without its `type` tag).
@@ -625,6 +716,21 @@ pub enum SessionEvent {
     },
     Error {
         message: String,
+    },
+    Action {
+        action: String,
+        error: Option<String>,
+    },
+    WakeInfo {
+        macs: Vec<String>,
+    },
+    Recording {
+        active: bool,
+        path: Option<String>,
+        started_at: u64,
+        duration_ms: u64,
+        bytes: u64,
+        error: Option<String>,
     },
 }
 
@@ -879,6 +985,49 @@ mod tests {
             encoder: "x".into(),
         };
         assert_eq!(serde_json::to_value(ev).unwrap()["rttMs"], json!(9.0));
+
+        let cmd: SessionCommand =
+            serde_json::from_value(json!({ "t": "record", "enabled": true })).unwrap();
+        assert_eq!(
+            cmd,
+            SessionCommand::Record {
+                enabled: true,
+                dir: None
+            }
+        );
+        let engine: rc_engine::SessionCommand =
+            serde_json::from_value(serde_json::to_value(&cmd).unwrap()).unwrap();
+        assert_eq!(
+            engine,
+            rc_engine::SessionCommand::Record {
+                enabled: true,
+                dir: None
+            }
+        );
+        let ev = SessionEvent::Recording {
+            active: false,
+            path: Some("/Movies/a.mp4".into()),
+            started_at: 1,
+            duration_ms: 2,
+            bytes: 3,
+            error: None,
+        };
+        let engine = rc_engine::SessionEvent::Recording {
+            active: false,
+            path: Some("/Movies/a.mp4".into()),
+            started_at: 1,
+            duration_ms: 2,
+            bytes: 3,
+            error: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&ev).unwrap(),
+            json!({ "type": "recording", "active": false, "path": "/Movies/a.mp4", "startedAt": 1, "durationMs": 2, "bytes": 3, "error": null })
+        );
+        assert_eq!(
+            serde_json::to_value(&ev).unwrap(),
+            serde_json::to_value(&engine).unwrap()
+        );
     }
 
     #[test]
@@ -892,6 +1041,7 @@ mod tests {
             permissions: Permissions::default(),
             auth_mode: AuthMode::Approved,
             fingerprint: "AB12 CD34 EF56 7890".into(),
+            features: vec!["restart".into()],
         };
         let video = VideoConfig {
             display: 1,
@@ -926,6 +1076,63 @@ mod tests {
             serde_json::to_value(SessionEvent::VideoConfig(video)).unwrap(),
             v["video"]
         );
+    }
+
+    #[test]
+    fn saved_devices_without_a_group_load() {
+        let old = json!([{ "id": "482913675", "name": "Studio iMac", "os": "macos", "lastConnected": 1,
+                           "hasPassword": false, "fingerprint": null, "pinned": true }]);
+        let devices: Vec<SavedDevice> = serde_json::from_value(old).unwrap();
+        assert_eq!(devices[0].group, None);
+        let mut d = devices[0].clone();
+        d.group = Some("Office".into());
+        let v = serde_json::to_value(&d).unwrap();
+        assert_eq!(v["group"], json!("Office"));
+        assert_eq!(serde_json::from_value::<SavedDevice>(v).unwrap(), d);
+    }
+
+    #[test]
+    fn group_names_are_trimmed_and_limited() {
+        let req = |group: Option<Option<&str>>| SaveDeviceRequest {
+            id: "482913675".into(),
+            group: group.map(|g| g.map(str::to_string)),
+            ..Default::default()
+        };
+        assert_eq!(req(None).normalized_group(), Ok(None));
+        assert_eq!(req(Some(None)).normalized_group(), Ok(Some(None)));
+        assert_eq!(req(Some(Some("   "))).normalized_group(), Ok(Some(None)));
+        assert_eq!(
+            req(Some(Some("  Office  "))).normalized_group(),
+            Ok(Some(Some("Office".into())))
+        );
+        let max = "ä".repeat(MAX_GROUP_CHARS);
+        assert_eq!(
+            req(Some(Some(&max))).normalized_group(),
+            Ok(Some(Some(max.clone())))
+        );
+        assert!(
+            req(Some(Some(&format!("{max}x"))))
+                .normalized_group()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn wake_info_event_and_device_macs() {
+        assert_eq!(
+            serde_json::to_value(SessionEvent::WakeInfo {
+                macs: vec!["00:00:5e:00:53:01".into()]
+            })
+            .unwrap(),
+            json!({ "type": "wake-info", "macs": ["00:00:5e:00:53:01"] })
+        );
+        let d: SavedDevice = serde_json::from_value(json!({
+            "id": "123456789", "name": "Mac", "os": null, "lastConnected": null,
+            "hasPassword": false, "fingerprint": null, "pinned": false
+        }))
+        .unwrap();
+        assert!(d.macs.is_empty());
+        assert_eq!(serde_json::to_value(&d).unwrap()["macs"], json!([]));
     }
 
     #[test]

@@ -34,6 +34,7 @@ pub trait ClipboardAccess: Send + Sync {
 }
 
 type Factory<T> = Arc<dyn Fn() -> MResult<T> + Send + Sync>;
+type Action = Arc<dyn Fn() -> MResult<()> + Send + Sync>;
 type CapturerFactory = Arc<dyn Fn(&CaptureOptions) -> MResult<Box<dyn Capturer>> + Send + Sync>;
 type EncoderFactory = Arc<dyn Fn(&EncoderConfig) -> MResult<Box<dyn VideoEncoder>> + Send + Sync>;
 
@@ -50,6 +51,12 @@ pub struct Platform {
     pub open_audio_capturer: Factory<Box<dyn AudioCapturer>>,
     pub clipboard: Arc<dyn ClipboardAccess>,
     pub device_name: Arc<dyn Fn() -> String + Send + Sync>,
+    /// Restarts the computer (a viewer asked for it).
+    pub restart: Action,
+    /// Locks the screen.
+    pub lock_screen: Action,
+    /// MAC addresses of the physical network adapters, for wake-on-LAN (`Msg::WakeInfo`).
+    pub wake_macs: Arc<dyn Fn() -> Vec<[u8; 6]> + Send + Sync>,
 }
 
 impl std::fmt::Debug for Platform {
@@ -71,6 +78,9 @@ impl Platform {
             open_audio_capturer: Arc::new(rc_media::open_audio_capturer),
             clipboard: Arc::new(SystemClipboard::default()),
             device_name: Arc::new(rc_media::device_name),
+            restart: Arc::new(rc_media::power::restart),
+            lock_screen: Arc::new(rc_media::power::lock_screen),
+            wake_macs: Arc::new(rc_media::net::wake_macs),
         }
     }
 
@@ -86,6 +96,7 @@ impl Platform {
             clipboard: Arc::new(MemoryClipboard::default()),
             capturers_opened: Arc::new(Mutex::new(Vec::new())),
             frames_captured: Arc::new(Mutex::new(0)),
+            power: Arc::new(Mutex::new(Vec::new())),
         };
         let displays = opts.displays.clone();
         let displays2 = opts.displays.clone();
@@ -96,6 +107,9 @@ impl Platform {
         let captured = handles.frames_captured.clone();
         let injector = handles.input.clone();
         let name = opts.device_name.clone();
+        let macs = opts.wake_macs.clone();
+        let restarts = handles.power.clone();
+        let locks = handles.power.clone();
         let platform = Self {
             displays: Arc::new(move || Ok(displays.clone())),
             open_capturer: Arc::new(move |o: &CaptureOptions| {
@@ -143,6 +157,15 @@ impl Platform {
             }),
             clipboard: handles.clipboard.clone(),
             device_name: Arc::new(move || name.clone()),
+            restart: Arc::new(move || {
+                restarts.lock().push(PowerAction::Restart);
+                Ok(())
+            }),
+            lock_screen: Arc::new(move || {
+                locks.lock().push(PowerAction::Lock);
+                Ok(())
+            }),
+            wake_macs: Arc::new(move || macs.clone()),
         };
         (platform, handles)
     }
@@ -171,7 +194,15 @@ pub struct SyntheticOptions {
     /// Pad every encoded frame to at least this many bytes (0 = tiny frames).
     pub frame_bytes: usize,
     pub device_name: String,
+    /// Reported as the network adapters' addresses ([`SYNTHETIC_MACS`] by default).
+    pub wake_macs: Vec<[u8; 6]>,
 }
+
+/// Addresses of the synthetic host's adapters (from the range reserved for documentation, RFC 7042).
+pub const SYNTHETIC_MACS: [[u8; 6]; 2] = [
+    [0x00, 0x00, 0x5e, 0x00, 0x53, 0x01],
+    [0x00, 0x00, 0x5e, 0x00, 0x53, 0x02],
+];
 
 impl Default for SyntheticOptions {
     fn default() -> Self {
@@ -181,6 +212,7 @@ impl Default for SyntheticOptions {
             capture_unsupported: None,
             frame_bytes: 0,
             device_name: "Synthetic".into(),
+            wake_macs: SYNTHETIC_MACS.to_vec(),
         }
     }
 }
@@ -209,6 +241,14 @@ pub struct SyntheticHandles {
     pub clipboard: Arc<MemoryClipboard>,
     pub capturers_opened: Arc<Mutex<Vec<CaptureOptions>>>,
     pub frames_captured: Arc<Mutex<u64>>,
+    /// Restarts and locks the host was asked for, in order.
+    pub power: Arc<Mutex<Vec<PowerAction>>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerAction {
+    Restart,
+    Lock,
 }
 
 impl SyntheticHandles {

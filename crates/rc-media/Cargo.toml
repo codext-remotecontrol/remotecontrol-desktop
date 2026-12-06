@@ -39,6 +39,7 @@ objc2-screen-capture-kit = "0.3"
 objc2-app-kit = "0.3"
 objc2-application-services = "0.3"
 objc2-system-configuration = "0.3"
+libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.101", features = [
@@ -50,12 +51,15 @@ windows = { version = "0.101", features = [
   "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Gdi",
   "Win32_Media_MediaFoundation",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
   "Win32_Security",
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
   "Win32_System_LibraryLoader",
   "Win32_System_Ole",
   "Win32_System_Registry",
+  "Win32_System_Shutdown",
   "Win32_System_StationsAndDesktops",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",

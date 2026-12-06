@@ -163,6 +163,17 @@ host   -> viewer sealed Msg::AuthOk | sealed Msg::AwaitingApproval | Handshake::
   password may the host choose approval: a viewer that offered a password accepts only password keys, and aborts
   when `AuthOk.mode` differs from the mode its keys proved, or when an approval arrives without `AwaitingApproval`
   first.
+* **Second factor (v2.1).** A host can require a code from an authenticator app (TOTP, RFC 6238: HMAC-SHA1, 6
+  digits, 30 s, one step of drift either side) for sessions with the permanent password. Its first sealed message is
+  then `SecondFactorRequired { wrong: false }` instead of `AuthOk`. A viewer that can answer sends `Features` with
+  `second-factor` at once and later `SecondFactor { code, trust }`; the host answers `SecondFactorRequired { wrong:
+  true }` or `AuthOk`. A viewer that stays silent for 5 s (2.0 drops the message) gets `Bye { "error: ..." }` with
+  the reason. Wrong codes count toward the password limit below; a code works once; the viewer has 2 minutes.
+  `trust: true` makes the host skip the code for this viewer key for 30 days (the host user can forget all trusted
+  keys; a new secret forgets them too). The one-time password and approvals never ask for a code.
+* **Approved devices only (host setting).** The host may let the permanent password connect unattended only from
+  viewer keys its user approved before. For any other key the host first sends `AwaitingApproval`, shows the prompt
+  and then sends `AuthOk { mode: Password }`. Viewers since 2.0 accept this order, so it needs no new message.
 * **Host key pinning.** The viewer pins the host key per id (trust on first use) only after a password session or
   an approval with the code shown, and refuses a changed key unless the user confirms.
 * **Limits.** Wrong passwords: 5 failures per 10 minutes, then `LockedOut` for 5 minutes. Each attempt is reserved
@@ -206,6 +217,27 @@ fragments (first plaintext byte: 1 = more, 0 = last).
 6. Audio (only while the viewer asked for it with `SetAudio` and has the audio permission): `AudioConfig
    { sample_rate: 48000, channels: 2 }`, then `AudioFrame { ts_us, opus }`, 20 ms Opus frames at about 96 kbit/s.
 7. `Ping`/`Pong` every 2 s for RTT.
+8. Optional features (v2.1). New messages are appended to `Msg`, so their wire index never changes the older ones;
+   a 2.0 peer cannot decode them and drops them (it logs and continues). The host sends `Features { list }` right
+   after `HostInfo`; the viewer answers with its own `Features`. A peer that sent none is treated as 2.0: the viewer
+   offers nothing that needs a feature.
+   * `restart`: viewer `Restart` -> host `ActionResult { action: "restart", error: None }`, then the host restarts
+     (`error: Some(..)` if it can't). `lock`: viewer `LockScreen` -> host locks its screen and answers
+     `ActionResult { action: "lock", .. }`. Both need the control permission (`error: "permission denied"`).
+   * `autostart`: the host app starts with the user's login, so a viewer can reconnect after a restart. After a
+     confirmed restart the viewer polls `/v1/presence` (every 4 s) until the host went offline and is online again,
+     then connects as usual.
+   * `wake-info`: the host sends `WakeInfo { macs }` after `Features` (see 9).
+   * `second-factor` (viewer): it can answer `SecondFactorRequired` (see the handshake).
+   * Hosts may lock their screen when the last session ends (a local setting, no message).
+9. Wake-on-LAN: a host with `wake-info` sends `WakeInfo { macs }` after `Features`: the MAC addresses (6 bytes each)
+   of its physical Ethernet and Wi-Fi adapters, connected ones first, at most 8, possibly none. Loopback, VPN,
+   Tailscale, Docker, bridge and virtual machine adapters are left out where the OS tells them apart, and so are idle
+   adapters with a locally administered address. The viewer keeps at most 8 unicast, non-zero addresses; the app
+   stores them with the saved device. To wake it, the app sends a magic packet (6 x `0xFF`, then the address 16
+   times) by UDP broadcast to `255.255.255.255:9` and to the directed broadcast of each local IPv4 network on ports 9
+   and 7, three times (`rc_engine::wake`). Nothing relays these packets: they only reach a computer on the viewer's
+   own local network, and only if wake-on-LAN is enabled in its firmware and OS.
 
 ### Direct path (LAN, Tailscale)
 

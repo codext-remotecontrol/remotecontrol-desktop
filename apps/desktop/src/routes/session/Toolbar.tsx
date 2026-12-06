@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowLeftRight,
+  Camera,
+  CircleDot,
   ClipboardCopy,
   ClipboardX,
   Eye,
@@ -8,10 +10,13 @@ import {
   Gauge,
   Keyboard,
   Lock,
+  LockKeyhole,
   Maximize,
   MessageCircle,
   Minimize,
   Monitor,
+  Power,
+  RotateCcw,
   Scan,
   Volume2,
   VolumeX,
@@ -21,19 +26,34 @@ import { AnimatePresence, motion } from 'motion/react'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Kbd, Segmented } from '@/components/common'
-import { formatBitrate, formatRtt } from '@/lib/format'
+import { formatBitrate, formatDuration, formatRtt } from '@/lib/format'
 import { formatId } from '@/lib/id'
 import { releaseComboLabel } from '@/lib/input/keys'
 import type { ScaleMode } from '@/lib/input/coords'
 import { isMac } from '@/lib/platform'
+import { recordingElapsed } from '@/lib/recording'
 import { useApp, useT, type TFn } from '@/lib/store'
 import type { PathKind, Quality } from '@/lib/types'
 import { cn } from '@/lib/utils'
@@ -50,7 +70,12 @@ export type ToolbarActions = {
   sendCombo: (codes: string[]) => void
   sendSecureAttention: () => void
   togglePanel: (p: 'files' | 'chat') => void
+  toggleRecording: () => void
+  screenshot: () => void
   toggleFullscreen: () => void
+  lockScreen: () => void
+  restart: () => void
+  setLockOnDisconnect: (on: boolean) => void
   disconnect: () => void
 }
 
@@ -60,6 +85,7 @@ const REVEAL_EDGE_PX = 8
 export function Toolbar({ actions, fullscreen }: { actions: ToolbarActions; fullscreen: boolean }) {
   const t = useT()
   const status = useSession((s) => s.status)
+  const recording = useSession((s) => !!s.recording?.active)
   const [visible, setVisible] = useState(true)
   const [menus, setMenus] = useState(0)
   const hovering = useRef(false)
@@ -120,14 +146,16 @@ export function Toolbar({ actions, fullscreen }: { actions: ToolbarActions; full
           <motion.button
             key="handle"
             type="button"
-            aria-label={t('tb.show')}
+            aria-label={recording ? t('tb.showRecording') : t('tb.show')}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onPointerEnter={() => setVisible(true)}
             onFocus={() => setVisible(true)}
-            className="pointer-events-auto mt-0.5 h-[5px] w-10 rounded-full bg-white/25 outline-none hover:bg-white/45 focus-visible:ring-2 focus-visible:ring-white/60"
-          />
+            className="pointer-events-auto relative mt-0.5 h-[5px] w-10 rounded-full bg-white/25 outline-none hover:bg-white/45 focus-visible:ring-2 focus-visible:ring-white/60"
+          >
+            {recording && <RecordingDot className="absolute top-1/2 left-full ml-2 size-1.5 -translate-y-1/2" />}
+          </motion.button>
         )}
       </AnimatePresence>
     </div>
@@ -169,11 +197,15 @@ function ToolbarContent({
 
   return (
     <>
-      <div data-tauri-drag-region="deep" className="flex h-full max-w-[180px] items-center gap-2 pr-2 pl-2.5">
+      {/* Narrow windows keep every button: the name goes first, then the stats. */}
+      <div
+        data-tauri-drag-region="deep"
+        className="flex h-full max-w-[180px] items-center gap-2 pr-2 pl-2.5 max-[880px]:hidden"
+      >
         <Lock className="size-3 shrink-0 text-white/45" strokeWidth={2.25} />
         <span className="truncate text-[13px] font-semibold text-white/90">{name}</span>
       </div>
-      <Sep />
+      <Sep className="max-[880px]:hidden" />
       <DropdownMenu {...menuProps}>
         <Tip label={t('tb.display')}>
           <DropdownMenuTrigger asChild disabled={!connected || displays.length < 2}>
@@ -284,6 +316,7 @@ function ToolbarContent({
       </Tip>
       <SoundButton actions={actions} name={name} t={t} />
       <KeyboardPopover actions={actions} menuProps={menuProps} name={name} hostOs={host?.os} t={t} />
+      <ActionsMenu actions={actions} menuProps={menuProps} name={name} t={t} />
       <Sep />
       <Tip label={t('tb.files')}>
         <TbButton
@@ -307,6 +340,12 @@ function ToolbarContent({
           <Badge n={unread} />
         </TbButton>
       </Tip>
+      <Tip label={t('tb.screenshot')}>
+        <TbButton aria-label={t('tb.screenshot')} disabled={!connected} onClick={actions.screenshot}>
+          <Camera />
+        </TbButton>
+      </Tip>
+      <RecordButton actions={actions} t={t} />
       <Sep />
       <StatsChip menuProps={menuProps} t={t} />
       <Tip label={fullscreen ? t('tb.exitFullscreen') : t('tb.fullscreen')}>
@@ -357,6 +396,52 @@ function SoundButton({ actions, name, t }: { actions: ToolbarActions; name: stri
         {audioOn && usable ? <Volume2 /> : <VolumeX />}
       </TbButton>
     </Tip>
+  )
+}
+
+function RecordButton({ actions, t }: { actions: ToolbarActions; t: TFn }) {
+  const recording = useSession((s) => s.recording)
+  const connected = useSession((s) => s.status === 'connected')
+  const active = !!recording?.active
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!active) return
+    setNow(Date.now())
+    const id = setInterval(() => setNow(Date.now()), 500)
+    return () => clearInterval(id)
+  }, [active])
+  const label = active ? t('tb.recordStop') : t('tb.record')
+  return (
+    <Tip label={label}>
+      <TbButton
+        aria-label={label}
+        aria-pressed={active}
+        disabled={!active && !connected}
+        onClick={actions.toggleRecording}
+        className={active ? 'gap-1.5 px-2' : undefined}
+      >
+        {active && recording ? (
+          <>
+            <RecordingDot />
+            <span className="text-[12px] font-medium text-white/90 tabular">
+              {formatDuration(recordingElapsed(recording, now))}
+            </span>
+          </>
+        ) : (
+          <CircleDot />
+        )}
+      </TbButton>
+    </Tip>
+  )
+}
+
+function RecordingDot({ className }: { className?: string }) {
+  return (
+    <span
+      aria-hidden
+      className={cn('block size-2 shrink-0 rounded-full bg-[#ff453a]', className)}
+      style={{ animation: 'rc-breathe 2.4s ease-in-out infinite' }}
+    />
   )
 }
 
@@ -429,6 +514,114 @@ function KeyboardPopover({
   )
 }
 
+function ActionsMenu({
+  actions,
+  menuProps,
+  name,
+  t,
+}: {
+  actions: ToolbarActions
+  menuProps: MenuProps
+  name: string
+  t: TFn
+}) {
+  const host = useSession((s) => s.host)
+  const connected = useSession((s) => s.status === 'connected')
+  const control = useSession((s) => s.permissions?.control ?? true)
+  const lockOnDisconnect = useSession((s) => s.lockOnDisconnect)
+  const [confirm, setConfirm] = useState(false)
+  const features = host?.features ?? []
+  const canLock = features.includes('lock')
+  const canRestart = features.includes('restart')
+  const note = !canLock && !canRestart ? t('actions.needsUpdate', { name }) : !control ? t('actions.noControl', { name }) : null
+  const openConfirm = (o: boolean) => {
+    setConfirm(o)
+    menuProps.onOpenChange(o)
+  }
+  return (
+    <>
+      <DropdownMenu {...menuProps}>
+        <Tip label={t('tb.actions')}>
+          <DropdownMenuTrigger asChild disabled={!connected}>
+            <TbButton aria-label={t('tb.actions')}>
+              <Power />
+            </TbButton>
+          </DropdownMenuTrigger>
+        </Tip>
+        <DropdownMenuContent align="center" className="w-[260px]">
+          <DropdownMenuItem disabled={!canLock || !control} onSelect={actions.lockScreen}>
+            <LockKeyhole />
+            {t('actions.lock')}
+          </DropdownMenuItem>
+          <DropdownMenuItem disabled={!canRestart || !control} onSelect={() => openConfirm(true)}>
+            <RotateCcw />
+            {t('actions.restart')}
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuCheckboxItem
+            checked={lockOnDisconnect}
+            disabled={!canLock || !control}
+            onCheckedChange={(v) => actions.setLockOnDisconnect(v === true)}
+            onSelect={(e) => e.preventDefault()}
+          >
+            {t('actions.lockOnDisconnect')}
+          </DropdownMenuCheckboxItem>
+          {note && <p className="px-2 pt-1 pb-1.5 text-xs leading-[16px] text-muted-foreground">{note}</p>}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <RestartDialog open={confirm} onOpenChange={openConfirm} onConfirm={actions.restart} name={name} t={t} />
+    </>
+  )
+}
+
+function RestartDialog({
+  open,
+  onOpenChange,
+  onConfirm,
+  name,
+  t,
+}: {
+  open: boolean
+  onOpenChange: (o: boolean) => void
+  onConfirm: () => void
+  name: string
+  t: TFn
+}) {
+  const host = useSession((s) => s.host)
+  const notes = [
+    host && !host.features.includes('autostart') ? t('restart.noAutostart', { name }) : null,
+    host && host.authMode !== 'permanent-password' ? t('restart.approval', { name }) : null,
+    host?.os === 'macos' ? t('restart.mac') : null,
+  ].filter((n): n is string => !!n)
+  return (
+    <AlertDialog open={open} onOpenChange={onOpenChange}>
+      <AlertDialogContent size="sm">
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t('restart.title', { name })}</AlertDialogTitle>
+          <AlertDialogDescription>{t('restart.body')}</AlertDialogDescription>
+        </AlertDialogHeader>
+        {notes.length > 0 && (
+          <ul className="space-y-1.5 text-center text-xs leading-[17px] text-muted-foreground">
+            {notes.map((n) => (
+              <li key={n}>{n}</li>
+            ))}
+          </ul>
+        )}
+        <AlertDialogFooter>
+          <AlertDialogCancel asChild>
+            <Button variant="secondary">{t('common.cancel')}</Button>
+          </AlertDialogCancel>
+          <AlertDialogAction asChild>
+            <Button variant="destructive" onClick={onConfirm}>
+              {t('restart.confirm')}
+            </Button>
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+
 const PATH_TONE: Record<PathKind, string> = {
   relay: 'bg-white/12 text-white/80',
   lan: 'bg-[#30d158]/22 text-[#6ee391]',
@@ -472,7 +665,7 @@ function StatsChip({ menuProps, t }: { menuProps: MenuProps; t: TFn }) {
           <button
             type="button"
             aria-label={t('tb.details')}
-            className="mx-0.5 inline-flex h-[30px] items-center gap-2 rounded-[9px] px-2 text-[12px] font-medium text-white/80 outline-none transition-colors hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/60 data-[state=open]:bg-white/15"
+            className="mx-0.5 inline-flex h-[30px] items-center gap-2 rounded-[9px] px-2 text-[12px] font-medium whitespace-nowrap text-white/80 outline-none transition-colors hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/60 data-[state=open]:bg-white/15 max-[720px]:hidden"
           >
             <span className="tabular">{fps} fps</span>
             <span className="text-white/35">·</span>
@@ -548,6 +741,6 @@ function Badge({ n }: { n: number }) {
   )
 }
 
-function Sep() {
-  return <span className="mx-1 h-4 w-px bg-white/14" aria-hidden />
+function Sep({ className }: { className?: string }) {
+  return <span className={cn('mx-1 h-4 w-px bg-white/14', className)} aria-hidden />
 }

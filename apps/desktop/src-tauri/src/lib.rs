@@ -2,7 +2,9 @@ pub mod backend;
 pub mod commands;
 pub mod engine_backend;
 pub mod h264;
+pub mod history;
 pub mod mock;
+pub mod second_factor;
 pub mod secrets;
 pub mod shell;
 pub mod tray;
@@ -168,6 +170,10 @@ pub fn run() {
             commands::save_device,
             commands::remove_device,
             commands::presence,
+            commands::list_history,
+            commands::clear_history,
+            commands::wake_device,
+            commands::save_screenshot,
             commands::connect,
             commands::session_attach,
             commands::session_input,
@@ -179,6 +185,12 @@ pub fn run() {
             commands::host_session_update,
             commands::host_session_disconnect,
             commands::host_chat,
+            commands::second_factor_setup,
+            commands::second_factor_enable,
+            commands::second_factor_disable,
+            commands::forget_trusted_devices,
+            commands::list_approved_devices,
+            commands::forget_approved_device,
             commands::debug_action,
             commands::ui_ready,
             commands::log_metric,

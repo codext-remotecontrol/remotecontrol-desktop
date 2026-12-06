@@ -18,9 +18,13 @@ use rand::Rng;
 use tauri::async_runtime::JoinHandle;
 
 use crate::backend::{AppEvent, Backend, BackendError, BackendResult, SessionSink, Shell};
+use crate::history::{self, History, HistoryEntry, IncomingSession};
 use crate::types::*;
 use session::{HostProfile, Session, SessionConfig};
-use store::{Persisted, SEEDS, Store, fake_fingerprint};
+use store::{Persisted, SEEDS, Store, fake_fingerprint, fake_macs, seed_history};
+
+/// How long a simulated computer takes to wake up.
+const WAKE_DELAY_MS: u64 = 8_000;
 
 pub(crate) fn spawn<F: Future<Output = ()> + Send + 'static>(future: F) -> JoinHandle<()> {
     tauri::async_runtime::spawn(future)
@@ -71,6 +75,10 @@ struct State {
     host_tasks: HashMap<String, Vec<JoinHandle<()>>>,
     accepted_host_keys: HashSet<String>,
     host_replies: usize,
+    pending_second_factor: Option<Vec<u8>>,
+    approved: Vec<ApprovedDevice>,
+    /// Devices sent a wake-up, with when.
+    woken: HashMap<String, u64>,
 }
 
 pub(crate) struct Inner {
@@ -79,6 +87,7 @@ pub(crate) struct Inner {
     hostname: String,
     persist_lock: Mutex<()>,
     st: Mutex<State>,
+    history: Mutex<History>,
 }
 
 /// The simulated backend. What a connection does depends on the last digit of the target id (see `session.rs`).
@@ -89,6 +98,14 @@ pub struct MockBackend {
 impl MockBackend {
     /// `data_dir`: where settings and the address book are kept (`None` keeps everything in memory).
     pub fn new(shell: Arc<dyn Shell>, data_dir: Option<PathBuf>) -> Self {
+        let history_path = data_dir.as_ref().map(|d| d.join(history::HISTORY_FILE));
+        let seed = !history_path.as_ref().is_some_and(|p| p.exists());
+        let mut history = History::load(history_path);
+        if seed {
+            for entry in seed_history(now_ms()) {
+                history.insert(entry);
+            }
+        }
         let store = Store::new(data_dir);
         let data = store.load();
         let otp = data
@@ -125,7 +142,16 @@ impl MockBackend {
                 host_tasks: HashMap::new(),
                 accepted_host_keys: HashSet::new(),
                 host_replies: 0,
+                pending_second_factor: None,
+                approved: vec![ApprovedDevice {
+                    fingerprint: "3B7C 19A0 E4D2 8F61".into(),
+                    device_ids: vec!["204718593".into()],
+                    name: "Daniel's MacBook Pro".into(),
+                    approved_at: now_ms() - 3 * 24 * 3600 * 1000,
+                }],
+                woken: HashMap::new(),
             }),
+            history: Mutex::new(history),
         });
         inner.persist();
         inner.start_relay(false);
@@ -183,6 +209,8 @@ impl Inner {
                 host_sessions: st.host_sessions.clone(),
                 viewer_sessions: Vec::new(),
                 host_error: None,
+                second_factor: st.data.second_factor.is_some(),
+                trusted_devices: 0,
             };
             let names: HashMap<String, String> = st
                 .data
@@ -211,6 +239,12 @@ impl Inner {
     pub(crate) fn emit_app_state(&self) {
         let state = self.build_app_state();
         self.shell.emit(AppEvent::AppState(Box::new(state)));
+    }
+
+    pub(crate) fn history(&self, f: impl FnOnce(&mut History) -> bool) {
+        if f(&mut self.history.lock()) {
+            self.shell.emit(AppEvent::HistoryChanged);
+        }
     }
 
     fn start_relay(self: &Arc<Self>, emit: bool) {
@@ -297,6 +331,7 @@ impl Inner {
                     d.last_connected = Some(now);
                     d.fingerprint = Some(fingerprint.to_string());
                     d.has_password |= remember_password;
+                    d.macs = fake_macs(device_id);
                 }
                 None => st.data.devices.push(SavedDevice {
                     id: device_id.to_string(),
@@ -306,6 +341,8 @@ impl Inner {
                     has_password: remember_password,
                     fingerprint: Some(fingerprint.to_string()),
                     pinned: false,
+                    group: None,
+                    macs: fake_macs(device_id),
                 }),
             }
         }
@@ -389,20 +426,36 @@ impl Inner {
         permissions: Permissions,
     ) -> String {
         let session_id = rc_proto::id::generate_sid();
+        let started_at = now_ms();
         let direct = {
             let mut st = self.st.lock();
             st.host_sessions.push(HostSession {
                 session_id: session_id.clone(),
-                viewer_name,
+                viewer_name: viewer_name.clone(),
                 viewer_os,
-                viewer_device_id,
-                started_at: now_ms(),
+                viewer_device_id: viewer_device_id.clone(),
+                started_at,
                 auth_mode: AuthMode::Approved,
                 permissions,
                 path: PathKind::Relay,
             });
             st.data.settings.direct_connections
         };
+        self.history(|h| {
+            let fingerprint =
+                fake_fingerprint(viewer_device_id.as_deref().unwrap_or(&session_id), 7);
+            h.incoming_started(IncomingSession {
+                id: session_id.clone(),
+                name: viewer_name,
+                os: Some(viewer_os),
+                device_id: viewer_device_id,
+                known_device: false,
+                fingerprint,
+                auth_mode: AuthMode::Approved,
+                started_at,
+            });
+            true
+        });
         self.emit_app_state();
 
         let mut tasks = Vec::new();
@@ -679,6 +732,9 @@ impl Backend for MockBackend {
     async fn save_device(&self, request: SaveDeviceRequest) -> BackendResult<SavedDevice> {
         let id = rc_proto::id::normalize_id(&request.id)
             .ok_or_else(|| BackendError::invalid_id("This is not a valid ID"))?;
+        let group = request
+            .normalized_group()
+            .map_err(BackendError::invalid_argument)?;
         let name = request
             .name
             .map(|n| n.trim().to_string())
@@ -699,6 +755,8 @@ impl Backend for MockBackend {
                         has_password: false,
                         fingerprint: None,
                         pinned: false,
+                        group: None,
+                        macs: Vec::new(),
                     });
                     st.data.devices.len() - 1
                 }
@@ -712,6 +770,9 @@ impl Backend for MockBackend {
             }
             if let Some(pinned) = request.pinned {
                 d.pinned = pinned;
+            }
+            if let Some(group) = group {
+                d.group = group;
             }
             d.clone()
         };
@@ -739,11 +800,13 @@ impl Backend for MockBackend {
 
     async fn presence(&self, ids: Vec<String>) -> BackendResult<HashMap<String, Presence>> {
         let now = now_ms();
+        let woken = self.inner.st.lock().woken.clone();
+        let awake = |id: &str| woken.get(id).is_some_and(|t| now >= t + WAKE_DELAY_MS);
         Ok(ids
             .into_iter()
             .map(|raw| {
                 let presence = match rc_proto::id::normalize_id(&raw) {
-                    Some(id) if id.ends_with('0') => {
+                    Some(id) if id.ends_with('0') && !awake(&id) => {
                         let hours = 2 + id.bytes().map(|b| b as u64).sum::<u64>() % 20;
                         Presence {
                             online: false,
@@ -764,6 +827,36 @@ impl Backend for MockBackend {
             .collect())
     }
 
+    async fn list_history(&self) -> BackendResult<Vec<HistoryEntry>> {
+        Ok(self.inner.history.lock().entries())
+    }
+
+    async fn clear_history(&self) -> BackendResult<()> {
+        self.inner.history(|h| {
+            h.clear();
+            true
+        });
+        Ok(())
+    }
+
+    /// Simulated computers whose ids end in 0 (offline) come online [`WAKE_DELAY_MS`] after a wake-up.
+    async fn wake_device(&self, id: String) -> BackendResult<()> {
+        let id = rc_proto::id::normalize_id(&id)
+            .ok_or_else(|| BackendError::invalid_id("This is not a valid ID"))?;
+        let macs = {
+            let st = self.inner.st.lock();
+            let device =
+                st.data.devices.iter().find(|d| d.id == id).ok_or_else(|| {
+                    BackendError::not_found("This device is not in the address book")
+                })?;
+            device.macs.clone()
+        };
+        crate::engine_backend::wake_macs(&macs)?;
+        sleep(150).await;
+        self.inner.st.lock().woken.insert(id, now_ms());
+        Ok(())
+    }
+
     async fn connect(
         &self,
         id: String,
@@ -776,7 +869,7 @@ impl Backend for MockBackend {
             .map(|p| p.trim().to_string())
             .filter(|p| !p.is_empty());
         let session_id = rc_proto::id::generate_sid();
-        let session = {
+        let (session, name) = {
             let mut st = self.inner.st.lock();
             if device_id == st.data.device_id {
                 return Err(BackendError::invalid_id("This is the ID of this computer"));
@@ -789,11 +882,19 @@ impl Backend for MockBackend {
                 .devices
                 .iter()
                 .any(|d| d.id == device_id && d.has_password);
+            let profile = Inner::profile_for(&device_id);
+            let name = st
+                .data
+                .devices
+                .iter()
+                .find(|d| d.id == device_id)
+                .map(|d| d.name.clone())
+                .unwrap_or_else(|| profile.name.clone());
             let settings = &st.data.settings;
             let session = Session::new(
                 session_id.clone(),
                 device_id.clone(),
-                Inner::profile_for(&device_id),
+                profile,
                 Arc::downgrade(&self.inner),
                 SessionConfig {
                     password,
@@ -804,8 +905,12 @@ impl Backend for MockBackend {
                 },
             );
             st.sessions.insert(session_id.clone(), session.clone());
-            session
+            (session, name)
         };
+        self.inner.history(|h| {
+            h.outgoing_started(&session_id, &device_id, &name, now_ms());
+            true
+        });
         session.start();
         Ok(session_id)
     }
@@ -840,6 +945,16 @@ impl Backend for MockBackend {
             return Ok(());
         }
         session.command(command)
+    }
+
+    /// Checks the image like the real backend but writes nothing.
+    async fn save_screenshot(&self, session_id: String, png: String) -> BackendResult<String> {
+        let name = self.session(&session_id)?.profile.name.clone();
+        crate::engine_backend::decode_png(&png)?;
+        Ok(rc_engine::screenshot::default_dir()
+            .join(format!("RemoteControl - {name}.png"))
+            .to_string_lossy()
+            .into_owned())
     }
 
     async fn session_retry_with_password(
@@ -942,7 +1057,52 @@ impl Backend for MockBackend {
         for t in tasks {
             t.abort();
         }
+        self.inner
+            .history(|h| h.incoming_ended(&session_id, history::CLOSED_BY_HOST, now_ms()));
         self.inner.emit_app_state();
+        Ok(())
+    }
+
+    async fn second_factor_setup(&self) -> BackendResult<SecondFactorSetup> {
+        let (secret, shown) = crate::second_factor::setup("Mock (000 000 000)")?;
+        self.inner.st.lock().pending_second_factor = Some(secret);
+        Ok(shown)
+    }
+
+    async fn second_factor_enable(&self, code: String) -> BackendResult<()> {
+        {
+            let mut st = self.inner.st.lock();
+            crate::second_factor::confirm(st.pending_second_factor.as_deref(), &code)?;
+            let secret = st.pending_second_factor.take().expect("confirmed above");
+            st.data.second_factor = Some(crate::second_factor::encode(&secret));
+        }
+        self.inner.persist();
+        self.inner.emit_app_state();
+        Ok(())
+    }
+
+    async fn second_factor_disable(&self) -> BackendResult<()> {
+        self.inner.st.lock().data.second_factor = None;
+        self.inner.persist();
+        self.inner.emit_app_state();
+        Ok(())
+    }
+
+    async fn forget_trusted_devices(&self) -> BackendResult<()> {
+        Ok(())
+    }
+
+    async fn list_approved_devices(&self) -> BackendResult<Vec<ApprovedDevice>> {
+        Ok(self.inner.st.lock().approved.clone())
+    }
+
+    async fn forget_approved_device(&self, fingerprint: String) -> BackendResult<()> {
+        let mut st = self.inner.st.lock();
+        let before = st.approved.len();
+        st.approved.retain(|d| d.fingerprint != fingerprint);
+        if st.approved.len() == before {
+            return Err(BackendError::not_found("This device is not in the list"));
+        }
         Ok(())
     }
 
@@ -989,6 +1149,10 @@ impl Backend for MockBackend {
             }
         });
         Ok(())
+    }
+
+    async fn shutdown(&self) {
+        self.inner.history.lock().finish_open(now_ms());
     }
 
     async fn debug_action(&self, action: &str) -> BackendResult<()> {

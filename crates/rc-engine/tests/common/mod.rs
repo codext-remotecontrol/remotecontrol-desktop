@@ -76,6 +76,16 @@ pub async fn start_host_with(
     f: impl FnOnce(&mut HostConfig, &mut SyntheticOptions),
     p: impl FnOnce(&mut Platform),
 ) -> Host {
+    start_host_as(relay, Identity::ephemeral(), f, p).await
+}
+
+/// [`start_host_with`] with a given identity (the same computer again, e.g. after a restart).
+pub async fn start_host_as(
+    relay: &impl RelayUrl,
+    identity: Identity,
+    f: impl FnOnce(&mut HostConfig, &mut SyntheticOptions),
+    p: impl FnOnce(&mut Platform),
+) -> Host {
     init_tracing();
     let downloads = tempfile::tempdir().unwrap();
     let mut synth = SyntheticOptions::default();
@@ -100,7 +110,7 @@ pub async fn start_host_with(
     p(&mut platform);
     let (tx, events) = mpsc::unbounded_channel();
     let service = HostService::start(
-        Identity::ephemeral(),
+        identity,
         platform,
         cfg,
         Arc::new(move |e| {

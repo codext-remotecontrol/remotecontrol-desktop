@@ -111,6 +111,11 @@ export class I420Renderer {
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
   }
 
+  /** Draws the last frame again, e.g. right before reading the canvas (the drawing buffer is not kept). */
+  redraw() {
+    if (this.width && !this.gl.isContextLost()) this.gl.drawArrays(this.gl.TRIANGLE_STRIP, 0, 4)
+  }
+
   destroy() {
     if (this.gl.isContextLost()) return
     this.textures.forEach((t) => this.gl.deleteTexture(t))

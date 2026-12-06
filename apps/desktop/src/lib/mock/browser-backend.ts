@@ -5,10 +5,12 @@ import { browserFileSizes } from '../platform'
 import type {
   AppEvents,
   AppState,
+  ApprovedDevice,
   CloseCode,
   DirEntry,
   DisplayInfo,
   FileTransfer,
+  HistoryEntry,
   HostEvent,
   HostSession,
   IncomingRequest,
@@ -26,6 +28,7 @@ import type {
   VideoConfigEvent,
 } from '../types'
 import { MockScreen } from './screen'
+import secondFactorQr from './second-factor-demo.svg?raw'
 
 type Listener = (payload: never) => void
 
@@ -72,6 +75,8 @@ const SEED_DEVICES: SavedDevice[] = [
     hasPassword: true,
     fingerprint: '7F3A 91C2 0B4E D815',
     pinned: true,
+    group: null,
+    macs: [],
   },
   {
     id: '527913648',
@@ -81,6 +86,8 @@ const SEED_DEVICES: SavedDevice[] = [
     hasPassword: false,
     fingerprint: 'A0C4 5E19 77B2 3D60',
     pinned: false,
+    group: 'Office',
+    macs: ['00:00:5e:00:53:10'],
   },
   {
     id: '640172935',
@@ -90,6 +97,8 @@ const SEED_DEVICES: SavedDevice[] = [
     hasPassword: true,
     fingerprint: '19DE 0A77 C3F1 5B28',
     pinned: false,
+    group: 'Office',
+    macs: ['00:00:5e:00:53:20', '00:00:5e:00:53:21'],
   },
   {
     id: '771045280',
@@ -99,6 +108,8 @@ const SEED_DEVICES: SavedDevice[] = [
     hasPassword: false,
     fingerprint: null,
     pinned: false,
+    group: 'Family',
+    macs: ['00:00:5e:00:53:30'],
   },
   {
     id: '905318267',
@@ -108,8 +119,94 @@ const SEED_DEVICES: SavedDevice[] = [
     hasPassword: false,
     fingerprint: null,
     pinned: false,
+    group: null,
+    macs: [],
   },
 ]
+
+const MIN = 60_000
+
+function past(
+  id: string,
+  direction: HistoryEntry['direction'],
+  name: string,
+  os: Os,
+  ago: number,
+  minutes: number,
+  extra: Partial<HistoryEntry> = {},
+): HistoryEntry {
+  return {
+    id,
+    direction,
+    deviceId: null,
+    name,
+    os,
+    knownDevice: false,
+    fingerprint: null,
+    authMode: 'approved',
+    startedAt: now - ago,
+    endedAt: now - ago + minutes * MIN,
+    outcome: 'connected',
+    endReason: direction === 'incoming' ? 'closed-by-viewer' : 'closed-by-me',
+    ...extra,
+  }
+}
+
+const SEED_HISTORY: HistoryEntry[] = [
+  past('h1', 'outgoing', 'Studio iMac', 'macos', 2 * HOUR, 25, {
+    deviceId: '318204576',
+    fingerprint: '7F3A 91C2 0B4E D815',
+    authMode: 'permanent-password',
+  }),
+  past('h2', 'incoming', "Daniel's MacBook Pro", 'macos', 5 * HOUR, 12, {
+    deviceId: '204718593',
+    knownDevice: true,
+    fingerprint: '4C1E 8A02 F7B3 61D9',
+  }),
+  past('h3', 'outgoing', 'Office PC', 'windows', 26 * HOUR, 65, {
+    deviceId: '527913648',
+    fingerprint: 'A0C4 5E19 77B2 3D60',
+  }),
+  past('h4', 'outgoing', "Mom's Laptop", 'windows', 3 * 24 * HOUR, 0, {
+    deviceId: '771045280',
+    authMode: null,
+    endedAt: now - 3 * 24 * HOUR + 2_000,
+    outcome: 'offline',
+    endReason: null,
+  }),
+  past('h5', 'outgoing', 'Build Server', 'linux', 4 * 24 * HOUR, 8, {
+    deviceId: '640172935',
+    fingerprint: '19DE 0A77 C3F1 5B28',
+    authMode: 'permanent-password',
+    endReason: 'closed-by-host',
+  }),
+  past('h6', 'incoming', 'Support Desk', 'windows', 6 * 24 * HOUR, 18, {
+    deviceId: '593120847',
+    fingerprint: 'E2B7 0C5A 9D14 68F3',
+    authMode: 'one-time-password',
+    endReason: 'closed-by-host',
+  }),
+  past('h7', 'outgoing', '731 204 581', 'other', 9 * 24 * HOUR, 0, {
+    deviceId: '731204581',
+    os: null,
+    authMode: null,
+    endedAt: now - 9 * 24 * HOUR + 6_000,
+    outcome: 'wrong-password',
+    endReason: null,
+  }),
+  past('h8', 'incoming', "Tom's ThinkPad", 'linux', 12 * 24 * HOUR, 41, {
+    deviceId: '862450319',
+    knownDevice: true,
+    fingerprint: '3B90 D4E1 7A2C 05F8',
+    authMode: 'permanent-password',
+    endReason: 'network',
+  }),
+]
+
+/** Wake-on-LAN address a simulated host reports (range reserved for documentation, RFC 7042). */
+const macForId = (id: string) => `00:00:5e:00:53:${(Number(id.slice(-2)) + 64).toString(16).padStart(2, '0')}`
+/** Offline simulated computers come online this long after a wake-up. */
+const WAKE_DELAY = flags.has('instant') ? 3000 : 8000
 
 const defaultPermissions: Permissions = { control: true, clipboard: true, files: true, audio: true }
 
@@ -185,7 +282,7 @@ class Bus {
   }
 }
 
-type Freeze = 'connecting' | 'awaiting' | 'connected' | CloseCode | null
+type Freeze = 'connecting' | 'awaiting' | 'code' | 'connected' | CloseCode | null
 
 class MockSession {
   status: SessionStatus = 'connecting'
@@ -255,6 +352,7 @@ class MockSession {
     this.closeCode = extra.code
     this.emit({ type: 'status', status, ...extra })
     this.backend.syncViewerSessions()
+    this.backend.historyStatus(this.id, status, extra.code)
   }
 
   start() {
@@ -268,6 +366,13 @@ class MockSession {
       this.later(
         300,
         guard(() => this.setStatus('awaiting-approval', { sas: '482913' })),
+      )
+      return
+    }
+    if (this.freeze === 'code') {
+      this.later(
+        300,
+        guard(() => this.setStatus('awaiting-code')),
       )
       return
     }
@@ -393,12 +498,16 @@ class MockSession {
       permissions: this.permissions,
       authMode,
       fingerprint: this.backend.devices.find((d) => d.id === this.deviceId)?.fingerprint ?? '4C1E 8A02 F7B3 61D9',
+      features: ['restart', 'lock', 'autostart', 'wake-info'],
     }
     const d = this.displays().find((x) => x.id === this.display)!
     this.video = { type: 'video-config', display: d.id, width: d.width, height: d.height, codec: 'h264' }
+    this.backend.historyUpdate(this.id, { os: this.os, authMode, fingerprint: this.host.fingerprint })
     this.setStatus('connected')
     this.replayConnected()
-    this.backend.markConnected(this.deviceId, this.os, this.host.fingerprint)
+    const macs = [macForId(this.deviceId)]
+    this.emit({ type: 'wake-info', macs })
+    this.backend.markConnected(this.deviceId, this.os, this.host.fingerprint, macs)
     this.startLoop()
     this.later(3000, () => {
       if (this.backend.settings.directConnections) this.path = 'lan'
@@ -408,6 +517,7 @@ class MockSession {
   private replayConnected() {
     if (this.host) this.emit(this.host)
     if (this.video) this.emit(this.video)
+    this.recordingEvent(true, true)
     if (typeof AudioEncoder !== 'undefined')
       this.emit({ type: 'audio-config', sampleRate: 48_000, channels: 2, codec: 'opus' })
     this.emit({ type: 'permissions', permissions: this.permissions })
@@ -576,14 +686,73 @@ class MockSession {
         break
       }
       case 'disconnect':
+        this.stopRecording()
         this.stop()
         this.setStatus('closed', { code: 'closed-by-me' })
         break
+      case 'second-factor':
+        if (this.status !== 'awaiting-code') break
+        if (c.code === '000000') this.later(300, () => this.setStatus('awaiting-code', { reason: 'wrong-code' }))
+        else this.later(300, () => this.connected('permanent-password'))
+        break
+      case 'lock-screen':
+        this.later(200, () => this.emit({ type: 'action', action: 'lock', error: null }))
+        break
+      case 'restart': {
+        const mode = this.host?.authMode ?? 'permanent-password'
+        this.emit({ type: 'action', action: 'restart', error: null })
+        this.later(800, () => {
+          this.stop()
+          this.setStatus('restarting')
+          this.later(flags.has('instant') ? 4000 : 9000, () => this.connected(mode))
+        })
+        break
+      }
       case 'audio':
         if (c.enabled) void this.startAudio()
         else this.stopAudio()
         break
+      case 'record':
+        if (c.enabled) this.startRecording()
+        else this.stopRecording()
+        break
     }
+  }
+
+  /** Simulated recording; `startedAt` can be moved back for screenshots. */
+  recording: { startedAt: number; path: string; timer: ReturnType<typeof setInterval> } | null = null
+
+  private recordingEvent(active: boolean, withPath: boolean) {
+    const r = this.recording
+    if (!r) return
+    const ms = Date.now() - r.startedAt
+    this.emit({
+      type: 'recording',
+      active,
+      path: withPath ? r.path : null,
+      startedAt: r.startedAt,
+      durationMs: ms,
+      bytes: ms * 310,
+      error: null,
+    })
+  }
+
+  private startRecording() {
+    if (this.recording) return
+    const d = new Date()
+    const p = (n: number) => String(n).padStart(2, '0')
+    const stamp = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}.${p(d.getMinutes())}`
+    const path = `/Users/you/Movies/RemoteControl/RemoteControl - ${this.name} - ${stamp}.mp4`
+    const timer = setInterval(() => this.recordingEvent(true, true), 1000)
+    this.recording = { startedAt: Date.now(), path, timer }
+    this.recordingEvent(true, false)
+  }
+
+  private stopRecording() {
+    if (!this.recording) return
+    clearInterval(this.recording.timer)
+    this.recordingEvent(false, true)
+    this.recording = null
   }
 
   private runTransfer(name: string, size: number, direction: FileTransfer['direction'], path?: string) {
@@ -725,6 +894,17 @@ export class MockBackend {
   private sessions = new Map<string, MockSession>()
   private requests = new Map<string, IncomingRequest & { timer: ReturnType<typeof setTimeout> }>()
   private hostSessions: HostSession[] = []
+  private approved: ApprovedDevice[] = [
+    {
+      fingerprint: '3B7C 19A0 E4D2 8F61',
+      deviceIds: ['204718593'],
+      name: "Daniel's MacBook Pro",
+      approvedAt: Date.now() - 3 * 24 * HOUR,
+    },
+    { fingerprint: 'C08E 5A31 77D4 02BF', deviceIds: ['661930472'], name: 'Office iMac', approvedAt: Date.now() - 41 * 24 * HOUR },
+  ]
+  private history: HistoryEntry[]
+  private woken = new Map<string, number>()
 
   constructor() {
     const lang = flags.get('lang')
@@ -741,8 +921,11 @@ export class MockBackend {
       theme: flags.has('dark') ? 'dark' : flags.has('light') ? 'light' : 'system',
       language: lang === 'de' || lang === 'en' ? lang : 'system',
       autoUpdate: !flags.has('update'),
+      lockOnSessionEnd: false,
+      approvedDevicesOnly: flags.has('unattended'),
     }
     this.devices = flags.has('empty') ? [] : SEED_DEVICES.map((d) => ({ ...d }))
+    this.history = flags.has('empty') ? [] : SEED_HISTORY.map((e) => ({ ...e }))
     const os = (flags.get('os') as Os | null) ?? 'macos'
     const needsPerms = flags.has('permissions') && os === 'macos'
     this.state = {
@@ -752,13 +935,15 @@ export class MockBackend {
       os,
       relay: { url: 'wss://rc-relay.codext.de', custom: false, status: 'connecting' },
       oneTimePassword: 'k7m2xq',
-      permanentPasswordSet: false,
+      permanentPasswordSet: flags.has('unattended'),
       permissions: {
         screenRecording: os !== 'macos' ? 'not-needed' : needsPerms ? 'denied' : 'granted',
         accessibility: os !== 'macos' ? 'not-needed' : needsPerms ? 'unknown' : 'granted',
       },
       hostSessions: [],
       viewerSessions: [],
+      secondFactor: flags.has('2fa'),
+      trustedDevices: flags.has('2fa') ? 2 : 0,
     }
     const offline = flags.has('offline')
     setTimeout(
@@ -785,12 +970,51 @@ export class MockBackend {
     this.publish()
   }
 
-  markConnected(id: string, os: Os, fingerprint: string) {
+  private historyChanged() {
+    this.bus.emit('history-changed', null)
+  }
+
+  historyUpdate(id: string, patch: Partial<HistoryEntry>) {
+    const e = this.history.find((x) => x.id === id)
+    if (!e) return
+    Object.assign(e, patch)
+    this.historyChanged()
+  }
+
+  /** One window is one entry: reconnects keep it open, a retry after it closed reopens it. */
+  historyStatus(id: string, status: SessionStatus, code?: CloseCode) {
+    const e = this.history.find((x) => x.id === id)
+    if (!e) return
+    const open = e.endedAt == null && e.endReason == null
+    if (status === 'connected') {
+      if (open && e.outcome === 'connected') return
+      Object.assign(e, { outcome: 'connected', endedAt: null, endReason: null })
+    } else if (status === 'closed') {
+      if (!open) return
+      const c = code ?? 'closed-by-me'
+      if (e.outcome === 'connected') Object.assign(e, { endedAt: Date.now(), endReason: c })
+      else Object.assign(e, { endedAt: Date.now(), outcome: c })
+    } else if (open) {
+      return
+    } else {
+      Object.assign(e, { endedAt: null, endReason: null, outcome: e.outcome === 'connected' ? 'connected' : null })
+    }
+    this.historyChanged()
+  }
+
+  private historyAdd(entry: HistoryEntry) {
+    this.history.unshift(entry)
+    this.history.length = Math.min(this.history.length, 500)
+    this.historyChanged()
+  }
+
+  markConnected(id: string, os: Os, fingerprint: string, macs: string[]) {
     const d = this.devices.find((x) => x.id === id)
     if (d) {
       d.lastConnected = Date.now()
       d.os = os
       d.fingerprint = fingerprint
+      d.macs = macs
     }
   }
 
@@ -801,8 +1025,8 @@ export class MockBackend {
       if (m) {
         const scenario = m[1] ?? 'connected'
         const freeze: Freeze =
-          scenario === 'awaiting'
-            ? 'awaiting'
+          scenario === 'awaiting' || scenario === 'code'
+            ? scenario
             : scenario === 'connecting'
               ? 'connecting'
               : scenario === 'connected'
@@ -841,6 +1065,20 @@ export class MockBackend {
     }
     this.hostSessions.push(h)
     this.publish()
+    this.historyAdd({
+      id: h.sessionId,
+      direction: 'incoming',
+      deviceId: h.viewerDeviceId,
+      name: h.viewerName,
+      os: h.viewerOs,
+      knownDevice: true,
+      fingerprint: '4C1E 8A02 F7B3 61D9',
+      authMode: h.authMode,
+      startedAt: h.startedAt,
+      endedAt: null,
+      outcome: 'connected',
+      endReason: null,
+    })
     setTimeout(() => {
       h.path = 'lan'
       this.publish()
@@ -891,6 +1129,35 @@ export class MockBackend {
         return this.state.oneTimePassword
       case 'set_permanent_password':
         this.state.permanentPasswordSet = !!a.password
+        if (!a.password) this.state.secondFactor = false
+        this.publish()
+        return null
+      case 'second_factor_setup':
+        return {
+          secret: 'JBSW Y3DP EHPK 3PXP JBSW Y3DP EHPK 3PXP',
+          uri: 'otpauth://totp/RemoteControl%3AAnna%27s%20MacBook%20Pro?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=RemoteControl',
+          qrSvg: secondFactorQr,
+        }
+      case 'second_factor_enable':
+        if (!/^\d{6}$/.test(String(a.code)) || a.code === '000000')
+          throw err('invalid-argument', 'This code is not right. Check the time on both devices and try the current code.')
+        this.state.secondFactor = true
+        this.state.trustedDevices = 0
+        this.publish()
+        return null
+      case 'second_factor_disable':
+        this.state.secondFactor = false
+        this.state.trustedDevices = 0
+        this.publish()
+        return null
+      case 'list_approved_devices':
+        return structuredClone(this.approved)
+      case 'forget_approved_device':
+        this.approved = this.approved.filter((d) => d.fingerprint !== a.fingerprint)
+        this.publish()
+        return null
+      case 'forget_trusted_devices':
+        this.state.trustedDevices = 0
         this.publish()
         return null
       case 'test_relay': {
@@ -915,6 +1182,13 @@ export class MockBackend {
         return null
       case 'list_devices':
         return structuredClone(this.devices)
+      case 'list_history':
+        return structuredClone(this.history)
+      case 'clear_history':
+        if (this.hostSessions.length) throw err('locked', 'Someone is connected to this computer')
+        this.history = []
+        this.historyChanged()
+        return null
       case 'save_device': {
         const id = normalizeId(String(a.id))
         if (!id) throw err('invalid-id', 'Invalid ID')
@@ -928,10 +1202,15 @@ export class MockBackend {
             hasPassword: false,
             fingerprint: null,
             pinned: false,
+            group: null,
+            macs: [],
           }
           this.devices.push(d)
         }
+        if (typeof a.group === 'string' && a.group.trim().length > 40)
+          throw err('invalid-argument', 'A group name has at most 40 characters')
         if (typeof a.name === 'string' && a.name.trim()) d.name = a.name.trim()
+        if (a.group !== undefined) d.group = typeof a.group === 'string' && a.group.trim() ? a.group.trim() : null
         if (a.password !== undefined) d.hasPassword = !!a.password
         if (typeof a.pinned === 'boolean') d.pinned = a.pinned
         return structuredClone(d)
@@ -939,10 +1218,32 @@ export class MockBackend {
       case 'remove_device':
         this.devices = this.devices.filter((d) => d.id !== a.id)
         return null
+      case 'save_screenshot': {
+        const s = this.sessions.get(String(a.sessionId))
+        if (!s) throw err('not-found', 'This session has ended')
+        if (!String(a.png).startsWith('iVBORw0KGgo')) throw err('invalid-argument', 'Not a PNG image')
+        const d = new Date()
+        const p = (n: number) => String(n).padStart(2, '0')
+        const stamp = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}.${p(d.getMinutes())}`
+        return `/Users/you/Pictures/RemoteControl/RemoteControl - ${s.name} - ${stamp}.png`
+      }
+      case 'wake_device': {
+        const d = this.devices.find((x) => x.id === normalizeId(String(a.id)))
+        if (!d) throw err('not-found', 'This device is not in the list')
+        if (!d.macs.length)
+          throw err(
+            'unsupported',
+            'Connect to this computer once while it is awake, then it can be woken up from here.',
+          )
+        await sleep(150)
+        this.woken.set(d.id, Date.now())
+        return null
+      }
       case 'presence': {
         const out: Record<string, { online: boolean; lastSeen: number | null }> = {}
         for (const id of a.ids as string[]) {
-          const offline = id.endsWith('0')
+          const woke = this.woken.get(id)
+          const offline = id.endsWith('0') && !(woke !== undefined && Date.now() - woke >= WAKE_DELAY)
           out[id] = { online: !offline, lastSeen: offline ? Date.now() - 5 * HOUR : Date.now() }
         }
         return out
@@ -962,11 +1263,27 @@ export class MockBackend {
             hasPassword: false,
             fingerprint: null,
             pinned: false,
+            group: null,
+            macs: [],
           }
           this.devices.push(d)
         }
         d.lastConnected = Date.now()
         if (a.remember && a.password) d.hasPassword = true
+        this.historyAdd({
+          id: sid,
+          direction: 'outgoing',
+          deviceId: id,
+          name: d.name,
+          os: d.os,
+          knownDevice: false,
+          fingerprint: null,
+          authMode: null,
+          startedAt: Date.now(),
+          endedAt: null,
+          outcome: null,
+          endReason: null,
+        })
         const s = new MockSession(
           sid,
           id,
@@ -1039,6 +1356,7 @@ export class MockBackend {
       case 'host_session_disconnect':
         this.hostSessions = this.hostSessions.filter((x) => x.sessionId !== a.sessionId)
         this.publish()
+        this.historyUpdate(String(a.sessionId), { endedAt: Date.now(), endReason: 'closed-by-host' })
         return null
       case 'host_chat': {
         const sid = String(a.sessionId)

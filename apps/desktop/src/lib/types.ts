@@ -33,7 +33,13 @@ export type AppState = {
   viewerSessions: ViewerSessionInfo[]
   /** A host session that just failed, shown by the overlay for a few seconds. */
   hostError?: HostErrorEvent
+  /** The permanent password also needs a code from an authenticator app. */
+  secondFactor: boolean
+  /** Viewer devices that skip the code for now. */
+  trustedDevices: number
 }
+
+export type SecondFactorSetup = { secret: string; uri: string; qrSvg: string }
 
 export type AcceptIncoming = 'ask' | 'password-only' | 'off'
 export type Theme = 'system' | 'light' | 'dark'
@@ -52,7 +58,13 @@ export type Settings = {
   theme: Theme
   language: Language
   autoUpdate: boolean
+  /** Lock this computer when the last remote session ends. */
+  lockOnSessionEnd: boolean
+  /** The permanent password works only from approved devices; others are asked for first. */
+  approvedDevicesOnly: boolean
 }
+
+export type ApprovedDevice = { fingerprint: string; deviceIds: string[]; name: string; approvedAt: number }
 
 export type SavedDevice = {
   id: string
@@ -62,6 +74,33 @@ export type SavedDevice = {
   hasPassword: boolean
   fingerprint: string | null
   pinned: boolean
+  /** Address book group; null = not in a group. */
+  group: string | null
+  /** MAC addresses for wake-on-LAN ("aa:bb:cc:dd:ee:ff"), learned while connected; empty until then. */
+  macs: string[]
+}
+
+export type HistoryDirection = 'incoming' | 'outgoing'
+
+/** One session on this computer (incoming) or from it (outgoing), however often it reconnected. */
+export type HistoryEntry = {
+  id: string
+  direction: HistoryDirection
+  /** Outgoing: the remote computer. Incoming: the id the viewer claimed, trusted only when knownDevice. */
+  deviceId: string | null
+  name: string
+  os: Os | null
+  /** Incoming: this viewer (id + key) was approved on this computer before. */
+  knownDevice: boolean
+  /** Incoming: the viewer's key. Outgoing: the remote computer's key. */
+  fingerprint: string | null
+  authMode: AuthMode | null
+  startedAt: number
+  endedAt: number | null
+  /** 'connected', or the close code of an outgoing attempt that never connected; null while connecting. */
+  outcome: 'connected' | CloseCode | null
+  /** Why it ended: the host's reason (incoming), the close code (outgoing) or 'interrupted'; null while open. */
+  endReason: string | null
 }
 
 export type Presence = { online: boolean; lastSeen: number | null }
@@ -113,9 +152,22 @@ export type SessionCommand =
   | { t: 'fetch-file'; path: string; saveDir?: string }
   | { t: 'send-files'; paths: string[]; destDir?: string }
   | { t: 'cancel-file'; id: number }
+  | { t: 'restart' }
+  | { t: 'lock-screen' }
+  | { t: 'lock-on-disconnect'; enabled: boolean }
+  | { t: 'second-factor'; code: string; trust: boolean }
+  | { t: 'record'; enabled: boolean; dir?: string }
   | { t: 'disconnect' }
 
-export type SessionStatus = 'connecting' | 'handshaking' | 'awaiting-approval' | 'connected' | 'reconnecting' | 'closed'
+export type SessionStatus =
+  | 'connecting'
+  | 'handshaking'
+  | 'awaiting-approval'
+  | 'awaiting-code'
+  | 'connected'
+  | 'reconnecting'
+  | 'restarting'
+  | 'closed'
 
 export type CloseCode =
   | 'offline'
@@ -141,6 +193,8 @@ export type HostEvent = {
   permissions: Permissions
   authMode: AuthMode
   fingerprint: string
+  /** Optional host features: 'restart', 'lock', 'autostart', ... (empty for hosts before 2.1). */
+  features: string[]
 }
 
 export type AudioConfigEvent = { type: 'audio-config'; sampleRate: number; channels: number; codec: 'opus' }
@@ -164,6 +218,19 @@ export type StatsEvent = {
 
 export type ChatMessage = { from: 'me' | 'peer'; text: string; ts: number }
 
+export type RecordingEvent = {
+  type: 'recording'
+  active: boolean
+  /** The file being written; once stopped, the last file written. Null until the first frame was written. */
+  path: string | null
+  /** When recording was started (unix ms). */
+  startedAt: number
+  durationMs: number
+  bytes: number
+  /** Why the recording ended by itself. */
+  error: string | null
+}
+
 export type SessionEvent =
   | { type: 'status'; status: SessionStatus; sas?: string; reason?: string; code?: CloseCode }
   | HostEvent
@@ -179,6 +246,9 @@ export type SessionEvent =
   | { type: 'file'; transfer: FileTransfer }
   | { type: 'dir-listing'; req: number; path: string; entries: DirEntry[]; error: string | null }
   | { type: 'error'; message: string }
+  | { type: 'action'; action: 'restart' | 'lock'; error: string | null }
+  | { type: 'wake-info'; macs: string[] }
+  | RecordingEvent
 
 export type SessionSnapshot = {
   sessionId: string
@@ -215,6 +285,7 @@ export type AppEvents = {
   'host-chat': HostChatEvent
   'host-file': HostFileEvent
   'host-error': HostErrorEvent
+  'history-changed': null
 }
 
 export type DebugAction = 'incoming' | 'relay-offline' | 'relay-online' | 'permissions-denied' | 'host-session'

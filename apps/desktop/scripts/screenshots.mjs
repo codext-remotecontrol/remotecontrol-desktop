@@ -50,6 +50,19 @@ await shot('main-permissions', { url: '?mock=instant,light,permissions', run: re
 await shot('main-update', { url: '?mock=instant,light,update', wait: 1500, run: revealOtp })
 await shot('main-german', { url: '?mock=instant,light&lang=de', run: revealOtp })
 await shot('main-empty', { url: '?mock=instant,light,empty', run: revealOtp })
+await shot('main-history', { url: '?mock=instant,light&view=history', run: revealOtp })
+await shot('main-groups', { url: '?mock=instant,light', run: revealOtp })
+await shot('device-move-to-group', {
+  url: '?mock=instant,light',
+  run: async (page) => {
+    await revealOtp(page)
+    await page
+      .locator('[data-device-row]', { hasText: 'Design MacBook' })
+      .click({ button: 'right', position: { x: 260, y: 30 } })
+    await page.getByRole('menuitem', { name: 'Move to group…' }).click()
+    await page.waitForTimeout(500)
+  },
+})
 await shot('connect-error', {
   url: '?mock=offline,light',
   wait: 1400,
@@ -66,9 +79,39 @@ await shot('device-menu', {
     await page.waitForTimeout(400)
   },
 })
+await shot('device-menu-wake', {
+  url: '?mock=instant,light',
+  run: async (page) => {
+    await page.locator('[data-device-row]', { hasText: "Mom's Laptop" }).hover()
+    await page.getByRole('button', { name: "More actions for Mom's Laptop" }).click()
+    await page.waitForTimeout(400)
+  },
+})
 for (const tab of ['general', 'security', 'connection', 'about']) {
   await shot(`settings-${tab}`, { url: `?mock=instant,light&settings=${tab}`, wait: 1000 })
 }
+await shot('settings-two-factor', { url: '?mock=instant,light,unattended,2fa&settings=security', wait: 1000 })
+await shot('settings-approved-devices', {
+  url: '?mock=instant,light,unattended,2fa&settings=security',
+  height: 900,
+  wait: 1000,
+  run: async (page) => {
+    await page.mouse.move(540, 500)
+    await page.mouse.wheel(0, 480)
+    await page.waitForTimeout(500)
+  },
+})
+await shot('two-factor-setup', {
+  url: '?mock=instant,light,unattended&settings=security',
+  height: 720,
+  wait: 1000,
+  run: async (page) => {
+    await page.getByRole('button', { name: 'Set up…' }).click()
+    await page.waitForTimeout(500)
+    await page.getByRole('textbox', { name: '6-digit code' }).fill('482')
+    await page.waitForTimeout(200)
+  },
+})
 await shot('settings-security-dark', { url: '?mock=instant,dark&settings=security', scheme: 'dark', wait: 1000 })
 
 const session = { width: 1280, height: 800 }
@@ -143,6 +186,32 @@ await shot('session-keyboard', {
     await page.waitForTimeout(400)
   },
 })
+await shot('session-recording', {
+  ...session,
+  url: '?mock=instant#/session/demo',
+  wait: 2400,
+  run: async (page) => {
+    await revealToolbar(page)
+    await page.getByRole('button', { name: 'Start recording' }).click()
+    await page.waitForFunction(`!!${mock()}.sessions.get('demo').recording`)
+    await page.evaluate(`${mock()}.sessions.get('demo').recording.startedAt -= 42_000`)
+    await page.mouse.move(300, 30)
+    await page.waitForTimeout(1300)
+    // The dot breathes; show it at full brightness.
+    await page.evaluate(`document.getAnimations().forEach((a) => { a.currentTime = 1200; a.pause() })`)
+  },
+})
+await shot('session-screenshot', {
+  ...session,
+  url: '?mock=instant#/session/demo',
+  wait: 2400,
+  run: async (page) => {
+    await revealToolbar(page)
+    await page.getByRole('button', { name: 'Take screenshot' }).click()
+    await page.getByText('Screenshot saved').waitFor()
+    await page.waitForTimeout(400)
+  },
+})
 await shot('session-disconnected', {
   ...session,
   url: '?mock=instant#/session/demo',
@@ -154,6 +223,40 @@ await shot('session-disconnected', {
     await page.waitForTimeout(700)
   },
 })
+await shot('session-actions', {
+  ...session,
+  url: '?mock=instant#/session/demo',
+  wait: 2400,
+  run: async (page) => {
+    await revealToolbar(page)
+    await page.getByRole('button', { name: 'Actions' }).click()
+    await page.getByRole('menuitem', { name: 'Lock screen' }).hover()
+    await page.waitForTimeout(400)
+  },
+})
+await shot('session-restart-confirm', {
+  ...session,
+  url: '?mock=instant#/session/demo',
+  wait: 2400,
+  run: async (page) => {
+    await revealToolbar(page)
+    await page.getByRole('button', { name: 'Actions' }).click()
+    await page.waitForTimeout(300)
+    await page.getByRole('menuitem', { name: /Restart/ }).click()
+    await page.waitForTimeout(500)
+  },
+})
+await shot('session-restarting', {
+  ...session,
+  url: '?mock=instant#/session/demo',
+  wait: 2400,
+  run: async (page) => {
+    await page.evaluate(`${mock()}.sessions.get('demo').command({ t: 'restart' })`)
+    await page.mouse.move(640, 700)
+    await page.waitForTimeout(1600)
+  },
+})
+await shot('session-code', { ...session, url: '?mock=instant#/session/demo-code', wait: 1200 })
 await shot('session-wrong-password', { ...session, url: '?mock=instant#/session/demo-wrong-password', wait: 1200 })
 await shot('session-host-key-changed', { ...session, url: '?mock=instant#/session/demo-host-key-changed', wait: 1200 })
 await shot('session-offline', { ...session, url: '?mock=instant#/session/demo-offline', wait: 1200 })

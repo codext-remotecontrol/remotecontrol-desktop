@@ -7,14 +7,26 @@ import { computeLayout, snapToDevicePixels, type Rect, type ScaleMode } from '@/
 import { InputController } from '@/lib/input/controller'
 import { cursorCssCandidates, remoteCursorIndependent } from '@/lib/input/cursor'
 import { forceDark } from '@/lib/prefs'
-import { closeWindow, isFullscreen, isMac, onFileDrop, pickFiles, setFullscreen, setWindowTitle } from '@/lib/platform'
+import {
+  closeWindow,
+  isFullscreen,
+  isMac,
+  localPlatform,
+  onFileDrop,
+  pickFiles,
+  revealPath,
+  setFullscreen,
+  setWindowTitle,
+} from '@/lib/platform'
+import { recordingOutcome, revealLabelKey } from '@/lib/recording'
+import { bytesToBase64 } from '@/lib/screenshot'
 import { formatId } from '@/lib/id'
 import { useApp, useT } from '@/lib/store'
 import type { Quality, SessionCommand, SessionEvent } from '@/lib/types'
 import { VideoPipeline, type DecodeMode } from '@/lib/video/pipeline'
 import { AudioPlayer } from '@/lib/audio/player'
 import { Samples } from '@/lib/samples'
-import { applyEvent, applySnapshot, useSession } from './store'
+import { applyEvent, applySnapshot, storeLockOnDisconnect, useSession } from './store'
 import { Toolbar, type ToolbarActions } from './Toolbar'
 import { StatusOverlay, type OverlayActions } from './StatusOverlay'
 import { SidePanel } from './SidePanels'
@@ -97,6 +109,7 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
       audioConfig: undefined,
       audioOn: false,
       audioState: 'off',
+      recording: undefined,
     })
     const pipeline = new VideoPipeline({
       requestKeyframe: () => quiet({ t: 'keyframe' }),
@@ -124,13 +137,27 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
     let early: SessionEvent[] = []
     const handle = (e: SessionEvent) => {
       const before = useSession.getState().status
+      const recordingBefore = useSession.getState().recording
       applyEvent(e)
       if (e.type === 'video-config') pipeline.resetForNewStream()
       else if (e.type === 'audio-config') audioRef.current?.configure(e.sampleRate, e.channels)
       else if (e.type === 'clipboard' && e.direction === 'received') {
         toast(t('clip.received', { name: useSession.getState().host?.name ?? '' }))
       } else if (e.type === 'error') toast(e.message, 'error')
-      else if (e.type === 'status') {
+      else if (e.type === 'action') {
+        const st = useSession.getState()
+        const name = st.host?.name ?? st.savedName ?? formatId(st.deviceId)
+        if (e.error) toast(t(`actions.failed.${e.action}`, { name, error: e.error }), 'error')
+        else toast(t(e.action === 'lock' ? 'actions.locked' : 'actions.restartStarted', { name }))
+      } else if (e.type === 'recording') {
+        const outcome = recordingOutcome(recordingBefore, e)
+        if (outcome?.kind === 'saved') {
+          toast(t('rec.saved'), 'default', {
+            label: t(revealLabelKey(localPlatform)),
+            run: () => void revealPath(outcome.path).catch((err) => toast(String(err?.message ?? err), 'error')),
+          })
+        } else if (outcome?.kind === 'failed') toast(t('rec.failed', { message: outcome.message }), 'error')
+      } else if (e.type === 'status') {
         if (e.status === 'connected' && before !== 'connected') {
           pipeline.onConnected()
           setTimeout(() => controllerRef.current?.capture(), 50)
@@ -199,6 +226,7 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
     useSession.setState({ quality: settings.defaultQuality, clipboardSync: settings.syncClipboard })
     command({ t: 'quality', quality: settings.defaultQuality, maxFps: useSession.getState().maxFps })
     command({ t: 'clipboard-sync', enabled: settings.syncClipboard })
+    if (useSession.getState().lockOnDisconnect) command({ t: 'lock-on-disconnect', enabled: true })
   }, [status, settings, command])
 
   useEffect(() => {
@@ -382,7 +410,35 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
       const cur = useSession.getState().panel
       useSession.setState({ panel: cur === p ? null : p, unread: p === 'chat' ? 0 : useSession.getState().unread })
     },
+    toggleRecording: () => {
+      const st = useSession.getState()
+      const enabled = !st.recording?.active
+      if (enabled && st.audioOn) toast(t('rec.noSound'))
+      command({ t: 'record', enabled })
+    },
+    screenshot: () => {
+      const pipeline = pipelineRef.current
+      if (!pipeline) return
+      void pipeline
+        .snapshot()
+        .then(async (blob) => {
+          if (!blob) return
+          const path = await api.saveScreenshot(sessionId, bytesToBase64(new Uint8Array(await blob.arrayBuffer())))
+          toast(t('shot.saved'), 'default', {
+            label: t(revealLabelKey(localPlatform)),
+            run: () => void revealPath(path).catch((err) => toast(String(err?.message ?? err), 'error')),
+          })
+        })
+        .catch((err) => toast(t('shot.failed', { message: String(err?.message ?? err) }), 'error'))
+    },
     toggleFullscreen: () => void setFullscreen(!fullscreen).then(() => isFullscreen().then(setFs)),
+    lockScreen: () => command({ t: 'lock-screen' }),
+    restart: () => command({ t: 'restart' }),
+    setLockOnDisconnect: (on) => {
+      useSession.setState({ lockOnDisconnect: on })
+      storeLockOnDisconnect(on)
+      command({ t: 'lock-on-disconnect', enabled: on })
+    },
     disconnect: () => command({ t: 'disconnect' }),
   }
 
@@ -395,10 +451,15 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
         .sessionRetryWithPassword(sessionId, password, remember)
         .catch((e) => toast(String(e?.message ?? e), 'error')),
     trustNewKey: () => void api.acceptHostKeyChange(sessionId).catch((e) => toast(String(e?.message ?? e), 'error')),
+    secondFactor: (code, trust) => command({ t: 'second-factor', code, trust }),
   }
 
   const scaledDown = rect && picture ? rect.width * dpr < picture.width - 1 : false
-  const showVideo = status === 'connected' || status === 'reconnecting' || (status === 'closed' && firstFrame)
+  const showVideo =
+    status === 'connected' ||
+    status === 'reconnecting' ||
+    status === 'restarting' ||
+    (status === 'closed' && firstFrame)
 
   return (
     <div className="dark relative h-full w-full overflow-hidden bg-[#0b0b0d] text-white select-none">

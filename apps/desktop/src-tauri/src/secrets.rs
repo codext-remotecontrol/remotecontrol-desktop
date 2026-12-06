@@ -9,6 +9,8 @@ use parking_lot::Mutex;
 
 const SERVICE: &str = "de.codext.remotecontrol";
 pub const PERMANENT_PASSWORD: &str = "permanent-password";
+/// TOTP secret of the second factor, base64.
+pub const SECOND_FACTOR: &str = "second-factor";
 
 pub fn device_account(device_id: &str) -> String {
     format!("device:{device_id}")

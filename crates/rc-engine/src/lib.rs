@@ -12,19 +12,25 @@ pub mod host;
 mod host_session;
 pub mod identity;
 mod link;
+#[doc(hidden)]
+pub mod mp4;
 pub mod pipeline;
 pub mod platform;
+mod recorder;
 pub mod relay;
+pub mod screenshot;
+pub mod totp;
 pub mod video;
 pub mod viewer;
+pub mod wake;
 
 pub use api::*;
 pub use host::{DirectConfig, HostConfig, HostEventFn, HostService, HostState};
-pub use identity::{Identity, KnownHosts};
+pub use identity::{ApprovedDevice, Identity, KnownHosts, TrustedViewers};
 pub use pipeline::PipelineStats;
 pub use platform::{
-    ClipboardAccess, MemoryClipboard, Platform, SyntheticFrameInfo, SyntheticHandles,
-    SyntheticOptions, synthetic_frame_info,
+    ClipboardAccess, MemoryClipboard, Platform, PowerAction, SYNTHETIC_MACS, SyntheticFrameInfo,
+    SyntheticHandles, SyntheticOptions, synthetic_frame_info,
 };
 pub use relay::{PresenceInfo, RelayCheck};
 pub use viewer::{EventSink, VideoSink, ViewerOptions, ViewerSession};

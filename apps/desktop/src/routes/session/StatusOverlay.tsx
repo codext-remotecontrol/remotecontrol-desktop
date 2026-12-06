@@ -7,6 +7,7 @@ import {
   LogOut,
   PlugZap,
   ShieldAlert,
+  ShieldCheck,
   TimerOff,
   Unplug,
   UserX,
@@ -17,6 +18,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { DeviceTile } from '@/components/common'
+import { authCode } from '@/lib/format'
 import { formatId } from '@/lib/id'
 import { useT, type TFn } from '@/lib/store'
 import type { CloseCode } from '@/lib/types'
@@ -28,6 +30,7 @@ export type OverlayActions = {
   closeWindow: () => void
   retryWithPassword: (password: string, remember: boolean) => void
   trustNewKey: () => void
+  secondFactor: (code: string, trust: boolean) => void
 }
 
 const CLOSE_ICON: Record<CloseCode, typeof Ban> = {
@@ -77,6 +80,7 @@ function OverlayCard({ actions, t }: { actions: OverlayActions; t: TFn }) {
   const everConnected = useSession((s) => s.everConnected)
   const savedName = useSession((s) => s.savedName)
   const savedOs = useSession((s) => s.savedOs)
+  const codePrompts = useSession((s) => s.codePrompts)
   const name = host?.name ?? savedName ?? (deviceId ? formatId(deviceId) : '')
   const os = host?.os ?? savedOs ?? undefined
 
@@ -98,6 +102,25 @@ function OverlayCard({ actions, t }: { actions: OverlayActions; t: TFn }) {
         <Sub>
           {status === 'handshaking' ? t('session.handshaking') : <span className="tabular">{formatId(deviceId)}</span>}
         </Sub>
+        <Actions>
+          <Button variant="secondary" onClick={actions.cancel}>
+            {t('session.cancel')}
+          </Button>
+        </Actions>
+      </Card>
+    )
+  }
+
+  if (status === 'awaiting-code') {
+    return <CodeCard key={codePrompts} name={name} actions={actions} t={t} />
+  }
+
+  if (status === 'restarting') {
+    return (
+      <Card>
+        <Pulse os={os} />
+        <Title>{t('session.restarting', { name })}</Title>
+        <Sub>{t('session.restartingBody')}</Sub>
         <Actions>
           <Button variant="secondary" onClick={actions.cancel}>
             {t('session.cancel')}
@@ -193,6 +216,56 @@ function OverlayCard({ actions, t }: { actions: OverlayActions; t: TFn }) {
           </Button>
         )}
       </Actions>
+    </Card>
+  )
+}
+
+function CodeCard({ name, actions, t }: { name: string; actions: OverlayActions; t: TFn }) {
+  const wrong = useSession((s) => s.reason === 'wrong-code')
+  const [code, setCode] = useState('')
+  const [trust, setTrust] = useState(false)
+  const [sent, setSent] = useState(false)
+  const complete = code.length === 6
+  return (
+    <Card>
+      <IconTile tone={wrong ? 'error' : 'neutral'}>
+        <ShieldCheck />
+      </IconTile>
+      <Title>{t('session.codeTitle')}</Title>
+      <Sub>{wrong ? t('session.codeWrong') : t('session.codeBody', { name })}</Sub>
+      <form
+        className="mt-5 w-full"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (!complete || sent) return
+          setSent(true)
+          actions.secondFactor(code, trust)
+        }}
+      >
+        <Input
+          autoFocus
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          value={code.length > 3 ? `${code.slice(0, 3)} ${code.slice(3)}` : code}
+          onChange={(e) => setCode(authCode(e.target.value))}
+          placeholder="000 000"
+          aria-label={t('session.codeLabel')}
+          aria-invalid={wrong && !code}
+          className="h-11 bg-white/8 text-center font-display text-[22px] tracking-[0.18em] tabular"
+        />
+        <label className="mt-3 flex items-center justify-center gap-2 text-xs text-white/60">
+          <Switch size="sm" checked={trust} onCheckedChange={setTrust} />
+          {t('session.codeTrust')}
+        </label>
+        <Actions>
+          <Button type="button" variant="secondary" onClick={actions.cancel}>
+            {t('common.cancel')}
+          </Button>
+          <Button type="submit" disabled={!complete || sent}>
+            {t('session.codeSubmit')}
+          </Button>
+        </Actions>
+      </form>
     </Card>
   )
 }

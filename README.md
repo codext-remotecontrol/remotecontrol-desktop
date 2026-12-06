@@ -52,11 +52,23 @@ RemoteControl switches to a direct connection by itself. You can run your own re
 - Full control with multiple monitors, cursor drawn locally for instant pointer feel
 - Approve requests with a matching 6-digit code, or connect with a one-time or permanent password
 - Unattended access, launch at login, tray app
-- Devices list with online status and passwords kept in the OS keychain
-- Clipboard sync (text and images), file transfer both ways, remote file browser, chat, sound
+- Optional code from an authenticator app (2FA) and "approved devices only" for unattended access
+- Restart the remote computer and reconnect automatically; lock it now or whenever a session ends
+- Wake saved computers on your network (Wake-on-LAN)
+- Devices list with groups, search, online status and passwords kept in the OS keychain
+- History of incoming and outgoing connections
+- Clipboard sync (text and images), file transfer both ways, remote file browser, chat, sound (macOS hosts)
+- Record a session to MP4 (video only) and take screenshots of the remote screen
 - Quality modes (Speed, Balanced, Quality), view-only mode, Ctrl+Alt+Del for Windows hosts
 - Live stats: frame rate, latency, connection path (Relay, LAN, Tailscale)
 - English and German, light and dark, automatic updates
+
+How it compares with TeamViewer, AnyDesk and RustDesk, feature by feature: [docs/COMPARISON.md](docs/COMPARISON.md).
+
+<p align="center">
+  <img src="docs/screenshots/session-actions.png" width="360" alt="Session toolbar with the menu to lock or restart the remote computer">
+  <img src="docs/screenshots/settings-two-factor.png" width="360" alt="Security settings with the code from an authenticator app turned on">
+</p>
 
 ## Fast
 

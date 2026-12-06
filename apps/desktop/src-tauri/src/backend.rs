@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, InvokeResponseBody};
 
+use crate::history::HistoryEntry;
 use crate::types::*;
 
 pub type BackendResult<T> = Result<T, BackendError>;
@@ -83,6 +84,8 @@ pub enum AppEvent {
     /// Something prevented sharing this computer (missing permission, Wayland); shown in the overlay and as a
     /// system notification.
     HostError(HostErrorEvent),
+    /// The connection history changed; windows showing it reload `list_history`.
+    HistoryChanged,
 }
 
 /// Implemented by the desktop shell; handed to the backend at construction.
@@ -143,6 +146,12 @@ pub trait Backend: Send + Sync + 'static {
     async fn save_device(&self, request: SaveDeviceRequest) -> BackendResult<SavedDevice>;
     async fn remove_device(&self, id: String) -> BackendResult<()>;
     async fn presence(&self, ids: Vec<String>) -> BackendResult<HashMap<String, Presence>>;
+    /// Sends wake-on-LAN packets to a saved device's MAC addresses (only reaches it on the same local network).
+    async fn wake_device(&self, id: String) -> BackendResult<()>;
+
+    /// Sessions on and from this computer, newest first.
+    async fn list_history(&self) -> BackendResult<Vec<HistoryEntry>>;
+    async fn clear_history(&self) -> BackendResult<()>;
 
     /// Starts a viewer session and returns its id; the shell opens the session window.
     async fn connect(
@@ -163,6 +172,8 @@ pub trait Backend: Send + Sync + 'static {
         session_id: String,
         command: SessionCommand,
     ) -> BackendResult<()>;
+    /// Saves a PNG (base64) of what a session shows; returns the file's path.
+    async fn save_screenshot(&self, session_id: String, png: String) -> BackendResult<String>;
     async fn session_retry_with_password(
         &self,
         session_id: String,
@@ -185,6 +196,14 @@ pub trait Backend: Send + Sync + 'static {
     ) -> BackendResult<()>;
     async fn host_session_disconnect(&self, session_id: String) -> BackendResult<()>;
     async fn host_chat(&self, session_id: String, text: String) -> BackendResult<()>;
+
+    /// Starts setting up the authenticator app; the secret only takes effect with `second_factor_enable`.
+    async fn second_factor_setup(&self) -> BackendResult<SecondFactorSetup>;
+    async fn second_factor_enable(&self, code: String) -> BackendResult<()>;
+    async fn second_factor_disable(&self) -> BackendResult<()>;
+    async fn forget_trusted_devices(&self) -> BackendResult<()>;
+    async fn list_approved_devices(&self) -> BackendResult<Vec<ApprovedDevice>>;
+    async fn forget_approved_device(&self, fingerprint: String) -> BackendResult<()>;
 
     /// Called once when the app quits; ends sessions cleanly.
     async fn shutdown(&self) {}

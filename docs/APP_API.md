@@ -38,6 +38,8 @@ type AppState = {
   hostSessions: HostSession[]      // people connected to THIS computer
   viewerSessions: { sessionId: string; deviceId: string; name: string }[]
   hostError?: { sessionId: string | null; message: string }  // last host-side error (screen can't be shared), shown for ~10 s
+  secondFactor: boolean            // the permanent password also needs a code from an authenticator app
+  trustedDevices: number           // viewer devices that skip that code for now ("don't ask again for 30 days")
 }
 
 type HostSession = {
@@ -66,6 +68,16 @@ type Settings = {
   theme: 'system' | 'light' | 'dark'
   language: 'system' | 'en' | 'de'
   autoUpdate: boolean
+  lockOnSessionEnd: boolean        // lock this computer when the last remote session ends (default false)
+  approvedDevicesOnly: boolean     // the permanent password only connects unattended from approved devices; a new
+                                   // device gets the incoming prompt first (default false)
+}
+
+type ApprovedDevice = {
+  fingerprint: string              // the viewer's key fingerprint (groups of 4 hex digits)
+  deviceIds: string[]              // RemoteControl ids this key connected from
+  name: string                     // the name it gave when it was approved
+  approvedAt: number | null        // Unix ms; null for devices approved before 2.1
 }
 
 type SavedDevice = {
@@ -76,6 +88,28 @@ type SavedDevice = {
   hasPassword: boolean             // a permanent password is stored in the OS keychain
   fingerprint: string | null       // pinned host key fingerprint
   pinned: boolean
+  group: string | null             // address book group, null = none (files without it load as null)
+  macs: string[]                   // wake-on-LAN addresses ("aa:bb:cc:dd:ee:ff") the host sent while connected; [] until then
+}
+
+// One session on this computer (incoming) or from it (outgoing). Kept in history.json in the app data folder,
+// newest first, at most 500 entries. A viewer window is one entry however often it reconnects; a retry after a
+// failed attempt reopens it. Each incoming (authenticated) host session is its own entry.
+type HistoryEntry = {
+  id: string                       // the session id
+  direction: 'incoming' | 'outgoing'
+  deviceId: string | null          // outgoing: the remote computer; incoming: the id the viewer claimed
+  name: string
+  os: Os | null
+  knownDevice: boolean             // incoming: this id + key was approved before (otherwise deviceId is unverified)
+  fingerprint: string | null       // incoming: the viewer's key; outgoing: the remote computer's key
+  authMode: AuthMode | null
+  startedAt: number                // unix ms
+  endedAt: number | null           // null while running or after a crash; quitting the app ends open sessions
+  outcome: 'connected' | CloseCode | null  // a CloseCode when an outgoing attempt never connected; null while connecting
+  endReason: string | null         // incoming: 'closed-by-viewer' | 'closed-by-host' | 'peer-left' | 'network' |
+                                   // 'timeout' | 'error' | 'closed'; outgoing: the CloseCode; both: 'interrupted'
+                                   // (the app stopped without ending it); null while running
 }
 
 type DisplayInfo = { id: number; name: string; width: number; height: number; scale: number; x: number; y: number; primary: boolean }
@@ -101,14 +135,35 @@ type FileTransfer = {
 | `request_permission` | `{ kind: 'screenRecording' \| 'accessibility' }` | - |
 | `open_permission_settings` | `{ kind }` | - |
 | `copy_text` | `{ text: string }` | - |
+| `second_factor_setup` | - | `{ secret: string; uri: string; qrSvg: string }` (new secret, not active yet; `secret` is base32 in groups of 4, `uri` is `otpauth://totp/...`) |
+| `second_factor_enable` | `{ code: string }` | - (activates the secret from the last setup when the code is right, else `invalid-argument`) |
+| `second_factor_disable` | - | - |
+| `forget_trusted_devices` | - | - (every device has to enter the code again) |
+| `list_approved_devices` | - | `ApprovedDevice[]` (devices approved in the incoming prompt on this computer, newest first) |
+| `forget_approved_device` | `{ fingerprint: string }` | - (the device asks again next time; `not-found` if unknown) |
+
+`second_factor_*` and the security-related settings are refused (`locked`) while someone is connected to this
+computer.
 
 ### Address book
 | Command | Args | Returns |
 |---|---|---|
 | `list_devices` | - | `SavedDevice[]` |
-| `save_device` | `{ id: string; name?: string; password?: string \| null; pinned?: boolean }` | `SavedDevice` |
+| `save_device` | `{ id: string; name?: string; password?: string \| null; pinned?: boolean; group?: string \| null }` | `SavedDevice` (`group`: trimmed, `null` or `""` removes it, at most 40 characters, else `invalid-argument`; absent = unchanged) |
 | `remove_device` | `{ id: string }` | - |
 | `presence` | `{ ids: string[] }` | `Record<string, { online: boolean; lastSeen: number \| null }>` |
+| `wake_device` | `{ id: string }` | - (sends wake-on-LAN magic packets to the device's `macs`) |
+
+`wake_device` fails with `unsupported` while the device has no `macs` (connect once while it is awake) and with
+`offline` when no packet could be sent. The packets are local broadcasts and are not relayed: they only reach a
+computer on this computer's local network, and only if wake-on-LAN is enabled in its firmware and OS. Whether it
+woke up shows in `presence` (the devices list polls every 3 s for 90 s after a wake-up instead of every 15 s).
+
+### History
+| Command | Args | Returns |
+|---|---|---|
+| `list_history` | - | `HistoryEntry[]` (newest first) |
+| `clear_history` | - | - (error `locked` while someone is connected to this computer) |
 
 ### Viewer
 | Command | Args | Returns |
@@ -118,6 +173,7 @@ type FileTransfer = {
 | `session_input` | `{ sessionId; events: InputEvent[] }` | - (send in batches, one call per animation frame) |
 | `session_command` | `{ sessionId; command: SessionCommand }` | - |
 | `session_retry_with_password` | `{ sessionId; password: string; remember?: boolean }` | - (reconnects the same window with a password) |
+| `save_screenshot` | `{ sessionId; png: string }` (base64 PNG of the picture the window shows, in the remote screen's resolution) | `string`: the path, in `Pictures/RemoteControl` (`Downloads/RemoteControl` without a pictures folder), named like recordings; `invalid-argument` if it is not a PNG |
 | `accept_host_key_change` | `{ sessionId }` | - (user confirmed a changed host key; re-pin and reconnect) |
 
 ```ts
@@ -142,13 +198,22 @@ type SessionCommand =
   | { t: 'fetch-file'; path: string; saveDir?: string }   // default ~/Downloads
   | { t: 'send-files'; paths: string[]; destDir?: string } // default: host's Downloads
   | { t: 'cancel-file'; id: number }
+  | { t: 'restart' }                                    // host feature 'restart'; answered with an 'action' event
+  | { t: 'lock-screen' }                                // host feature 'lock'; answered with an 'action' event
+  | { t: 'lock-on-disconnect'; enabled: boolean }       // lock the host when this side ends the session
+  | { t: 'second-factor'; code: string; trust: boolean } // while 'awaiting-code'; trust = don't ask this device for 30 days
+  | { t: 'record'; enabled: boolean; dir?: string }      // record the session to MP4; default folder see below
   | { t: 'disconnect' }
 
-type SessionStatus = 'connecting' | 'handshaking' | 'awaiting-approval' | 'connected' | 'reconnecting' | 'closed'
+type SessionStatus = 'connecting' | 'handshaking' | 'awaiting-approval'
+  | 'awaiting-code'  // the host wants the code from its authenticator app (reason 'wrong-code' after a wrong one)
+  | 'connected' | 'reconnecting'
+  | 'restarting'   // the host restarts at our request; the session reconnects when it is back (up to 10 min)
+  | 'closed'
 
 type SessionEvent =
   | { type: 'status'; status: SessionStatus; sas?: string; reason?: string; code?: CloseCode }
-  | { type: 'host'; name: string; os: Os; hostname: string; displays: DisplayInfo[]; activeDisplay: number; permissions: Permissions; authMode: AuthMode; fingerprint: string }
+  | { type: 'host'; name: string; os: Os; hostname: string; displays: DisplayInfo[]; activeDisplay: number; permissions: Permissions; authMode: AuthMode; fingerprint: string; features: string[] }
   | { type: 'video-config'; display: number; width: number; height: number; codec: 'h264' }
   | { type: 'audio-config'; sampleRate: number; channels: number; codec: 'opus' }  // host has audio; packets arrive on the video channel
   | { type: 'cursor-pos'; x: number; y: number; visible: boolean }
@@ -161,6 +226,9 @@ type SessionEvent =
   | { type: 'file'; transfer: FileTransfer }
   | { type: 'dir-listing'; req: number; path: string; entries: DirEntry[]; error: string | null }
   | { type: 'error'; message: string }
+  | { type: 'action'; action: 'restart' | 'lock'; error: string | null }  // null = done (restart: started)
+  | { type: 'wake-info'; macs: string[] }                // the host's wake-on-LAN addresses, once per connection; the app saves them in SavedDevice.macs
+  | { type: 'recording'; active: boolean; path: string | null; startedAt: number /* unix ms */; durationMs: number; bytes: number; error: string | null }
 
 type CloseCode = 'offline' | 'wrong-password' | 'locked-out' | 'denied' | 'password-required' | 'host-key-changed'
   | 'timeout' | 'version' | 'network' | 'peer-left' | 'closed-by-host' | 'closed-by-me'
@@ -182,6 +250,27 @@ missing it shows audio as unavailable.
 
 The UI acks nothing itself; Rust acks a frame when it hands it to the channel.
 
+`host.features` lists what the host offers beyond 2.0 (empty for 2.0 hosts): `restart`, `lock`, `autostart` (the
+host app starts with its login session, so a restart can reconnect), `wake-info`. The UI only offers actions the host
+supports.
+
+Restart: after `{ type: 'action', action: 'restart', error: null }` the host restarts. When the connection drops
+within 2 minutes the session goes to `restarting`, waits until the relay reports the host offline and online again,
+and reconnects (a session that used the one-time password asks for approval). It gives up after 10 minutes
+(`closed`, code `timeout`). Disconnecting while `restarting` ends the session.
+
+Recording (`{t:'record', enabled}`) saves the session's video as MP4 on this computer: the H.264 frames exactly as
+they arrive, without re-encoding, so it costs almost no CPU. Video only, no sound. It works in any session state,
+starts at the next key frame and goes on through reconnects. Files go to `dir`, by default `Movies/RemoteControl`
+(macOS) or `Videos/RemoteControl` (Windows, Linux; `Downloads/RemoteControl` without a videos folder), named
+`RemoteControl - <host name> - 2026-12-06 14.03.mp4`. When the stream's parameters change (another display, a
+new resolution or encoder after a quality change or a reconnect) the file is completed and recording continues in
+`... (2).mp4`.
+`recording` events come on start (`path: null`), when a file is created, about once a second while frames are
+written and when it ends: `active: false` with the last `path`, after stop, when the session closes or disconnects,
+or with `error` (folder not writable, disk full). A window that attaches during a recording gets the current
+`recording` event.
+
 ### Host (this computer is being controlled)
 | Command | Args | Returns |
 |---|---|---|
@@ -201,6 +290,7 @@ The UI acks nothing itself; Rust acks a frame when it hands it to the channel.
 | `host-chat` | `{ sessionId; from: 'me' \| 'peer'; text; ts }` |
 | `host-file` | `{ sessionId; transfer: FileTransfer }` |
 | `host-error` | `{ sessionId: string \| null; message: string }` (e.g. screen can't be shared: missing permission, Wayland). The host overlay and a system notification show it. |
+| `history-changed` | `null` (main window only; reload with `list_history`) |
 
 ## Updates
 

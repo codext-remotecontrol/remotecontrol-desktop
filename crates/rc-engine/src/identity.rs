@@ -240,8 +240,38 @@ const KNOWN_VIEWERS_FILE: &str = "known_viewers.json";
 /// Viewer devices (claimed id + identity key) the host user approved before, to tell them apart from strangers.
 #[derive(Clone, Default)]
 pub struct KnownViewers {
-    inner: Arc<Mutex<BTreeMap<String, Vec<String>>>>,
+    inner: Arc<Mutex<BTreeMap<String, KnownViewer>>>,
     path: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct KnownViewer {
+    /// Device ids the key claimed when it was approved ("" = none).
+    ids: Vec<String>,
+    #[serde(default)]
+    name: String,
+    /// Unix ms of the first approval (0 = approved before names were kept).
+    #[serde(default)]
+    approved_at: u64,
+}
+
+/// 2.0 kept only the claimed ids per key.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredViewer {
+    Full(KnownViewer),
+    Ids(Vec<String>),
+}
+
+/// An approved viewer device, for the host's settings (`list_approved_devices`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovedDevice {
+    pub fingerprint: String,
+    /// The device ids it claimed (unverified, but bound to its key).
+    pub device_ids: Vec<String>,
+    pub name: String,
+    pub approved_at: u64,
 }
 
 impl KnownViewers {
@@ -249,8 +279,20 @@ impl KnownViewers {
         let path = data_dir.join(KNOWN_VIEWERS_FILE);
         let map = std::fs::read(&path)
             .ok()
-            .and_then(|b| serde_json::from_slice::<BTreeMap<String, Vec<String>>>(&b).ok())
-            .unwrap_or_default();
+            .and_then(|b| serde_json::from_slice::<BTreeMap<String, StoredViewer>>(&b).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(fp, v)| {
+                let v = match v {
+                    StoredViewer::Full(v) => v,
+                    StoredViewer::Ids(ids) => KnownViewer {
+                        ids,
+                        ..KnownViewer::default()
+                    },
+                };
+                (fp, v)
+            })
+            .collect();
         Self {
             inner: Arc::new(Mutex::new(map)),
             path: Some(path),
@@ -261,25 +303,61 @@ impl KnownViewers {
         Self::default()
     }
 
-    /// Keyed by the viewer's key fingerprint; the values are the device ids it claimed when it was approved.
+    /// Keyed by the viewer's key fingerprint; known when this key was approved with this claimed id.
     pub fn is_known(&self, key: &[u8; 32], device_id: Option<&str>) -> bool {
         let fp = rc_proto::keys::fingerprint(key);
         let id = device_id.unwrap_or("");
         self.inner
             .lock()
             .get(&fp)
-            .is_some_and(|ids| ids.iter().any(|i| i == id))
+            .is_some_and(|v| v.ids.iter().any(|i| i == id))
     }
 
-    pub fn remember(&self, key: &[u8; 32], device_id: Option<&str>) {
+    pub fn remember(&self, key: &[u8; 32], device_id: Option<&str>, name: &str) {
         let fp = rc_proto::keys::fingerprint(key);
+        self.change(|m| {
+            let v = m.entry(fp).or_default();
+            let id = device_id.unwrap_or("").to_string();
+            if !v.ids.contains(&id) {
+                v.ids.push(id);
+            }
+            if !name.is_empty() {
+                v.name = name.to_string();
+            }
+            if v.approved_at == 0 {
+                v.approved_at = crate::api::now_ms();
+            }
+        });
+    }
+
+    /// Approved devices, most recently approved first.
+    pub fn list(&self) -> Vec<ApprovedDevice> {
+        let mut v: Vec<ApprovedDevice> = self
+            .inner
+            .lock()
+            .iter()
+            .map(|(fp, v)| ApprovedDevice {
+                fingerprint: fp.clone(),
+                device_ids: v.ids.iter().filter(|i| !i.is_empty()).cloned().collect(),
+                name: v.name.clone(),
+                approved_at: v.approved_at,
+            })
+            .collect();
+        v.sort_by(|a, b| b.approved_at.cmp(&a.approved_at).then(a.name.cmp(&b.name)));
+        v
+    }
+
+    /// Returns false when no device has this fingerprint.
+    pub fn forget(&self, fingerprint: &str) -> bool {
+        let mut found = false;
+        self.change(|m| found = m.remove(fingerprint).is_some());
+        found
+    }
+
+    fn change(&self, f: impl FnOnce(&mut BTreeMap<String, KnownViewer>)) {
         let body = {
             let mut m = self.inner.lock();
-            let ids = m.entry(fp).or_default();
-            let id = device_id.unwrap_or("").to_string();
-            if !ids.contains(&id) {
-                ids.push(id);
-            }
+            f(&mut m);
             serde_json::to_vec_pretty(&*m).unwrap_or_default()
         };
         if let Some(path) = &self.path {
@@ -310,6 +388,115 @@ pub fn display_name(name: &str) -> String {
         .collect::<String>()
         .trim()
         .to_string()
+}
+
+const TRUSTED_VIEWERS_FILE: &str = "trusted_viewers.json";
+
+/// Viewer keys that passed the second factor and asked to be trusted, with the time (Unix ms) the trust ends.
+#[derive(Clone, Default)]
+pub struct TrustedViewers {
+    inner: Arc<Mutex<BTreeMap<String, u64>>>,
+    path: Option<PathBuf>,
+}
+
+impl TrustedViewers {
+    pub fn load(data_dir: &Path) -> Self {
+        let path = data_dir.join(TRUSTED_VIEWERS_FILE);
+        let map = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<BTreeMap<String, u64>>(&b).ok())
+            .unwrap_or_default();
+        Self {
+            inner: Arc::new(Mutex::new(map)),
+            path: Some(path),
+        }
+    }
+
+    pub fn in_memory() -> Self {
+        Self::default()
+    }
+
+    pub fn is_trusted(&self, key: &[u8; 32], now_ms: u64) -> bool {
+        let fp = rc_proto::keys::fingerprint(key);
+        self.inner
+            .lock()
+            .get(&fp)
+            .is_some_and(|until| *until > now_ms)
+    }
+
+    pub fn trust(&self, key: &[u8; 32], until_ms: u64) {
+        let fp = rc_proto::keys::fingerprint(key);
+        self.change(|m| {
+            m.insert(fp, until_ms);
+        });
+    }
+
+    /// Trusted keys whose trust has not ended.
+    pub fn count(&self, now_ms: u64) -> usize {
+        self.inner.lock().values().filter(|u| **u > now_ms).count()
+    }
+
+    pub fn clear(&self) {
+        self.change(|m| m.clear());
+    }
+
+    fn change(&self, f: impl FnOnce(&mut BTreeMap<String, u64>)) {
+        let body = {
+            let mut m = self.inner.lock();
+            f(&mut m);
+            serde_json::to_vec_pretty(&*m).unwrap_or_default()
+        };
+        if let Some(path) = &self.path {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(e) = write_private(path, &body) {
+                tracing::warn!("saving trusted viewers failed: {e}");
+            }
+        }
+    }
+}
+
+const LAST_CODE_FILE: &str = "last_code_step";
+
+/// Time step of the last accepted authenticator code. Kept on disk, so a code seen before a restart of the app or
+/// the computer can't be used again within its window.
+#[derive(Default)]
+pub struct UsedCodes {
+    last: Mutex<u64>,
+    path: Option<PathBuf>,
+}
+
+impl UsedCodes {
+    pub fn load(data_dir: &Path) -> Self {
+        let path = data_dir.join(LAST_CODE_FILE);
+        let last = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0);
+        Self {
+            last: Mutex::new(last),
+            path: Some(path),
+        }
+    }
+
+    /// Accepts a code's time step once: false when this step or a later one was accepted before.
+    pub fn take(&self, step: u64) -> bool {
+        let mut last = self.last.lock();
+        if step <= *last {
+            return false;
+        }
+        *last = step;
+        if let Some(path) = &self.path {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(e) = write_private(path, step.to_string().as_bytes()) {
+                tracing::warn!("saving the last authenticator code step failed: {e}");
+            }
+        }
+        true
+    }
 }
 
 #[cfg(test)]
@@ -360,7 +547,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let k = KnownViewers::load(dir.path());
         assert!(!k.is_known(&[1; 32], Some("123456789")));
-        k.remember(&[1; 32], Some("123456789"));
+        k.remember(&[1; 32], Some("123456789"), "Dan's Mac");
         let k = KnownViewers::load(dir.path());
         assert!(k.is_known(&[1; 32], Some("123456789")));
         assert!(
@@ -371,6 +558,32 @@ mod tests {
             !k.is_known(&[2; 32], Some("123456789")),
             "another key with the same id"
         );
+    }
+
+    #[test]
+    fn approved_devices_list_and_forget() {
+        let dir = tempfile::tempdir().unwrap();
+        // The 2.0 file kept only ids per key.
+        let old_fp = rc_proto::keys::fingerprint(&[3; 32]);
+        std::fs::write(
+            dir.path().join(KNOWN_VIEWERS_FILE),
+            serde_json::json!({ old_fp.clone(): ["111222333"] }).to_string(),
+        )
+        .unwrap();
+        let k = KnownViewers::load(dir.path());
+        assert!(k.is_known(&[3; 32], Some("111222333")));
+        k.remember(&[4; 32], None, "Laptop");
+        let list = KnownViewers::load(dir.path()).list();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].name, "Laptop");
+        assert!(list[0].device_ids.is_empty() && list[0].approved_at > 0);
+        assert_eq!(list[1].fingerprint, old_fp);
+        assert_eq!(list[1].device_ids, ["111222333"]);
+        assert!(k.forget(&old_fp));
+        assert!(!k.forget(&old_fp));
+        let k = KnownViewers::load(dir.path());
+        assert!(!k.is_known(&[3; 32], Some("111222333")));
+        assert!(k.is_known(&[4; 32], None));
     }
 
     #[test]

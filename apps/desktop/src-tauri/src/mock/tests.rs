@@ -270,6 +270,67 @@ fn password_scenarios() {
 }
 
 #[test]
+fn wake_up_needs_known_addresses_and_brings_the_device_online() {
+    tauri::async_runtime::block_on(async {
+        let (backend, _) = setup();
+        let err = backend.wake_device("350672140".into()).await.unwrap_err();
+        assert_eq!(err.code, "unsupported");
+        let err = backend.wake_device("999888777".into()).await.unwrap_err();
+        assert_eq!(err.code, "not-found");
+
+        let (sid, rec) = open(&backend, "300000001", Some("demo")).await;
+        wait_for(&rec, "connected", 3000).await;
+        // The address book is written right after the connected status; give it a moment.
+        let start = Instant::now();
+        let (macs, saved) = loop {
+            let macs = rec
+                .events
+                .lock()
+                .iter()
+                .find(|e| e["type"] == "wake-info")
+                .map(|e| e["macs"].clone());
+            let saved = backend
+                .list_devices()
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|d| d.id == "300000001" && !d.macs.is_empty());
+            match (macs, saved) {
+                (Some(m), Some(d)) => break (m, d),
+                _ if start.elapsed() < Duration::from_secs(2) => {
+                    tokio::time::sleep(Duration::from_millis(25)).await
+                }
+                other => panic!("no wake info recorded: {other:?}"),
+            }
+        };
+        assert_eq!(serde_json::to_value(&saved.macs).unwrap(), macs);
+        backend.wake_device("300 000 001".into()).await.unwrap();
+        backend
+            .session_command(sid, SessionCommand::Disconnect)
+            .await
+            .unwrap();
+
+        let offline = "350672140".to_string();
+        backend
+            .inner
+            .st
+            .lock()
+            .data
+            .devices
+            .iter_mut()
+            .for_each(|d| {
+                if d.id == offline {
+                    d.macs = super::store::fake_macs(&offline);
+                }
+            });
+        backend.wake_device(offline.clone()).await.unwrap();
+        assert!(!backend.presence(vec![offline.clone()]).await.unwrap()[&offline].online);
+        backend.inner.st.lock().woken.insert(offline.clone(), 0);
+        assert!(backend.presence(vec![offline.clone()]).await.unwrap()[&offline].online);
+    });
+}
+
+#[test]
 fn offline_host_key_and_denied() {
     tauri::async_runtime::block_on(async {
         let (backend, _) = setup();
@@ -386,6 +447,7 @@ fn relay_and_settings() {
                 name: Some("Lab".into()),
                 password: Some(Some("pw".into())),
                 pinned: Some(true),
+                group: None,
             })
             .await
             .unwrap();
@@ -474,5 +536,184 @@ fn incoming_and_host_sessions() {
             backend.debug_action("nope").await.unwrap_err().code,
             "unsupported"
         );
+    });
+}
+
+#[test]
+fn history_keeps_one_entry_per_session() {
+    tauri::async_runtime::block_on(async {
+        let (backend, shell) = setup();
+        assert!(!backend.list_history().await.unwrap().is_empty());
+        backend.clear_history().await.unwrap();
+        assert!(backend.list_history().await.unwrap().is_empty());
+
+        let (sid, rec) = open(&backend, "200000001", None).await;
+        wait_for(&rec, "closed:password-required", 2000).await;
+        let first = backend.list_history().await.unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].outcome.as_deref(), Some("password-required"));
+        backend
+            .session_retry_with_password(sid.clone(), "demo".into(), false)
+            .await
+            .unwrap();
+        wait_for(&rec, "connected", 2000).await;
+        backend
+            .session_command(sid.clone(), SessionCommand::Disconnect)
+            .await
+            .unwrap();
+        wait_for(&rec, "closed:closed-by-me", 2000).await;
+
+        let (_, offline) = open(&backend, "300000000", None).await;
+        wait_for(&offline, "closed:offline", 2000).await;
+
+        let list = backend.list_history().await.unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].outcome.as_deref(), Some("offline"));
+        assert_eq!(list[0].end_reason, None);
+        let e = &list[1];
+        assert_eq!(e.id, sid);
+        assert_eq!(e.direction, crate::history::Direction::Outgoing);
+        assert_eq!(e.device_id.as_deref(), Some("200000001"));
+        assert_eq!(e.outcome.as_deref(), Some("connected"));
+        assert_eq!(e.end_reason.as_deref(), Some("closed-by-me"));
+        assert_eq!(e.auth_mode, Some(AuthMode::PermanentPassword));
+        assert!(e.fingerprint.is_some() && e.ended_at.is_some());
+
+        backend.debug_action("host-session").await.unwrap();
+        let host = backend.app_state().await.unwrap().host_sessions[0].clone();
+        let open_entry = backend.list_history().await.unwrap()[0].clone();
+        assert_eq!(open_entry.id, host.session_id);
+        assert_eq!(open_entry.direction, crate::history::Direction::Incoming);
+        assert!(open_entry.is_open());
+        backend
+            .host_session_disconnect(host.session_id)
+            .await
+            .unwrap();
+        let ended = backend.list_history().await.unwrap()[0].clone();
+        assert_eq!(ended.end_reason.as_deref(), Some("closed-by-host"));
+        assert!(
+            shell
+                .events
+                .lock()
+                .iter()
+                .any(|e| matches!(e, AppEvent::HistoryChanged))
+        );
+    });
+}
+
+#[test]
+fn devices_move_between_groups() {
+    tauri::async_runtime::block_on(async {
+        let (backend, _) = setup();
+        let save = |group: Option<Option<&str>>| SaveDeviceRequest {
+            id: "482 913 675".into(),
+            group: group.map(|g| g.map(str::to_string)),
+            ..Default::default()
+        };
+        let d = backend
+            .save_device(save(Some(Some("  Lab  "))))
+            .await
+            .unwrap();
+        assert_eq!(d.group.as_deref(), Some("Lab"));
+        let d = backend.save_device(save(None)).await.unwrap();
+        assert_eq!(d.group.as_deref(), Some("Lab"));
+        let d = backend.save_device(save(Some(Some("")))).await.unwrap();
+        assert_eq!(d.group, None);
+        let long = "x".repeat(41);
+        let err = backend
+            .save_device(save(Some(Some(&long))))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "invalid-argument");
+        let groups: Vec<_> = backend
+            .list_devices()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|d| d.group)
+            .collect();
+        assert!(groups.contains(&"Office".to_string()) && groups.contains(&"Family".to_string()));
+    });
+}
+
+#[test]
+fn screenshots_need_a_session_and_a_png() {
+    tauri::async_runtime::block_on(async {
+        let (backend, _) = setup();
+        let (sid, rec) = open(&backend, "200000004", Some("x")).await;
+        wait_for(&rec, "connected", 3000).await;
+        let png = "iVBORw0KGgoAAAANSUhEUg==".to_string();
+        let path = backend
+            .save_screenshot(sid.clone(), png.clone())
+            .await
+            .unwrap();
+        assert!(
+            path.ends_with(".png") && path.contains("RemoteControl - "),
+            "{path}"
+        );
+        let err = backend
+            .save_screenshot(sid, "R0lGODlh".into())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "invalid-argument");
+        let err = backend
+            .save_screenshot("nope".into(), png)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "not-found");
+    });
+}
+
+#[test]
+fn recording_reports_its_file_and_ends_with_the_session() {
+    tauri::async_runtime::block_on(async {
+        let (backend, _) = setup();
+        let (sid, rec) = open(&backend, "200000004", Some("x")).await;
+        wait_for(&rec, "connected", 3000).await;
+        let record = |enabled| SessionCommand::Record {
+            enabled,
+            dir: Some("/tmp/rc".into()),
+        };
+        let recordings = |rec: &Recorded| -> Vec<Value> {
+            rec.events
+                .lock()
+                .iter()
+                .filter(|e| e["type"] == "recording")
+                .cloned()
+                .collect()
+        };
+        backend
+            .session_command(sid.clone(), record(true))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        backend
+            .session_command(sid.clone(), record(false))
+            .await
+            .unwrap();
+        let events = recordings(&rec);
+        assert_eq!(events[0]["active"], true);
+        assert_eq!(events[0]["path"], Value::Null);
+        let last = events.last().unwrap();
+        assert_eq!(last["active"], false);
+        let path = std::path::Path::new(last["path"].as_str().unwrap());
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert_eq!(path.parent(), Some(std::path::Path::new("/tmp/rc")));
+        assert!(
+            name.starts_with("RemoteControl - ") && name.ends_with(".mp4"),
+            "{name}"
+        );
+        assert!(last["durationMs"].as_u64().unwrap() >= 400);
+
+        backend
+            .session_command(sid.clone(), record(true))
+            .await
+            .unwrap();
+        backend
+            .session_command(sid, SessionCommand::Disconnect)
+            .await
+            .unwrap();
+        let events = recordings(&rec);
+        assert_eq!(events.last().unwrap()["active"], false);
     });
 }

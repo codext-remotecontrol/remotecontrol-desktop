@@ -10,6 +10,7 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::backend::{Backend, BackendError, SessionSink};
+use crate::history::HistoryEntry;
 use crate::types::*;
 use crate::{tray, windows};
 
@@ -118,14 +119,16 @@ pub async fn save_device(
     name: Option<String>,
     password: Option<String>,
     pinned: Option<bool>,
+    group: Option<String>,
 ) -> Result<SavedDevice> {
-    let password_given =
-        matches!(request.body(), InvokeBody::Json(args) if args.get("password").is_some());
+    let given =
+        |key: &str| matches!(request.body(), InvokeBody::Json(args) if args.get(key).is_some());
     let request = SaveDeviceRequest {
         id,
         name,
-        password: password_given.then_some(password),
+        password: given("password").then_some(password),
         pinned,
+        group: given("group").then_some(group),
     };
     backend.save_device(request).await
 }
@@ -141,6 +144,32 @@ pub async fn presence(
     ids: Vec<String>,
 ) -> Result<HashMap<String, Presence>> {
     backend.presence(ids).await
+}
+
+#[tauri::command]
+pub async fn list_history(backend: Backends<'_>) -> Result<Vec<HistoryEntry>> {
+    backend.list_history().await
+}
+
+/// The history is a security log: whoever controls this computer right now can't erase it.
+#[tauri::command]
+pub async fn clear_history(backend: Backends<'_>) -> Result<()> {
+    refuse_while_shared(&**backend).await?;
+    backend.clear_history().await
+}
+
+#[tauri::command]
+pub async fn save_screenshot(
+    backend: Backends<'_>,
+    session_id: String,
+    png: String,
+) -> Result<String> {
+    backend.save_screenshot(session_id, png).await
+}
+
+#[tauri::command]
+pub async fn wake_device(backend: Backends<'_>, id: String) -> Result<()> {
+    backend.wake_device(id).await
 }
 
 #[tauri::command]
@@ -257,6 +286,39 @@ pub async fn host_session_disconnect(backend: Backends<'_>, session_id: String) 
 #[tauri::command]
 pub async fn host_chat(backend: Backends<'_>, session_id: String, text: String) -> Result<()> {
     backend.host_chat(session_id, text).await
+}
+
+#[tauri::command]
+pub async fn second_factor_setup(backend: Backends<'_>) -> Result<SecondFactorSetup> {
+    refuse_while_shared(&**backend).await?;
+    backend.second_factor_setup().await
+}
+
+#[tauri::command]
+pub async fn second_factor_enable(backend: Backends<'_>, code: String) -> Result<()> {
+    refuse_while_shared(&**backend).await?;
+    backend.second_factor_enable(code).await
+}
+
+#[tauri::command]
+pub async fn second_factor_disable(backend: Backends<'_>) -> Result<()> {
+    refuse_while_shared(&**backend).await?;
+    backend.second_factor_disable().await
+}
+
+#[tauri::command]
+pub async fn forget_trusted_devices(backend: Backends<'_>) -> Result<()> {
+    backend.forget_trusted_devices().await
+}
+
+#[tauri::command]
+pub async fn list_approved_devices(backend: Backends<'_>) -> Result<Vec<ApprovedDevice>> {
+    backend.list_approved_devices().await
+}
+
+#[tauri::command]
+pub async fn forget_approved_device(backend: Backends<'_>, fingerprint: String) -> Result<()> {
+    backend.forget_approved_device(fingerprint).await
 }
 
 #[tauri::command]

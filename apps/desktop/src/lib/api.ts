@@ -3,13 +3,16 @@ import type {
   AppEvents,
   AppState,
   DebugAction,
+  HistoryEntry,
   IncomingRequest,
   InputEvent,
   PermissionKind,
   Permissions,
   Presence,
   RelayTestResult,
+  ApprovedDevice,
   SavedDevice,
+  SecondFactorSetup,
   SessionCommand,
   SessionEvent,
   SessionSnapshot,
@@ -64,10 +67,21 @@ export const api = {
   copyText: (text: string) => call<void>('copy_text', { text }),
 
   listDevices: () => call<SavedDevice[]>('list_devices'),
-  saveDevice: (args: { id: string; name?: string; password?: string | null; pinned?: boolean }) =>
-    call<SavedDevice>('save_device', args),
+  saveDevice: (args: {
+    id: string
+    name?: string
+    password?: string | null
+    pinned?: boolean
+    group?: string | null
+  }) => call<SavedDevice>('save_device', args),
   removeDevice: (id: string) => call<void>('remove_device', { id }),
   presence: (ids: string[]) => call<Record<string, Presence>>('presence', { ids }),
+  wakeDevice: (id: string) => call<void>('wake_device', { id }),
+  /** Saves a PNG (base64) of a session's screen; returns the file's path. */
+  saveScreenshot: (sessionId: string, png: string) => call<string>('save_screenshot', { sessionId, png }),
+
+  listHistory: () => call<HistoryEntry[]>('list_history'),
+  clearHistory: () => call<void>('clear_history'),
 
   connect: (id: string, password?: string, remember?: boolean) =>
     call<{ sessionId: string }>('connect', { id, password, remember }),
@@ -98,6 +112,12 @@ export const api = {
     call<void>('host_session_update', { sessionId, permissions }),
   hostSessionDisconnect: (sessionId: string) => call<void>('host_session_disconnect', { sessionId }),
   hostChat: (sessionId: string, text: string) => call<void>('host_chat', { sessionId, text }),
+  secondFactorSetup: () => call<SecondFactorSetup>('second_factor_setup'),
+  secondFactorEnable: (code: string) => call<void>('second_factor_enable', { code }),
+  secondFactorDisable: () => call<void>('second_factor_disable'),
+  forgetTrustedDevices: () => call<void>('forget_trusted_devices'),
+  listApprovedDevices: () => call<ApprovedDevice[]>('list_approved_devices'),
+  forgetApprovedDevice: (fingerprint: string) => call<void>('forget_approved_device', { fingerprint }),
 
   debugAction: (action: DebugAction) => call<void>('debug_action', { action }),
   uiReady: () => call<void>('ui_ready').catch(() => {}),

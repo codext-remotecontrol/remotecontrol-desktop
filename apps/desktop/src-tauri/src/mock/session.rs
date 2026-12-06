@@ -76,6 +76,32 @@ struct Transfer {
     task: Option<JoinHandle<()>>,
 }
 
+struct Recording {
+    info: RecordingInfo,
+    ticker: JoinHandle<()>,
+}
+
+#[derive(Clone)]
+struct RecordingInfo {
+    path: String,
+    started_at: u64,
+    since: Instant,
+}
+
+impl RecordingInfo {
+    fn event(&self, active: bool, path: bool) -> SessionEvent {
+        let ms = self.since.elapsed().as_millis() as u64;
+        SessionEvent::Recording {
+            active,
+            path: path.then(|| self.path.clone()),
+            started_at: self.started_at,
+            duration_ms: ms,
+            bytes: ms * 310,
+            error: None,
+        }
+    }
+}
+
 struct State {
     status: SessionStatus,
     sas: Option<String>,
@@ -96,6 +122,7 @@ struct State {
     permissions: Permissions,
     replies: usize,
     direct_connections: bool,
+    recording: Option<Recording>,
 }
 
 struct VideoCtl {
@@ -206,6 +233,7 @@ impl Session {
                 permissions: Permissions::default(),
                 replies: 0,
                 direct_connections: cfg.direct_connections,
+                recording: None,
             }),
             shared: Arc::new(Shared {
                 sink: Mutex::new(None),
@@ -270,6 +298,9 @@ impl Session {
             reason: reason.map(str::to_string),
             code,
         });
+        if let Some(inner) = self.inner.upgrade() {
+            inner.history(|h| h.outgoing_status(&self.id, status, code, now_ms()));
+        }
         self.notify_app();
     }
 
@@ -287,6 +318,7 @@ impl Session {
             CloseCode::ClosedByHost => "The remote user ended the session.",
             _ => "The connection was lost.",
         };
+        self.record(false, None);
         self.set_status(SessionStatus::Closed, None, Some(code), Some(reason));
     }
 
@@ -327,7 +359,14 @@ impl Session {
     /// Stops everything without emitting (the window is gone).
     pub fn shutdown(&self) {
         self.stop_all();
-        self.st.lock().status = SessionStatus::Closed;
+        let recording = {
+            let mut st = self.st.lock();
+            st.status = SessionStatus::Closed;
+            st.recording.take()
+        };
+        if let Some(rec) = recording {
+            rec.ticker.abort();
+        }
         *self.shared.sink.lock() = None;
     }
 
@@ -422,6 +461,12 @@ impl Session {
                 permissions: st.permissions,
                 auth_mode,
                 fingerprint: fingerprint.clone(),
+                features: vec![
+                    "restart".into(),
+                    "lock".into(),
+                    "autostart".into(),
+                    "wake-info".into(),
+                ],
             });
             st.video = Some(VideoConfig {
                 display: display.id,
@@ -433,7 +478,21 @@ impl Session {
         };
 
         self.send_host_events();
+        if let Some(inner) = self.inner.upgrade() {
+            inner.history(|h| {
+                h.outgoing_details(
+                    &self.id,
+                    None,
+                    Some(self.profile.os),
+                    auth_mode,
+                    &fingerprint,
+                )
+            });
+        }
         self.set_status(SessionStatus::Connected, None, None, None);
+        self.emit(SessionEvent::WakeInfo {
+            macs: super::store::fake_macs(&self.device_id),
+        });
         self.send_cursor_events();
         if let Some(inner) = self.inner.upgrade() {
             inner.record_connection(
@@ -621,6 +680,10 @@ impl Session {
     }
 
     pub fn command(self: &Arc<Self>, command: SessionCommand) -> BackendResult<()> {
+        if let SessionCommand::Record { enabled, dir } = command {
+            self.record(enabled, dir);
+            return Ok(());
+        }
         if let SessionCommand::Disconnect = command {
             if self.status().is_active() {
                 self.stop_all();
@@ -705,8 +768,64 @@ impl Session {
                 self.cancel_file(id);
                 Ok(())
             }
-            SessionCommand::Disconnect => Ok(()),
+            SessionCommand::Restart | SessionCommand::LockScreen => {
+                let action = if matches!(command, SessionCommand::Restart) {
+                    "restart"
+                } else {
+                    "lock"
+                };
+                self.shared.emit(SessionEvent::Action {
+                    action: action.into(),
+                    error: None,
+                });
+                Ok(())
+            }
+            SessionCommand::LockOnDisconnect { .. } | SessionCommand::SecondFactor { .. } => Ok(()),
+            SessionCommand::Record { .. } | SessionCommand::Disconnect => Ok(()),
         }
+    }
+
+    /// Pretends to record: the file appears after a moment and grows by about 2.5 Mbit/s.
+    fn record(&self, enabled: bool, dir: Option<String>) {
+        let mut st = self.st.lock();
+        if !enabled {
+            if let Some(rec) = st.recording.take() {
+                drop(st);
+                rec.ticker.abort();
+                self.emit(rec.info.event(false, true));
+            }
+            return;
+        }
+        if st.recording.is_some() {
+            return;
+        }
+        let dir = dir
+            .map(std::path::PathBuf::from)
+            .or_else(|| dirs::video_dir().map(|d| d.join("RemoteControl")))
+            .unwrap_or_default();
+        let name = format!(
+            "RemoteControl - {} - {}.mp4",
+            self.profile.name,
+            chrono::Local::now().format("%Y-%m-%d %H.%M")
+        );
+        let info = RecordingInfo {
+            path: dir.join(name).to_string_lossy().into_owned(),
+            started_at: now_ms(),
+            since: Instant::now(),
+        };
+        let shared = self.shared.clone();
+        let progress = info.clone();
+        let ticker = spawn(async move {
+            tokio::time::sleep(ms(300)).await;
+            loop {
+                shared.emit(progress.event(true, true));
+                tokio::time::sleep(ms(1000)).await;
+            }
+        });
+        let first = info.event(true, false);
+        st.recording = Some(Recording { info, ticker });
+        drop(st);
+        self.emit(first);
     }
 
     fn select_display(&self, id: u32) -> BackendResult<()> {

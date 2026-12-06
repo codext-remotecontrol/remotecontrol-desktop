@@ -291,6 +291,51 @@ pub enum Msg {
         counter: u64,
         msg: Box<Msg>,
     },
+
+    // ---- appended in v2.1. Peers before v2.1 drop these as undecodable; check `Features` before relying on them.
+    /// Optional features this side supports ([`feature`]). The host sends it right after `HostInfo`, the viewer
+    /// in answer to the host's. A peer that sends none supports none of them.
+    Features {
+        list: Vec<String>,
+    },
+    /// Viewer -> host: restart the computer (needs the control permission). Answered with `ActionResult`.
+    Restart,
+    /// Viewer -> host: lock the computer's screen now (needs the control permission). Answered with `ActionResult`.
+    LockScreen,
+    /// Host -> viewer: outcome of `Restart` (action "restart") or `LockScreen` (action "lock").
+    ActionResult {
+        action: String,
+        error: Option<String>,
+    },
+    /// Host -> viewer: hardware addresses of the host's wired and wireless interfaces, for wake-on-LAN.
+    WakeInfo {
+        macs: Vec<[u8; 6]>,
+    },
+    /// Host -> viewer, as first sealed message instead of `AuthOk`: the permanent password was right and the host
+    /// also wants a code from an authenticator app. `wrong` = the previous code was wrong. The viewer answers with
+    /// `Features` at once (so the host knows it can ask) and later with `SecondFactor`.
+    SecondFactorRequired {
+        wrong: bool,
+    },
+    /// Viewer -> host: the 6-digit code. `trust` asks the host to skip the code for this viewer key for a while.
+    SecondFactor {
+        code: String,
+        trust: bool,
+    },
+}
+
+/// Names used in [`Msg::Features`].
+pub mod feature {
+    /// The host restarts on `Restart`.
+    pub const RESTART: &str = "restart";
+    /// The host locks its screen on `LockScreen`.
+    pub const LOCK: &str = "lock";
+    /// RemoteControl starts with the host's login session, so a viewer can reconnect after a restart.
+    pub const AUTOSTART: &str = "autostart";
+    /// The host sends `WakeInfo`.
+    pub const WAKE_INFO: &str = "wake-info";
+    /// The viewer can answer `SecondFactorRequired`.
+    pub const SECOND_FACTOR: &str = "second-factor";
 }
 
 impl Msg {
@@ -337,10 +382,46 @@ mod tests {
                     text: "again".into(),
                 }),
             },
+            Msg::Features {
+                list: vec![feature::RESTART.into(), feature::LOCK.into()],
+            },
+            Msg::Restart,
+            Msg::LockScreen,
+            Msg::ActionResult {
+                action: "restart".into(),
+                error: Some("no".into()),
+            },
+            Msg::WakeInfo {
+                macs: vec![[0x00, 0x1b, 0x63, 0x84, 0x45, 0xe6]],
+            },
+            Msg::SecondFactorRequired { wrong: true },
+            Msg::SecondFactor {
+                code: "123456".into(),
+                trust: true,
+            },
         ];
         for m in msgs {
             assert_eq!(Msg::decode(&m.encode()).unwrap(), m);
         }
+        // Variant indexes are the wire format: 2.0 ends with Resent (41), later ones only append.
+        let index = |m: Msg| m.encode()[0];
+        assert_eq!(index(Msg::RequestKeyframe), 12);
+        assert_eq!(index(Msg::Bye { reason: "".into() }), 27);
+        assert_eq!(
+            index(Msg::Resent {
+                counter: 0,
+                msg: Box::new(Msg::ReleaseAll)
+            }),
+            41
+        );
+        assert_eq!(index(Msg::Features { list: vec![] }), 42);
+        assert_eq!(
+            index(Msg::SecondFactor {
+                code: "".into(),
+                trust: false
+            }),
+            48
+        );
         let big = Msg::VideoFrame {
             seq: 1,
             key: false,

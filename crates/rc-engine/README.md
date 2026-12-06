@@ -113,11 +113,19 @@ for this session), `known_hosts`, `direct`, `decode_mode`, `clipboard_sync`, `qu
 * `stats` once per second: `fps`, `kbps` (all received bytes), `rttMs` (0.01 ms resolution, 0 until measured),
   `path`, `encoder` (sent by the host).
 * `SessionSnapshot` also carries `code` / `reason` once closed, so a window that attaches late sees why.
+* `record` (`SessionCommand::Record { enabled, dir }`) writes the received H.264 to MP4 without re-encoding
+  (`src/recorder.rs`, `src/mp4.rs`; video only). It starts at the next key frame, keeps going through reconnects,
+  continues in `<name> (2).mp4` when the picture size or encoder changes, and is completed on stop, `closed`,
+  `disconnect` or drop (`wait_ended` returns after the last file is written). `recording` events report the file,
+  size and duration.
 
 ## Other entry points
 
 * `rc_engine::relay::check(url)` -> `RelayCheck` (`test_relay`), `rc_engine::relay::presence(url, ids)` (`presence`).
 * `KnownHosts::{get, fingerprint, pin, forget}` for the address book's `fingerprint` and "forget device".
+* `wake::send(macs)` sends wake-on-LAN packets (`wake_device`); `screenshot::save(dir, host, png)` writes a session
+  screenshot (`save_screenshot`); `totp` checks authenticator codes (`second_factor_*`).
+* `HostService::{approved_devices, forget_approved_device, forget_trusted_devices}` for the security settings.
 * `Platform::system()` (rc-media backends) and `Platform::synthetic()` / `Platform::synthetic_with(SyntheticOptions)`
   (test pattern, pass-through encoder, recording injector, in-memory clipboard) for tests and `rc-cli --synthetic`.
 

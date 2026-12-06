@@ -11,7 +11,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use parking_lot::Mutex;
 use rc_proto::cipher::Role;
 use rc_proto::handshake::{HandshakeError, PeerInfo};
-use rc_proto::msg::{FileDest, Msg, Permissions};
+use rc_proto::msg::{FileDest, Msg, Permissions, feature};
 use rc_proto::relay::ServerMsg;
 use rc_proto::{ViewerHandshake, relay::close};
 use tokio::sync::{mpsc, watch};
@@ -23,6 +23,7 @@ use crate::files::{self, Files};
 use crate::identity::{Identity, KnownHosts, display_name};
 use crate::link::Link;
 use crate::platform::Platform;
+use crate::recorder::{self, Recorder};
 use crate::relay::{self, RelayError, RelayIn};
 use crate::video;
 
@@ -31,6 +32,10 @@ const HANDSHAKE_STEP: Duration = Duration::from_secs(15);
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(150);
 const RECONNECT_WINDOW: Duration = Duration::from_secs(60);
 const MAX_RECONNECTS: u32 = 6;
+/// A restart counts as under way when the connection drops this soon after the host confirmed it.
+const RESTART_DROP_WINDOW: Duration = Duration::from_secs(120);
+/// How long the host may stay online after confirming a restart before we assume it did not restart.
+const RESTART_OFFLINE_WAIT: Duration = Duration::from_secs(90);
 
 pub type EventSink = Arc<dyn Fn(SessionEvent) + Send + Sync>;
 pub type VideoSink = Arc<dyn Fn(Vec<u8>) + Send + Sync>;
@@ -62,6 +67,10 @@ pub struct ViewerOptions {
     pub downloads_dir: Option<PathBuf>,
     /// Reconnect automatically after network failures (sessions with a password only).
     pub reconnect: bool,
+    /// After `restart`: how long to wait for the computer to come back.
+    pub restart_wait: Duration,
+    /// After `restart`: how often to ask the relay whether the computer is back.
+    pub presence_every: Duration,
 }
 
 impl ViewerOptions {
@@ -83,6 +92,8 @@ impl ViewerOptions {
             max_fps: 0,
             downloads_dir: None,
             reconnect: true,
+            restart_wait: Duration::from_secs(10 * 60),
+            presence_every: Duration::from_secs(4),
         }
     }
 }
@@ -108,6 +119,9 @@ struct ViewState {
     /// The viewer asked for sound (kept across reconnects).
     audio_on: bool,
     audio_config: Option<SessionEvent>,
+    /// Lock the host when we end the session.
+    lock_on_end: bool,
+    recording: Option<SessionEvent>,
 }
 
 struct Shared {
@@ -116,12 +130,15 @@ struct Shared {
     video: Option<VideoSink>,
     /// Host key presented when the pinned one did not match (for `accept_host_key_change`).
     offered_key: Option<[u8; 32]>,
+    /// When the host confirmed a restart we asked for.
+    restart_confirmed: Option<Instant>,
 }
 
 struct ViewerInner {
     session_id: String,
     device_id: String,
     shared: Mutex<Shared>,
+    recorder: Mutex<Option<Recorder>>,
     cmd: mpsc::UnboundedSender<ViewerCmd>,
     done: watch::Receiver<bool>,
 }
@@ -155,6 +172,7 @@ impl ViewerInner {
                     }
                 }
                 SessionEvent::Stats { .. } => s.state.stats = Some(ev.clone()),
+                SessionEvent::Recording { .. } => s.state.recording = Some(ev.clone()),
                 _ => {}
             }
             s.events.clone()
@@ -175,6 +193,54 @@ impl ViewerInner {
 
     fn video_sink(&self) -> Option<VideoSink> {
         self.shared.lock().video.clone()
+    }
+
+    /// Hands a frame to the recording, if one runs. Returns true when a key frame should be requested.
+    fn record_frame(&self, seq: u32, key: bool, ts_us: u64, data: &[u8]) -> bool {
+        self.recorder
+            .lock()
+            .as_mut()
+            .is_some_and(|r| r.frame(seq, key, ts_us, data))
+    }
+
+    /// Starts or stops recording. Returns true when a recording started (it waits for a key frame).
+    fn set_recording(self: &Arc<Self>, enabled: bool, dir: Option<String>) -> bool {
+        let mut slot = self.recorder.lock();
+        if !enabled {
+            if let Some(r) = slot.as_mut() {
+                r.stop();
+            }
+            return false;
+        }
+        if slot.as_ref().is_some_and(Recorder::is_active) {
+            return false;
+        }
+        let host = self
+            .shared
+            .lock()
+            .state
+            .host
+            .as_ref()
+            .map(|h| h.name.clone());
+        let host = host.unwrap_or_else(|| rc_proto::id::format_id(&self.device_id));
+        let dir = dir
+            .filter(|d| !d.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(recorder::default_dir);
+        let weak = Arc::downgrade(self);
+        let events = Arc::new(move |e: SessionEvent| {
+            if let Some(me) = weak.upgrade() {
+                me.emit(e);
+            }
+        });
+        *slot = Recorder::start(dir, &host, events);
+        slot.is_some()
+    }
+
+    fn stop_recording(&self) {
+        if let Some(r) = self.recorder.lock().as_mut() {
+            r.stop();
+        }
     }
 }
 
@@ -217,11 +283,15 @@ impl ViewerSession {
                     stats: None,
                     audio_on: false,
                     audio_config: None,
+                    lock_on_end: false,
+                    recording: None,
                 },
                 events: None,
                 video: None,
                 offered_key: None,
+                restart_confirmed: None,
             }),
+            recorder: Mutex::new(None),
             cmd: cmd_tx,
             done: done_rx,
         });
@@ -244,12 +314,15 @@ impl ViewerSession {
     /// `session_attach`: routes events and video to a (new) window and returns the current state. A key frame is
     /// requested so the window gets a picture right away.
     pub fn attach(&self, events: EventSink, video: VideoSink) -> SessionSnapshot {
-        let snap = {
+        let (snap, recording) = {
             let mut s = self.inner.shared.lock();
             s.events = Some(events);
             s.video = Some(video);
-            self.snapshot_locked(&s)
+            (self.snapshot_locked(&s), s.state.recording.clone())
         };
+        if let Some(ev @ SessionEvent::Recording { active: true, .. }) = recording {
+            self.inner.emit(ev);
+        }
         let _ = self.inner.cmd.send(ViewerCmd::Attached);
         snap
     }
@@ -288,8 +361,21 @@ impl ViewerSession {
         let _ = self.inner.cmd.send(ViewerCmd::Input(events));
     }
 
-    /// `session_command`.
+    /// `session_command`. Recording starts and stops in any state, also while reconnecting.
     pub fn command(&self, cmd: SessionCommand) {
+        match cmd {
+            SessionCommand::Record { enabled, dir } => {
+                if self.inner.set_recording(enabled, dir) {
+                    let _ = self
+                        .inner
+                        .cmd
+                        .send(ViewerCmd::Command(SessionCommand::Keyframe));
+                }
+                return;
+            }
+            SessionCommand::Disconnect => self.inner.stop_recording(),
+            _ => {}
+        }
         let _ = self.inner.cmd.send(ViewerCmd::Command(cmd));
     }
 
@@ -316,7 +402,7 @@ impl ViewerSession {
             .map(|k| rc_proto::keys::fingerprint(&k))
     }
 
-    /// Waits until the session task has ended (after `disconnect`).
+    /// Waits until the session task has ended (after `disconnect`), including a running recording's last file.
     pub async fn wait_ended(&self) {
         let mut rx = self.inner.done.clone();
         let _ = rx.wait_for(|d| *d).await;
@@ -411,6 +497,11 @@ fn bye_code(reason: &str) -> Closed {
     }
 }
 
+/// Ends of a connection that a restart explains.
+fn restart_explains(code: CloseCode) -> bool {
+    retryable(code) || code == CloseCode::ClosedByHost
+}
+
 fn retryable(code: CloseCode) -> bool {
     matches!(
         code,
@@ -420,10 +511,29 @@ fn retryable(code: CloseCode) -> bool {
 
 async fn run(
     inner: std::sync::Weak<ViewerInner>,
+    opts: ViewerOptions,
+    platform: Platform,
+    cmd_rx: mpsc::UnboundedReceiver<ViewerCmd>,
+    done: watch::Sender<bool>,
+) {
+    run_session(&inner, opts, platform, cmd_rx).await;
+    let writer = inner.upgrade().and_then(|me| {
+        let mut slot = me.recorder.lock();
+        let r = slot.as_mut()?;
+        r.stop();
+        r.take_thread()
+    });
+    if let Some(w) = writer {
+        let _ = tokio::task::spawn_blocking(move || w.join()).await;
+    }
+    let _ = done.send(true);
+}
+
+async fn run_session(
+    inner: &std::sync::Weak<ViewerInner>,
     mut opts: ViewerOptions,
     platform: Platform,
     mut cmd_rx: mpsc::UnboundedReceiver<ViewerCmd>,
-    done: watch::Sender<bool>,
 ) {
     if opts.identity.is_none() {
         opts.identity = Some(Identity::ephemeral());
@@ -433,9 +543,13 @@ async fn run(
     let mut retry_since: Option<Instant> = None;
     // A one-time password works once; reconnects after it ask the host for approval instead.
     let mut otp_used = false;
+    // Set while we wait for a computer we restarted.
+    let mut restart_until: Option<Instant> = None;
     loop {
         let Some(me) = inner.upgrade() else { break };
-        me.status(if ever_connected {
+        me.status(if restart_until.is_some() {
+            SessionStatus::Restarting
+        } else if ever_connected {
             SessionStatus::Reconnecting
         } else {
             SessionStatus::Connecting
@@ -449,13 +563,56 @@ async fn run(
         } else {
             opts.clone()
         };
-        let result = connect_once(&me, &attempt_opts, &platform, &mut cmd_rx, &mut connected).await;
+        let mut result =
+            connect_once(&me, &attempt_opts, &platform, &mut cmd_rx, &mut connected).await;
         if let Some(mode) = connected {
             ever_connected = true;
             retries = 0;
             retry_since = None;
+            restart_until = None;
             otp_used = mode == AuthMode::OneTimePassword;
         }
+        let confirmed = me.shared.lock().restart_confirmed.take();
+        let mut offline_first = false;
+        if opts.reconnect
+            && restart_explains(result.code)
+            && confirmed.is_some_and(|t| t.elapsed() < RESTART_DROP_WINDOW)
+        {
+            restart_until = Some(Instant::now() + opts.restart_wait);
+            offline_first = true;
+        }
+        if let Some(until) = restart_until
+            && restart_explains(result.code)
+        {
+            tracing::info!(reason = %result.reason, "waiting for the restarted computer");
+            me.emit(SessionEvent::Status {
+                status: SessionStatus::Restarting,
+                sas: None,
+                reason: None,
+                code: None,
+            });
+            drop(me);
+            match wait_for_host(&opts, inner, &mut cmd_rx, until, offline_first).await {
+                HostWait::Back => continue,
+                HostWait::Stop => break,
+                HostWait::GaveUp => {
+                    restart_until = None;
+                    result = closed(
+                        CloseCode::Timeout,
+                        "the computer did not come back after the restart",
+                    );
+                }
+            }
+            let Some(again) = inner.upgrade() else { break };
+            return_closed(&again, &result);
+            if !wait_for_retry(inner, &mut opts, &mut cmd_rx, &mut otp_used).await {
+                return;
+            }
+            retries = 0;
+            retry_since = None;
+            continue;
+        }
+        restart_until = None;
         let can_retry = opts.reconnect
             && ever_connected
             && retryable(result.code)
@@ -478,50 +635,100 @@ async fn run(
                 WaitEnd::Stop => break,
                 WaitEnd::Cmd(c) => {
                     otp_used &= !matches!(c, ViewerCmd::RetryWithPassword(_));
-                    if !restart_cmd(&inner, &mut opts, c) {
+                    if !restart_cmd(inner, &mut opts, c) {
                         break;
                     }
                     continue;
                 }
             }
         }
-        tracing::info!(code = ?result.code, reason = %result.reason, "viewer session closed");
-        me.emit(SessionEvent::Status {
-            status: SessionStatus::Closed,
-            sas: None,
-            reason: Some(result.reason),
-            code: Some(result.code),
-        });
+        return_closed(&me, &result);
         if result.code == CloseCode::ClosedByMe {
             break;
         }
         drop(me);
-        // Closed: wait for a retry (password, accepted host key) or the end.
-        loop {
-            match cmd_rx.recv().await {
-                None => {
-                    let _ = done.send(true);
-                    return;
+        if !wait_for_retry(inner, &mut opts, &mut cmd_rx, &mut otp_used).await {
+            return;
+        }
+        retries = 0;
+        retry_since = None;
+    }
+}
+
+fn return_closed(me: &ViewerInner, result: &Closed) {
+    tracing::info!(code = ?result.code, reason = %result.reason, "viewer session closed");
+    me.stop_recording();
+    me.emit(SessionEvent::Status {
+        status: SessionStatus::Closed,
+        sas: None,
+        reason: Some(result.reason.clone()),
+        code: Some(result.code),
+    });
+}
+
+/// Closed: waits for a retry (password, accepted host key). Returns false when the session should end.
+async fn wait_for_retry(
+    inner: &std::sync::Weak<ViewerInner>,
+    opts: &mut ViewerOptions,
+    cmd_rx: &mut mpsc::UnboundedReceiver<ViewerCmd>,
+    otp_used: &mut bool,
+) -> bool {
+    loop {
+        match cmd_rx.recv().await {
+            None => return false,
+            Some(c) => match c {
+                ViewerCmd::RetryWithPassword(_) | ViewerCmd::AcceptHostKey => {
+                    *otp_used &= !matches!(c, ViewerCmd::RetryWithPassword(_));
+                    if restart_cmd(inner, opts, c) {
+                        return true;
+                    }
                 }
-                Some(c) => match c {
-                    ViewerCmd::RetryWithPassword(_) | ViewerCmd::AcceptHostKey => {
-                        otp_used &= !matches!(c, ViewerCmd::RetryWithPassword(_));
-                        if restart_cmd(&inner, &mut opts, c) {
-                            retries = 0;
-                            retry_since = None;
-                            break;
-                        }
-                    }
-                    ViewerCmd::Command(SessionCommand::Disconnect) => {
-                        let _ = done.send(true);
-                        return;
-                    }
-                    _ => {}
-                },
-            }
+                ViewerCmd::Command(SessionCommand::Disconnect) => return false,
+                _ => {}
+            },
         }
     }
-    let _ = done.send(true);
+}
+
+enum HostWait {
+    Back,
+    Stop,
+    GaveUp,
+}
+
+/// Asks the relay until the host is online again. With `offline_first` it first waits for the host to go offline
+/// (the app may still be quitting), at most [`RESTART_OFFLINE_WAIT`].
+async fn wait_for_host(
+    opts: &ViewerOptions,
+    inner: &std::sync::Weak<ViewerInner>,
+    cmd_rx: &mut mpsc::UnboundedReceiver<ViewerCmd>,
+    until: Instant,
+    mut offline_first: bool,
+) -> HostWait {
+    let Some(id) = inner.upgrade().map(|me| me.device_id.clone()) else {
+        return HostWait::Stop;
+    };
+    let offline_by = Instant::now() + RESTART_OFFLINE_WAIT;
+    loop {
+        if Instant::now() >= until {
+            return HostWait::GaveUp;
+        }
+        let ask = relay::presence(&opts.relay_url, std::slice::from_ref(&id));
+        let online = tokio::select! {
+            r = ask => r.ok().map(|m| m.get(&id).is_some_and(|p| p.online)),
+            _ = until_disconnect(cmd_rx) => return HostWait::Stop,
+        };
+        match online {
+            Some(false) => offline_first = false,
+            Some(true) if !offline_first => return HostWait::Back,
+            Some(true) if Instant::now() >= offline_by => return HostWait::Back,
+            _ => {}
+        }
+        match wait_or_cmd(cmd_rx, opts.presence_every).await {
+            WaitEnd::Stop => return HostWait::Stop,
+            WaitEnd::Elapsed | WaitEnd::Cmd(_) => {}
+        }
+    }
 }
 
 enum WaitEnd {
@@ -722,11 +929,12 @@ async fn connect_once(
     }
     let (channel, mut events) = channel::spawn(Role::Viewer, &keys, link, Some(first));
 
-    // Authorization: AuthOk, or AwaitingApproval followed by AuthOk / Bye.
+    // Authorization: AuthOk, or AwaitingApproval / SecondFactorRequired followed by AuthOk / Bye.
     let mut approval = false;
+    let mut code_asked = false;
     let deadline = tokio::time::Instant::now() + HANDSHAKE_STEP;
     let permissions = loop {
-        let wait = if approval {
+        let wait = if approval || code_asked {
             APPROVAL_TIMEOUT
         } else {
             deadline.saturating_duration_since(tokio::time::Instant::now())
@@ -734,9 +942,16 @@ async fn connect_once(
         let ev = tokio::select! {
             ev = tokio::time::timeout(wait, events.recv()) => ev,
             c = cmd_rx.recv() => {
-                if matches!(c, None | Some(ViewerCmd::Command(SessionCommand::Disconnect))) {
-                    channel.close(Some("closed-by-viewer".into())).await;
-                    return closed(CloseCode::ClosedByMe, "disconnected");
+                match c {
+                    None | Some(ViewerCmd::Command(SessionCommand::Disconnect)) => {
+                        channel.close(Some("closed-by-viewer".into())).await;
+                        return closed(CloseCode::ClosedByMe, "disconnected");
+                    }
+                    Some(ViewerCmd::Command(SessionCommand::SecondFactor { code, trust })) if code_asked => {
+                        let code: String = code.chars().take(16).collect();
+                        channel.outbox.send(Msg::SecondFactor { code, trust }).await;
+                    }
+                    _ => {}
                 }
                 continue;
             }
@@ -755,6 +970,25 @@ async fn connect_once(
             }
             Ok(None) | Ok(Some(ChannelEvent::Closed(_))) => {
                 return closed(CloseCode::PeerLeft, "the computer closed the connection");
+            }
+            Ok(Some(ChannelEvent::Msg(Msg::SecondFactorRequired { wrong })))
+                if pending.with_password =>
+            {
+                if !code_asked {
+                    code_asked = true;
+                    channel
+                        .outbox
+                        .send(Msg::Features {
+                            list: vec![feature::SECOND_FACTOR.to_string()],
+                        })
+                        .await;
+                }
+                me.emit(SessionEvent::Status {
+                    status: SessionStatus::AwaitingCode,
+                    sas: None,
+                    reason: wrong.then(|| "wrong-code".to_string()),
+                    code: None,
+                });
             }
             Ok(Some(ChannelEvent::Msg(Msg::AwaitingApproval))) => {
                 approval = true;
@@ -800,6 +1034,7 @@ async fn connect_once(
         permissions,
         auth_mode: mode.into(),
         fingerprint,
+        features: Vec::new(),
     };
     Live::new(me.clone(), opts, platform, channel, host)
         .run(&mut events, cmd_rx)
@@ -1013,11 +1248,14 @@ impl Live {
                 },
                 c = cmd_rx.recv() => match c {
                     None => {
-                        self.channel.close(Some("closed-by-viewer".into())).await;
+                        self.leave(events).await;
                         break closed(CloseCode::ClosedByMe, "disconnected");
                     }
                     Some(c) => {
                         if let Some(end) = self.on_cmd(c).await {
+                            if end.code == CloseCode::ClosedByMe {
+                                self.leave(events).await;
+                            }
                             break end;
                         }
                     }
@@ -1092,6 +1330,9 @@ impl Live {
     }
 
     async fn on_video(&mut self, seq: u32, key: bool, ts_us: u64, data: Vec<u8>) {
+        if self.me.record_frame(seq, key, ts_us, &data) {
+            self.outbox.send(Msg::RequestKeyframe).await;
+        }
         if self.want_key && !key {
             self.outbox.send(Msg::VideoAck { seq }).await;
             return;
@@ -1169,6 +1410,32 @@ impl Live {
                 }));
             }
             Msg::EncoderInfo { name } => self.encoder = name,
+            Msg::Features { list } => {
+                self.host.features = list
+                    .into_iter()
+                    .take(64)
+                    .map(|f| f.chars().take(64).collect())
+                    .collect();
+                self.emit_host();
+                self.outbox
+                    .send(Msg::Features {
+                        list: vec![feature::SECOND_FACTOR.to_string()],
+                    })
+                    .await;
+            }
+            Msg::WakeInfo { macs } => {
+                let macs = crate::wake::usable_macs(macs)
+                    .into_iter()
+                    .map(crate::wake::format_mac)
+                    .collect();
+                self.me.emit(SessionEvent::WakeInfo { macs });
+            }
+            Msg::ActionResult { action, error } => {
+                if action == "restart" {
+                    self.me.shared.lock().restart_confirmed = error.is_none().then(Instant::now);
+                }
+                self.me.emit(SessionEvent::Action { action, error });
+            }
             Msg::AudioConfig {
                 sample_rate,
                 channels,
@@ -1339,6 +1606,40 @@ impl Live {
         }
     }
 
+    /// Ends the session from this side; locks the host first when asked to (and waits briefly for it).
+    async fn leave(&mut self, events: &mut ChannelEvents) {
+        let lock = self.me.shared.lock().state.lock_on_end
+            && self.permissions.control
+            && self.host.features.iter().any(|f| f == feature::LOCK);
+        if lock {
+            self.outbox.send(Msg::LockScreen).await;
+            let locked = async {
+                while let Some(ev) = events.recv().await {
+                    match ev {
+                        ChannelEvent::Msg(Msg::ActionResult { action, .. }) if action == "lock" => {
+                            return;
+                        }
+                        ChannelEvent::Closed(_) => return,
+                        _ => {}
+                    }
+                }
+            };
+            let _ = tokio::time::timeout(Duration::from_secs(2), locked).await;
+        }
+        self.channel.close(Some("closed-by-viewer".into())).await;
+    }
+
+    async fn power(&mut self, msg: Msg, feature: &str, action: &str) {
+        if self.host.features.iter().any(|f| f == feature) {
+            self.outbox.send(msg).await;
+        } else {
+            self.me.emit(SessionEvent::Action {
+                action: action.into(),
+                error: Some("the other computer's RemoteControl is too old for this".into()),
+            });
+        }
+    }
+
     fn file_id(&mut self) -> u32 {
         let id = self.next_file;
         self.next_file = self.next_file.wrapping_add(1).max(1);
@@ -1423,8 +1724,18 @@ impl Live {
                         .await;
                 }
             }
+            SessionCommand::Restart => self.power(Msg::Restart, feature::RESTART, "restart").await,
+            SessionCommand::LockScreen => self.power(Msg::LockScreen, feature::LOCK, "lock").await,
+            SessionCommand::SecondFactor { .. } => {}
+            SessionCommand::LockOnDisconnect { enabled } => {
+                self.me.shared.lock().state.lock_on_end = enabled;
+            }
+            SessionCommand::Record { enabled, dir } => {
+                if self.me.set_recording(enabled, dir) {
+                    self.outbox.send(Msg::RequestKeyframe).await;
+                }
+            }
             SessionCommand::Disconnect => {
-                self.channel.close(Some("closed-by-viewer".into())).await;
                 return Some(closed(CloseCode::ClosedByMe, "disconnected"));
             }
         }
