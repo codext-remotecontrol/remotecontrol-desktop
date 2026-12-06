@@ -119,6 +119,7 @@ WebSocket requests over a limit get `{"t":"error","code":"rate_limited"}`, close
 * One Durable Object per device id (`idFromName(id)`); it holds that host's control socket and its live sessions.
   Thousands of idle hosts cost nothing thanks to WebSocket hibernation; each session only touches its host's DO.
 * `presence` fans out to the DOs of the requested ids (max 100), and is rate limited per IP.
+* Measured with 100,000+ concurrent hosts and 1,000+ active sessions: `docs/SCALING.md`.
 
 ## 2. Session
 
