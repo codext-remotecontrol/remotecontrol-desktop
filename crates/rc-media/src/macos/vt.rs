@@ -888,13 +888,18 @@ mod tests {
             let mut dec = crate::openh264_codec::OpenH264Decoder::new().unwrap();
             let mut cap = crate::synthetic::SyntheticCapturer::new(w, h, 1000);
             let mut yuv = crate::color::I420::default();
-            let mut n = 0;
+            let (start, mut sent, mut n) = (std::time::Instant::now(), 0, 0);
             while n < 120 {
                 let Captured::Frame(f) = cap.next(Duration::from_millis(100)).unwrap() else {
                     continue;
                 };
                 let src = f.bgra.to_vec();
-                let Some(out) = enc.encode(&frame_ref(&src, w, h), false).unwrap() else {
+                // Timestamps at the configured 30 fps: the rate control spreads the bitrate over them, and the
+                // runners' encoder starves frames that come 1000 per second (PSNR 24 dB from frame 20 on).
+                let mut frame = frame_ref(&src, w, h);
+                frame.captured_at = start + Duration::from_secs(sent) / 30;
+                sent += 1;
+                let Some(out) = enc.encode(&frame, false).unwrap() else {
                     continue;
                 };
                 let d = dec.decode(&out.data).unwrap().expect("decoded picture");
