@@ -786,6 +786,13 @@ mod tests {
     /// VideoToolbox on shared CI runners sometimes fails a session that worked a moment ago with -12912
     /// (kVTVideoEncoderMalfunctionErr) or stops answering. On CI such a test runs once more and is skipped with a
     /// notice if the encoder malfunctions again; any other failure (and every failure off CI) still fails the test.
+    ///
+    /// Found by running these tests hundreds of times on macos-15 runners: the runner's encoder service
+    /// (VTEncoderXPCService, VCPRealtimeEncoder) segfaults now and then, on some runner VMs in most runs and on
+    /// others never, most often while `roundtrip_through_openh264_decoder` runs. All sessions of the process share
+    /// that service, so the crash hits whichever tests encode at that moment: a call that never returns (before
+    /// the deadlines this hung the whole job), an unrequested key frame, a lost bitrate change, and rarely an abort
+    /// in VideoProcessing's rate control or a test process that does not exit even on SIGKILL. Never seen on a Mac.
     fn hardware_test(body: impl Fn()) {
         let run = || std::panic::catch_unwind(std::panic::AssertUnwindSafe(&body));
         let message = |e: &Box<dyn std::any::Any + Send>| {
