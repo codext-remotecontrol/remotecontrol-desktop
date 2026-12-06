@@ -947,6 +947,16 @@ impl Backend for MockBackend {
         session.command(command)
     }
 
+    /// Checks the image like the real backend but writes nothing.
+    async fn save_screenshot(&self, session_id: String, png: String) -> BackendResult<String> {
+        let name = self.session(&session_id)?.profile.name.clone();
+        crate::engine_backend::decode_png(&png)?;
+        Ok(rc_engine::screenshot::default_dir()
+            .join(format!("RemoteControl - {name}.png"))
+            .to_string_lossy()
+            .into_owned())
+    }
+
     async fn session_retry_with_password(
         &self,
         session_id: String,

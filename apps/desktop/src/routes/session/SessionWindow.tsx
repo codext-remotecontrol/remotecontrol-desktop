@@ -19,6 +19,7 @@ import {
   setWindowTitle,
 } from '@/lib/platform'
 import { recordingOutcome, revealLabelKey } from '@/lib/recording'
+import { bytesToBase64 } from '@/lib/screenshot'
 import { formatId } from '@/lib/id'
 import { useApp, useT } from '@/lib/store'
 import type { Quality, SessionCommand, SessionEvent } from '@/lib/types'
@@ -414,6 +415,21 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
       const enabled = !st.recording?.active
       if (enabled && st.audioOn) toast(t('rec.noSound'))
       command({ t: 'record', enabled })
+    },
+    screenshot: () => {
+      const pipeline = pipelineRef.current
+      if (!pipeline) return
+      void pipeline
+        .snapshot()
+        .then(async (blob) => {
+          if (!blob) return
+          const path = await api.saveScreenshot(sessionId, bytesToBase64(new Uint8Array(await blob.arrayBuffer())))
+          toast(t('shot.saved'), 'default', {
+            label: t(revealLabelKey(localPlatform)),
+            run: () => void revealPath(path).catch((err) => toast(String(err?.message ?? err), 'error')),
+          })
+        })
+        .catch((err) => toast(t('shot.failed', { message: String(err?.message ?? err) }), 'error'))
     },
     toggleFullscreen: () => void setFullscreen(!fullscreen).then(() => isFullscreen().then(setFs)),
     lockScreen: () => command({ t: 'lock-screen' }),

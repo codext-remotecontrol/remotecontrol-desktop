@@ -173,6 +173,7 @@ pub fn run() {
             commands::list_history,
             commands::clear_history,
             commands::wake_device,
+            commands::save_screenshot,
             commands::connect,
             commands::session_attach,
             commands::session_input,

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowLeftRight,
+  Camera,
   CircleDot,
   ClipboardCopy,
   ClipboardX,
@@ -70,6 +71,7 @@ export type ToolbarActions = {
   sendSecureAttention: () => void
   togglePanel: (p: 'files' | 'chat') => void
   toggleRecording: () => void
+  screenshot: () => void
   toggleFullscreen: () => void
   lockScreen: () => void
   restart: () => void
@@ -332,6 +334,11 @@ function ToolbarContent({
         >
           <MessageCircle />
           <Badge n={unread} />
+        </TbButton>
+      </Tip>
+      <Tip label={t('tb.screenshot')}>
+        <TbButton aria-label={t('tb.screenshot')} disabled={!connected} onClick={actions.screenshot}>
+          <Camera />
         </TbButton>
       </Tip>
       <RecordButton actions={actions} t={t} />

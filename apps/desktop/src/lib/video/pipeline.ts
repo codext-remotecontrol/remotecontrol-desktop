@@ -353,6 +353,14 @@ export class VideoPipeline {
     }
   }
 
+  /** The picture shown right now as PNG, in the remote screen's resolution; null before the first frame. */
+  snapshot(): Promise<Blob | null> {
+    const canvas = this.canvas
+    if (!canvas || !this.gotFirst || !canvas.width) return Promise.resolve(null)
+    this.gl?.redraw()
+    return new Promise((resolve) => canvas.toBlob(resolve, 'image/png'))
+  }
+
   private markDrawn() {
     this.drawn++
     if (!this.gotFirst) {

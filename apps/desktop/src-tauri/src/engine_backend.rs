@@ -975,6 +975,25 @@ impl Backend for EngineBackend {
         Ok(())
     }
 
+    async fn save_screenshot(&self, session_id: String, png: String) -> BackendResult<String> {
+        let host = self
+            .inner
+            .st
+            .lock()
+            .viewers
+            .get(&session_id)
+            .map(|v| v.name.clone())
+            .ok_or_else(|| BackendError::not_found("This session has ended"))?;
+        let png = decode_png(&png)?;
+        let path = tokio::task::spawn_blocking(move || {
+            engine::screenshot::save(&engine::screenshot::default_dir(), &host, &png)
+        })
+        .await
+        .map_err(|e| BackendError::internal(e.to_string()))?
+        .map_err(|e| BackendError::internal(e.to_string()))?;
+        Ok(path.to_string_lossy().into_owned())
+    }
+
     async fn session_command(
         &self,
         session_id: String,
@@ -1179,9 +1198,32 @@ impl Backend for EngineBackend {
     }
 }
 
+/// A screenshot from the session window: base64 of a PNG.
+pub(crate) fn decode_png(png: &str) -> BackendResult<Vec<u8>> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(png)
+        .map_err(|_| BackendError::invalid_argument("Not a PNG image"))?;
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.len() > engine::screenshot::MAX_BYTES {
+        return Err(BackendError::invalid_argument("Not a PNG image"));
+    }
+    Ok(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screenshots_must_be_png() {
+        assert_eq!(decode_png("iVBORw0KGgoAAA==").unwrap().len(), 10);
+        for bad in ["R0lGODlh", "not base64!", ""] {
+            assert_eq!(
+                decode_png(bad).unwrap_err().code,
+                BackendError::INVALID_ARGUMENT
+            );
+        }
+    }
 
     #[test]
     fn saved_devices_keep_their_macs_and_old_files_still_load() {

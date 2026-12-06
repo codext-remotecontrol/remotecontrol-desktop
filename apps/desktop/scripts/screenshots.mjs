@@ -201,6 +201,17 @@ await shot('session-recording', {
     await page.evaluate(`document.getAnimations().forEach((a) => { a.currentTime = 1200; a.pause() })`)
   },
 })
+await shot('session-screenshot', {
+  ...session,
+  url: '?mock=instant#/session/demo',
+  wait: 2400,
+  run: async (page) => {
+    await revealToolbar(page)
+    await page.getByRole('button', { name: 'Take screenshot' }).click()
+    await page.getByText('Screenshot saved').waitFor()
+    await page.waitForTimeout(400)
+  },
+})
 await shot('session-disconnected', {
   ...session,
   url: '?mock=instant#/session/demo',

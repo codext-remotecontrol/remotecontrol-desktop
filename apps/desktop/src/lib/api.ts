@@ -77,6 +77,8 @@ export const api = {
   removeDevice: (id: string) => call<void>('remove_device', { id }),
   presence: (ids: string[]) => call<Record<string, Presence>>('presence', { ids }),
   wakeDevice: (id: string) => call<void>('wake_device', { id }),
+  /** Saves a PNG (base64) of a session's screen; returns the file's path. */
+  saveScreenshot: (sessionId: string, png: string) => call<string>('save_screenshot', { sessionId, png }),
 
   listHistory: () => call<HistoryEntry[]>('list_history'),
   clearHistory: () => call<void>('clear_history'),

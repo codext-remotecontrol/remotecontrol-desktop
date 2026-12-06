@@ -18,6 +18,7 @@ pub mod pipeline;
 pub mod platform;
 mod recorder;
 pub mod relay;
+pub mod screenshot;
 pub mod totp;
 pub mod video;
 pub mod viewer;

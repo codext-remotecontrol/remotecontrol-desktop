@@ -637,6 +637,34 @@ fn devices_move_between_groups() {
 }
 
 #[test]
+fn screenshots_need_a_session_and_a_png() {
+    tauri::async_runtime::block_on(async {
+        let (backend, _) = setup();
+        let (sid, rec) = open(&backend, "200000004", Some("x")).await;
+        wait_for(&rec, "connected", 3000).await;
+        let png = "iVBORw0KGgoAAAANSUhEUg==".to_string();
+        let path = backend
+            .save_screenshot(sid.clone(), png.clone())
+            .await
+            .unwrap();
+        assert!(
+            path.ends_with(".png") && path.contains("RemoteControl - "),
+            "{path}"
+        );
+        let err = backend
+            .save_screenshot(sid, "R0lGODlh".into())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "invalid-argument");
+        let err = backend
+            .save_screenshot("nope".into(), png)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "not-found");
+    });
+}
+
+#[test]
 fn recording_reports_its_file_and_ends_with_the_session() {
     tauri::async_runtime::block_on(async {
         let (backend, _) = setup();

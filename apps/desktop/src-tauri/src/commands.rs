@@ -159,6 +159,15 @@ pub async fn clear_history(backend: Backends<'_>) -> Result<()> {
 }
 
 #[tauri::command]
+pub async fn save_screenshot(
+    backend: Backends<'_>,
+    session_id: String,
+    png: String,
+) -> Result<String> {
+    backend.save_screenshot(session_id, png).await
+}
+
+#[tauri::command]
 pub async fn wake_device(backend: Backends<'_>, id: String) -> Result<()> {
     backend.wake_device(id).await
 }

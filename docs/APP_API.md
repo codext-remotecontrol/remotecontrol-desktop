@@ -173,6 +173,7 @@ woke up shows in `presence` (the devices list polls every 3 s for 90 s after a w
 | `session_input` | `{ sessionId; events: InputEvent[] }` | - (send in batches, one call per animation frame) |
 | `session_command` | `{ sessionId; command: SessionCommand }` | - |
 | `session_retry_with_password` | `{ sessionId; password: string; remember?: boolean }` | - (reconnects the same window with a password) |
+| `save_screenshot` | `{ sessionId; png: string }` (base64 PNG of the picture the window shows, in the remote screen's resolution) | `string`: the path, in `Pictures/RemoteControl` (`Downloads/RemoteControl` without a pictures folder), named like recordings; `invalid-argument` if it is not a PNG |
 | `accept_host_key_change` | `{ sessionId }` | - (user confirmed a changed host key; re-pin and reconnect) |
 
 ```ts

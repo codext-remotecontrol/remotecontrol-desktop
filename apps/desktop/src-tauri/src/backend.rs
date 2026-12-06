@@ -172,6 +172,8 @@ pub trait Backend: Send + Sync + 'static {
         session_id: String,
         command: SessionCommand,
     ) -> BackendResult<()>;
+    /// Saves a PNG (base64) of what a session shows; returns the file's path.
+    async fn save_screenshot(&self, session_id: String, png: String) -> BackendResult<String>;
     async fn session_retry_with_password(
         &self,
         session_id: String,

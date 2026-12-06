@@ -1218,6 +1218,15 @@ export class MockBackend {
       case 'remove_device':
         this.devices = this.devices.filter((d) => d.id !== a.id)
         return null
+      case 'save_screenshot': {
+        const s = this.sessions.get(String(a.sessionId))
+        if (!s) throw err('not-found', 'This session has ended')
+        if (!String(a.png).startsWith('iVBORw0KGgo')) throw err('invalid-argument', 'Not a PNG image')
+        const d = new Date()
+        const p = (n: number) => String(n).padStart(2, '0')
+        const stamp = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}.${p(d.getMinutes())}`
+        return `/Users/you/Pictures/RemoteControl/RemoteControl - ${s.name} - ${stamp}.png`
+      }
       case 'wake_device': {
         const d = this.devices.find((x) => x.id === normalizeId(String(a.id)))
         if (!d) throw err('not-found', 'This device is not in the list')
