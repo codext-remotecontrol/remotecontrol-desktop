@@ -332,9 +332,13 @@ struct Core {
 unsafe impl Send for Core {}
 
 impl Drop for VtEncoder {
+    /// Tears the session down on the encoder thread and waits for that, but not longer than any other call.
     fn drop(&mut self) {
-        if let Some(core) = self.core.take() {
-            let _ = self.jobs.send(Box::new(move || drop(core)));
+        if self.core.is_some() {
+            let _ = self.call("teardown", CALL_LIMIT, |c| {
+                c.session = None;
+                Ok(())
+            });
         }
     }
 }
