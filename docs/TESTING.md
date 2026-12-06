@@ -4,16 +4,17 @@ What is tested where, from single functions to real sessions between Windows, Li
 
 | Level | Where | Runs | What it covers |
 |---|---|---|---|
-| Unit | `#[cfg(test)]` in every crate, `apps/desktop/src/**/*.test.ts`, `relay/test` | CI on every push and pull request | Wire format, handshake and cipher (`rc-proto`); color conversion, scaling, H.264 parsing, OpenH264 round trips, clipboard (`rc-media`); flow control, file transfer, paths, identity (`rc-engine`); relay limits and store (`rc-relay`); UI video/input/audio pipelines; the Cloudflare relay Worker |
-| Integration | `crates/rc-engine/tests`, `crates/rc-relay/tests`, `crates/rc-cli/tests` | CI | Whole sessions in one process with synthetic media: sign-in and approval, video and input, files and chat, audio, reconnects and direct paths, flow control over shaped links; the same against the real `rc-relay` server; protocol conformance of the relay (`docs/PROTOCOL.md`); the `rc-cli` binary against a host in the test |
-| Platform | `rc-media` tests marked for real hardware, `.github/workflows/media-platform-tests.yml` | CI (macOS, Windows, Linux), the platform workflow | Real screen capture, hardware and software encoders, input and cursor on each OS; Windows desktop capture, Linux under Xvfb, Wayland detection |
-| Relay | `.github/workflows/relay.yml` | Pushes to `relay/`, tags | Worker tests and deploy, conformance against the deployed relay, a session through the published Docker image |
-| Cross-OS E2E | `.github/workflows/e2e.yml`, `scripts/e2e` | Weekly, on `v*` tags, on demand | Real sessions between real machines through the production relay, below |
+| Unit | `#[cfg(test)]` in every crate, `apps/desktop/src/**/*.test.ts` | CI | Wire format, handshake and cipher (`rc-proto`); color conversion, scaling, H.264 parsing, OpenH264 round trips, clipboard (`rc-media`); flow control, file transfer, paths, identity (`rc-engine`); relay limits and store (`rc-relay`); the UI's video, input and audio pipelines |
+| Platform | `rc-media` tests on the machine they run on; `.github/workflows/media-platform-tests.yml` | CI on macOS, Windows and Linux; the platform workflow on demand | Real screen capture, hardware and software encoders, input and cursor; Windows desktop capture details, Linux under Xvfb, Wayland detection |
+| Integration | `crates/rc-engine/tests`, `crates/rc-relay/tests`, `crates/rc-cli/tests` | CI | Whole sessions in one process with synthetic media: sign-in and approval, video and input, files and chat, audio, reconnects and direct paths, flow control over shaped links; the same against the real `rc-relay` server; relay protocol conformance (`docs/PROTOCOL.md`); the `rc-cli` binary against a host in the test |
+| Relay | `relay/test`, `.github/workflows/relay.yml` | Pushes to `relay/` on main, tags | The Cloudflare Worker's tests and deploy, conformance against the deployed relay, a session through the published Docker image |
+| Cross-OS E2E | `.github/workflows/e2e.yml`, `scripts/e2e` | Weekly, `v*` tags, on demand | Real sessions between Windows, Linux and macOS machines through the production relay, below |
 | Scale | `.github/workflows/loadtest.yml`, `crates/rc-loadtest` | On demand | 100,000+ hosts and 1,000+ sessions on a copy of the relay: `docs/SCALING.md` |
-| Release | `.github/workflows/release.yml`, `verify-downloads.yml` | Tags, daily | Signed, notarized builds; downloads checked like users' machines would (`docs/RELEASING.md`) |
+| Release | `.github/workflows/release.yml`, `verify-downloads.yml` | Tags, daily | Signed and notarized builds; downloads checked as users' machines would (`docs/RELEASING.md`) |
 
-CI (`.github/workflows/ci.yml`) runs `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings`
-on macOS, Windows and Linux, and the desktop UI's typecheck, tests and build.
+CI (`.github/workflows/ci.yml`, pushes to `main`, `v2`, `v2-*` and pull requests) runs `cargo test --workspace` and
+`cargo clippy --workspace --all-targets -- -D warnings` on macOS, Windows and Linux, and the desktop UI's typecheck,
+tests and build.
 
 ## Cross-OS E2E
 
@@ -43,7 +44,8 @@ GitHub-hosted runners (windows-2025, ubuntu-24.04 with Xvfb at 1680x1050, macos-
 * **Report**: one table in the run summary and the `e2e-report` artifact (Markdown and JSON); screenshots, probe logs
   and both sides' logs are in the `e2e-host-<pair>` and `e2e-viewer-<pair>` artifacts.
 
-Re-run all jobs of a run, not single ones: the setup is part of it.
+Run it from Actions, "E2E", "Run workflow" (another relay can be given there). Re-run all jobs of a run, not single
+ones: the setup is part of it. A pair's host and viewer wait up to 45 minutes for each other when runners are busy.
 
 ### Latest run
 

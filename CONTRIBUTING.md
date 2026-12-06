@@ -13,7 +13,9 @@ pnpm -C apps/desktop tauri dev      # run the app
 cargo test --workspace              # all Rust tests
 ```
 
-Headless tools for testing: `cargo run -p rc-cli -- host --synthetic` and `cargo run -p rc-cli -- connect <id>`.
+Headless tools for testing: `cargo run -p rc-cli -- host --synthetic` and `cargo run -p rc-cli -- connect <id>`
+(`connect --help`: clicks, typing, files, clipboard, screenshot, JSON summary). What is tested where:
+[docs/TESTING.md](docs/TESTING.md).
 Run your own relay: see [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md).
 
 ## Layout
