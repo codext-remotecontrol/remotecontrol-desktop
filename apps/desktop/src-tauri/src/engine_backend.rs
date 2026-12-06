@@ -951,6 +951,15 @@ impl Backend for EngineBackend {
         for v in &viewers {
             v.disconnect();
         }
-        let _ = tokio::time::timeout(Duration::from_secs(4), self.inner.host.shutdown()).await;
+        // Viewer sessions end quickly; waiting for them lets a running recording write its last file.
+        let viewers_ended = async {
+            for v in &viewers {
+                v.wait_ended().await;
+            }
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(4), async {
+            tokio::join!(self.inner.host.shutdown(), viewers_ended)
+        })
+        .await;
     }
 }
