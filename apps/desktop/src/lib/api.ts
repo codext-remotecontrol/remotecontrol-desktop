@@ -76,6 +76,7 @@ export const api = {
   }) => call<SavedDevice>('save_device', args),
   removeDevice: (id: string) => call<void>('remove_device', { id }),
   presence: (ids: string[]) => call<Record<string, Presence>>('presence', { ids }),
+  wakeDevice: (id: string) => call<void>('wake_device', { id }),
 
   listHistory: () => call<HistoryEntry[]>('list_history'),
   clearHistory: () => call<void>('clear_history'),

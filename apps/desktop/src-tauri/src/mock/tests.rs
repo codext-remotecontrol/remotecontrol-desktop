@@ -270,6 +270,67 @@ fn password_scenarios() {
 }
 
 #[test]
+fn wake_up_needs_known_addresses_and_brings_the_device_online() {
+    tauri::async_runtime::block_on(async {
+        let (backend, _) = setup();
+        let err = backend.wake_device("350672140".into()).await.unwrap_err();
+        assert_eq!(err.code, "unsupported");
+        let err = backend.wake_device("999888777".into()).await.unwrap_err();
+        assert_eq!(err.code, "not-found");
+
+        let (sid, rec) = open(&backend, "300000001", Some("demo")).await;
+        wait_for(&rec, "connected", 3000).await;
+        // The address book is written right after the connected status; give it a moment.
+        let start = Instant::now();
+        let (macs, saved) = loop {
+            let macs = rec
+                .events
+                .lock()
+                .iter()
+                .find(|e| e["type"] == "wake-info")
+                .map(|e| e["macs"].clone());
+            let saved = backend
+                .list_devices()
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|d| d.id == "300000001" && !d.macs.is_empty());
+            match (macs, saved) {
+                (Some(m), Some(d)) => break (m, d),
+                _ if start.elapsed() < Duration::from_secs(2) => {
+                    tokio::time::sleep(Duration::from_millis(25)).await
+                }
+                other => panic!("no wake info recorded: {other:?}"),
+            }
+        };
+        assert_eq!(serde_json::to_value(&saved.macs).unwrap(), macs);
+        backend.wake_device("300 000 001".into()).await.unwrap();
+        backend
+            .session_command(sid, SessionCommand::Disconnect)
+            .await
+            .unwrap();
+
+        let offline = "350672140".to_string();
+        backend
+            .inner
+            .st
+            .lock()
+            .data
+            .devices
+            .iter_mut()
+            .for_each(|d| {
+                if d.id == offline {
+                    d.macs = super::store::fake_macs(&offline);
+                }
+            });
+        backend.wake_device(offline.clone()).await.unwrap();
+        assert!(!backend.presence(vec![offline.clone()]).await.unwrap()[&offline].online);
+        backend.inner.st.lock().woken.insert(offline.clone(), 0);
+        assert!(backend.presence(vec![offline.clone()]).await.unwrap()[&offline].online);
+    });
+}
+
+#[test]
 fn offline_host_key_and_denied() {
     tauri::async_runtime::block_on(async {
         let (backend, _) = setup();

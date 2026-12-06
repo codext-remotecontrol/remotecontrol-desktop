@@ -1333,6 +1333,13 @@ impl Live {
                     })
                     .await;
             }
+            Msg::WakeInfo { macs } => {
+                let macs = crate::wake::usable_macs(macs)
+                    .into_iter()
+                    .map(crate::wake::format_mac)
+                    .collect();
+                self.me.emit(SessionEvent::WakeInfo { macs });
+            }
             Msg::ActionResult { action, error } => {
                 if action == "restart" {
                     self.me.shared.lock().restart_confirmed = error.is_none().then(Instant::now);

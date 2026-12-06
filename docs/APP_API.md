@@ -89,6 +89,7 @@ type SavedDevice = {
   fingerprint: string | null       // pinned host key fingerprint
   pinned: boolean
   group: string | null             // address book group, null = none (files without it load as null)
+  macs: string[]                   // wake-on-LAN addresses ("aa:bb:cc:dd:ee:ff") the host sent while connected; [] until then
 }
 
 // One session on this computer (incoming) or from it (outgoing). Kept in history.json in the app data folder,
@@ -151,6 +152,12 @@ computer.
 | `save_device` | `{ id: string; name?: string; password?: string \| null; pinned?: boolean; group?: string \| null }` | `SavedDevice` (`group`: trimmed, `null` or `""` removes it, at most 40 characters, else `invalid-argument`; absent = unchanged) |
 | `remove_device` | `{ id: string }` | - |
 | `presence` | `{ ids: string[] }` | `Record<string, { online: boolean; lastSeen: number \| null }>` |
+| `wake_device` | `{ id: string }` | - (sends wake-on-LAN magic packets to the device's `macs`) |
+
+`wake_device` fails with `unsupported` while the device has no `macs` (connect once while it is awake) and with
+`offline` when no packet could be sent. The packets are local broadcasts and are not relayed: they only reach a
+computer on this computer's local network, and only if wake-on-LAN is enabled in its firmware and OS. Whether it
+woke up shows in `presence` (the devices list polls every 3 s for 90 s after a wake-up instead of every 15 s).
 
 ### History
 | Command | Args | Returns |
@@ -218,6 +225,7 @@ type SessionEvent =
   | { type: 'dir-listing'; req: number; path: string; entries: DirEntry[]; error: string | null }
   | { type: 'error'; message: string }
   | { type: 'action'; action: 'restart' | 'lock'; error: string | null }  // null = done (restart: started)
+  | { type: 'wake-info'; macs: string[] }                // the host's wake-on-LAN addresses, once per connection; the app saves them in SavedDevice.macs
 
 type CloseCode = 'offline' | 'wrong-password' | 'locked-out' | 'denied' | 'password-required' | 'host-key-changed'
   | 'timeout' | 'version' | 'network' | 'peer-left' | 'closed-by-host' | 'closed-by-me'

@@ -146,6 +146,8 @@ pub trait Backend: Send + Sync + 'static {
     async fn save_device(&self, request: SaveDeviceRequest) -> BackendResult<SavedDevice>;
     async fn remove_device(&self, id: String) -> BackendResult<()>;
     async fn presence(&self, ids: Vec<String>) -> BackendResult<HashMap<String, Presence>>;
+    /// Sends wake-on-LAN packets to a saved device's MAC addresses (only reaches it on the same local network).
+    async fn wake_device(&self, id: String) -> BackendResult<()>;
 
     /// Sessions on and from this computer, newest first.
     async fn list_history(&self) -> BackendResult<Vec<HistoryEntry>>;

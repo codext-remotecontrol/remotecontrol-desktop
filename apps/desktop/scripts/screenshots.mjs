@@ -79,6 +79,14 @@ await shot('device-menu', {
     await page.waitForTimeout(400)
   },
 })
+await shot('device-menu-wake', {
+  url: '?mock=instant,light',
+  run: async (page) => {
+    await page.locator('[data-device-row]', { hasText: "Mom's Laptop" }).hover()
+    await page.getByRole('button', { name: "More actions for Mom's Laptop" }).click()
+    await page.waitForTimeout(400)
+  },
+})
 for (const tab of ['general', 'security', 'connection', 'about']) {
   await shot(`settings-${tab}`, { url: `?mock=instant,light&settings=${tab}`, wait: 1000 })
 }

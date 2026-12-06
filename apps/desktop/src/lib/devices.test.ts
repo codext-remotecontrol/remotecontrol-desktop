@@ -11,6 +11,7 @@ const device = (id: string, name: string, extra: Partial<SavedDevice> = {}): Sav
   fingerprint: null,
   pinned: false,
   group: null,
+  macs: [],
   ...extra,
 })
 

@@ -11,6 +11,7 @@ import {
   Pin,
   PinOff,
   Plug,
+  Power,
   Search,
   Trash2,
   X,
@@ -59,9 +60,9 @@ import { formatId } from '@/lib/id'
 import { useApp, useT } from '@/lib/store'
 import type { Presence, SavedDevice } from '@/lib/types'
 import { cn } from '@/lib/utils'
+import { canWake, presenceDelay, type PendingWake } from '@/lib/wake'
 import { connectTo } from './ConnectCard'
 
-const PRESENCE_INTERVAL = 15_000
 const COLLAPSED_KEY = 'rc.collapsedGroups'
 
 type DialogState =
@@ -101,6 +102,7 @@ export function Devices({ switcher }: { switcher: React.ReactNode }) {
   const [query, setQuery] = useState('')
   const [dialog, setDialog] = useState<DialogState>(null)
   const [collapsed, toggleGroup] = useCollapsedGroups()
+  const [wake, setWake] = useState<PendingWake | null>(null)
   const listRef = useRef<HTMLUListElement>(null)
 
   const load = useCallback(async () => {
@@ -123,22 +125,25 @@ export function Devices({ switcher }: { switcher: React.ReactNode }) {
   useEffect(() => {
     if (!ids) return
     let alive = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let last: Record<string, Presence> = {}
     const poll = async () => {
-      if (document.visibilityState !== 'visible') return
-      try {
-        const p = await api.presence(ids.split(','))
-        if (alive) setPresence(p)
-      } catch {
-        /* presence is best effort */
+      if (document.visibilityState === 'visible') {
+        try {
+          last = await api.presence(ids.split(','))
+          if (alive) setPresence(last)
+        } catch {
+          /* presence is best effort */
+        }
       }
+      if (alive) timer = setTimeout(() => void poll(), presenceDelay(Date.now(), wake, last))
     }
     void poll()
-    const id = setInterval(poll, PRESENCE_INTERVAL)
     return () => {
       alive = false
-      clearInterval(id)
+      clearTimeout(timer)
     }
-  }, [ids])
+  }, [ids, wake])
 
   const sections = useMemo(() => deviceSections(devices ?? [], query), [devices, query])
   const groups = useMemo(() => groupNames(devices ?? []), [devices])
@@ -158,6 +163,16 @@ export function Devices({ switcher }: { switcher: React.ReactNode }) {
     try {
       await api.removeDevice(device.id)
       setDevices((list) => (list ?? []).filter((d) => d.id !== device.id))
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), 'error')
+    }
+  }
+
+  const wakeUp = async (device: SavedDevice) => {
+    try {
+      await api.wakeDevice(device.id)
+      toast(t('devices.wakeSent', { name: device.name }))
+      setWake({ id: device.id, at: Date.now() })
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e), 'error')
     }
@@ -279,6 +294,7 @@ export function Devices({ switcher }: { switcher: React.ReactNode }) {
                         onConnect={() => void connect(d)}
                         onAction={(action) => {
                           if (action === 'connect') void connect(d)
+                          else if (action === 'wake') void wakeUp(d)
                           else if (action === 'copy') void copyToClipboard(d.id, t('main.idCopied'))
                           else if (action === 'rename') setDialog({ kind: 'rename', device: d })
                           else if (action === 'password') setDialog({ kind: 'password', device: d })
@@ -340,7 +356,7 @@ type MenuItemComponent = React.ComponentType<{
   children?: React.ReactNode
 }>
 
-type DeviceAction = 'connect' | 'copy' | 'rename' | 'password' | 'forget' | 'pin' | 'group' | 'remove'
+type DeviceAction = 'connect' | 'wake' | 'copy' | 'rename' | 'password' | 'forget' | 'pin' | 'group' | 'remove'
 
 function DeviceRow({
   device,
@@ -363,6 +379,12 @@ function DeviceRow({
         <Plug />
         {t('devices.connect')}
       </Item>
+      {canWake(device) && (
+        <Item onSelect={() => onAction('wake')}>
+          <Power />
+          {t('devices.wake')}
+        </Item>
+      )}
       <Item onSelect={() => onAction('copy')}>
         <Copy />
         {t('devices.copyId')}

@@ -76,6 +76,8 @@ export type SavedDevice = {
   pinned: boolean
   /** Address book group; null = not in a group. */
   group: string | null
+  /** MAC addresses for wake-on-LAN ("aa:bb:cc:dd:ee:ff"), learned while connected; empty until then. */
+  macs: string[]
 }
 
 export type HistoryDirection = 'incoming' | 'outgoing'
@@ -231,6 +233,7 @@ export type SessionEvent =
   | { type: 'dir-listing'; req: number; path: string; entries: DirEntry[]; error: string | null }
   | { type: 'error'; message: string }
   | { type: 'action'; action: 'restart' | 'lock'; error: string | null }
+  | { type: 'wake-info'; macs: string[] }
 
 export type SessionSnapshot = {
   sessionId: string

@@ -278,6 +278,7 @@ pub(crate) async fn run(
             list: host_features(&cfg),
         })
         .await;
+    send_wake_info(&platform, &outbox);
     tracing::info!(session = %sid, viewer = %info.viewer_name, auth = ?info.auth_mode, host_info_ms = started.elapsed().as_millis() as u64, "host session started");
     inner.emit(HostEvent::SessionStarted(info.clone()));
     inner.emit(HostEvent::StateChanged);
@@ -467,11 +468,29 @@ pub(crate) async fn run(
 
 /// Optional features this host offers ([`Msg::Features`]).
 fn host_features(cfg: &crate::host::HostConfig) -> Vec<String> {
-    let mut list = vec![feature::RESTART.to_string(), feature::LOCK.to_string()];
+    let mut list = vec![
+        feature::RESTART.to_string(),
+        feature::LOCK.to_string(),
+        feature::WAKE_INFO.to_string(),
+    ];
     if cfg.autostart {
         list.push(feature::AUTOSTART.to_string());
     }
     list
+}
+
+/// Tells the viewer this computer's MAC addresses (listed off the session task), so it can wake it later.
+fn send_wake_info(platform: &Platform, outbox: &Outbox) {
+    let macs = platform.wake_macs.clone();
+    let outbox = outbox.clone();
+    tokio::spawn(async move {
+        match tokio::task::spawn_blocking(move || macs()).await {
+            Ok(macs) => {
+                outbox.send(Msg::WakeInfo { macs }).await;
+            }
+            Err(e) => tracing::warn!("listing network adapters failed: {e}"),
+        }
+    });
 }
 
 /// Runs a restart or lock off the session task and reports the outcome to the viewer. A restart is confirmed

@@ -94,6 +94,17 @@ pub fn restrict_to_owner(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The addresses `wake_device` sends to; an error when none is known yet.
+pub(crate) fn wake_macs(macs: &[String]) -> BackendResult<Vec<[u8; 6]>> {
+    let macs = engine::wake::usable_macs(macs.iter().filter_map(|m| engine::wake::parse_mac(m)));
+    if macs.is_empty() {
+        return Err(BackendError::unsupported(
+            "Connect to this computer once while it is awake, then it can be woken up from here.",
+        ));
+    }
+    Ok(macs)
+}
+
 /// Removes the address book of the development mock (fake devices) if an older build left it behind.
 fn remove_legacy_mock_state(data_dir: &Path) {
     let path = data_dir.join(LEGACY_MOCK_FILE);
@@ -115,6 +126,7 @@ struct Viewer {
     sink: Arc<Mutex<Option<SessionSink>>>,
     remember: Option<String>,
     os: Option<Os>,
+    macs: Vec<String>,
     recorded: bool,
 }
 
@@ -458,6 +470,25 @@ impl Inner {
                 });
                 self.emit_state();
             }
+            engine::SessionEvent::WakeInfo { macs } if !macs.is_empty() => {
+                let mut st = self.st.lock();
+                let recorded = st.viewers.get_mut(session_id).and_then(|v| {
+                    v.macs = macs.clone();
+                    v.recorded.then(|| v.device_id.clone())
+                });
+                let changed =
+                    match recorded.and_then(|id| st.devices.iter_mut().find(|d| d.id == id)) {
+                        Some(d) if d.macs != macs => {
+                            d.macs = macs;
+                            true
+                        }
+                        _ => false,
+                    };
+                drop(st);
+                if changed {
+                    self.save_devices();
+                }
+            }
             engine::SessionEvent::Status { status, code, .. } => {
                 if status == engine::SessionStatus::Connected {
                     self.record_connected(session_id);
@@ -473,13 +504,19 @@ impl Inner {
 
     /// The address book learns a device when a session to it first succeeds.
     fn record_connected(&self, session_id: &str) {
-        let (device_id, name, os, remember) = {
+        let (device_id, name, os, macs, remember) = {
             let mut st = self.st.lock();
             let Some(v) = st.viewers.get_mut(session_id) else {
                 return;
             };
             v.recorded = true;
-            (v.device_id.clone(), v.name.clone(), v.os, v.remember.take())
+            (
+                v.device_id.clone(),
+                v.name.clone(),
+                v.os,
+                v.macs.clone(),
+                v.remember.take(),
+            )
         };
         let mut has_password = None;
         if let Some(pw) = remember {
@@ -504,6 +541,9 @@ impl Inner {
                     if let Some(h) = has_password {
                         d.has_password = h;
                     }
+                    if !macs.is_empty() {
+                        d.macs = macs;
+                    }
                 }
                 None => st.devices.push(SavedDevice {
                     id: device_id.clone(),
@@ -514,6 +554,7 @@ impl Inner {
                     fingerprint,
                     pinned: false,
                     group: None,
+                    macs,
                 }),
             }
         }
@@ -547,7 +588,9 @@ impl Inner {
         let events: engine::EventSink = Arc::new(move |e: engine::SessionEvent| {
             if matches!(
                 e,
-                engine::SessionEvent::Status { .. } | engine::SessionEvent::Host(_)
+                engine::SessionEvent::Status { .. }
+                    | engine::SessionEvent::Host(_)
+                    | engine::SessionEvent::WakeInfo { .. }
             ) {
                 let _ = tx.send(Internal::Viewer {
                     session_id: id.clone(),
@@ -728,6 +771,7 @@ impl Backend for EngineBackend {
                         fingerprint: self.inner.known_hosts.fingerprint(&id),
                         pinned: false,
                         group: None,
+                        macs: Vec::new(),
                     });
                     st.devices.len() - 1
                 }
@@ -808,6 +852,26 @@ impl Backend for EngineBackend {
         Ok(())
     }
 
+    async fn wake_device(&self, id: String) -> BackendResult<()> {
+        let id = rc_proto::id::normalize_id(&id)
+            .ok_or_else(|| BackendError::invalid_id("This ID is not valid"))?;
+        let saved = self
+            .inner
+            .st
+            .lock()
+            .devices
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| d.macs.clone())
+            .ok_or_else(|| BackendError::not_found("This device is not in the list"))?;
+        let macs = wake_macs(&saved)?;
+        let sent = engine::wake::send(&macs)
+            .await
+            .map_err(|e| BackendError::offline(format!("The wake-up could not be sent: {e}")))?;
+        tracing::info!(device = %id, macs = macs.len(), packets = sent, "wake-up sent");
+        Ok(())
+    }
+
     async fn connect(
         &self,
         id: String,
@@ -863,6 +927,7 @@ impl Backend for EngineBackend {
                 sink: Arc::new(Mutex::new(None)),
                 remember: if remember { password } else { None },
                 os: None,
+                macs: Vec::new(),
                 recorded: false,
             },
         );
@@ -1102,5 +1167,51 @@ impl Backend for EngineBackend {
         }
         let _ = tokio::time::timeout(Duration::from_secs(4), self.inner.host.shutdown()).await;
         self.inner.history.lock().finish_open(now_ms());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_devices_keep_their_macs_and_old_files_still_load() {
+        let dir = std::env::temp_dir().join(format!("rc-devices-{}", std::process::id()));
+        let path = dir.join(DEVICES_FILE);
+        let device = SavedDevice {
+            id: "482913675".into(),
+            name: "Studio".into(),
+            os: Some(Os::Macos),
+            last_connected: Some(1),
+            has_password: false,
+            fingerprint: None,
+            pinned: true,
+            group: Some("Office".into()),
+            macs: vec!["00:00:5e:00:53:01".into(), "00:00:5e:00:53:02".into()],
+        };
+        write_json(&path, &vec![device.clone()]);
+        assert_eq!(read_json::<Vec<SavedDevice>>(&path), Some(vec![device]));
+
+        let before_wake_on_lan = r#"[{"id":"482913675","name":"Studio","os":"macos","lastConnected":1,
+            "hasPassword":false,"fingerprint":null,"pinned":false}]"#;
+        std::fs::write(&path, before_wake_on_lan).unwrap();
+        let old: Vec<SavedDevice> = read_json(&path).unwrap();
+        assert_eq!(old[0].name, "Studio");
+        assert!(old[0].macs.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn waking_needs_a_known_address() {
+        let macs = wake_macs(&[
+            "00:00:5E:00:53:01".into(),
+            "not a mac".into(),
+            "00:00:00:00:00:00".into(),
+        ])
+        .unwrap();
+        assert_eq!(macs, vec![[0x00, 0x00, 0x5e, 0x00, 0x53, 0x01]]);
+        let err = wake_macs(&[]).unwrap_err();
+        assert_eq!(err.code, BackendError::UNSUPPORTED);
+        assert!(err.message.contains("awake"));
     }
 }

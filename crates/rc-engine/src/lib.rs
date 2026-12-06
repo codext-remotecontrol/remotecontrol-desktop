@@ -18,14 +18,15 @@ pub mod relay;
 pub mod totp;
 pub mod video;
 pub mod viewer;
+pub mod wake;
 
 pub use api::*;
 pub use host::{DirectConfig, HostConfig, HostEventFn, HostService, HostState};
 pub use identity::{ApprovedDevice, Identity, KnownHosts, TrustedViewers};
 pub use pipeline::PipelineStats;
 pub use platform::{
-    ClipboardAccess, MemoryClipboard, Platform, PowerAction, SyntheticFrameInfo, SyntheticHandles,
-    SyntheticOptions, synthetic_frame_info,
+    ClipboardAccess, MemoryClipboard, Platform, PowerAction, SYNTHETIC_MACS, SyntheticFrameInfo,
+    SyntheticHandles, SyntheticOptions, synthetic_frame_info,
 };
 pub use relay::{PresenceInfo, RelayCheck};
 pub use viewer::{EventSink, VideoSink, ViewerOptions, ViewerSession};

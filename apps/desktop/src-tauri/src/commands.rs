@@ -159,6 +159,11 @@ pub async fn clear_history(backend: Backends<'_>) -> Result<()> {
 }
 
 #[tauri::command]
+pub async fn wake_device(backend: Backends<'_>, id: String) -> Result<()> {
+    backend.wake_device(id).await
+}
+
+#[tauri::command]
 pub async fn connect(
     app: AppHandle,
     backend: Backends<'_>,

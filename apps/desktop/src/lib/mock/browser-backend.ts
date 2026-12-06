@@ -76,6 +76,7 @@ const SEED_DEVICES: SavedDevice[] = [
     fingerprint: '7F3A 91C2 0B4E D815',
     pinned: true,
     group: null,
+    macs: [],
   },
   {
     id: '527913648',
@@ -86,6 +87,7 @@ const SEED_DEVICES: SavedDevice[] = [
     fingerprint: 'A0C4 5E19 77B2 3D60',
     pinned: false,
     group: 'Office',
+    macs: ['00:00:5e:00:53:10'],
   },
   {
     id: '640172935',
@@ -96,6 +98,7 @@ const SEED_DEVICES: SavedDevice[] = [
     fingerprint: '19DE 0A77 C3F1 5B28',
     pinned: false,
     group: 'Office',
+    macs: ['00:00:5e:00:53:20', '00:00:5e:00:53:21'],
   },
   {
     id: '771045280',
@@ -106,6 +109,7 @@ const SEED_DEVICES: SavedDevice[] = [
     fingerprint: null,
     pinned: false,
     group: 'Family',
+    macs: ['00:00:5e:00:53:30'],
   },
   {
     id: '905318267',
@@ -116,6 +120,7 @@ const SEED_DEVICES: SavedDevice[] = [
     fingerprint: null,
     pinned: false,
     group: null,
+    macs: [],
   },
 ]
 
@@ -197,6 +202,11 @@ const SEED_HISTORY: HistoryEntry[] = [
     endReason: 'network',
   }),
 ]
+
+/** Wake-on-LAN address a simulated host reports (range reserved for documentation, RFC 7042). */
+const macForId = (id: string) => `00:00:5e:00:53:${(Number(id.slice(-2)) + 64).toString(16).padStart(2, '0')}`
+/** Offline simulated computers come online this long after a wake-up. */
+const WAKE_DELAY = flags.has('instant') ? 3000 : 8000
 
 const defaultPermissions: Permissions = { control: true, clipboard: true, files: true, audio: true }
 
@@ -488,14 +498,16 @@ class MockSession {
       permissions: this.permissions,
       authMode,
       fingerprint: this.backend.devices.find((d) => d.id === this.deviceId)?.fingerprint ?? '4C1E 8A02 F7B3 61D9',
-      features: ['restart', 'lock', 'autostart'],
+      features: ['restart', 'lock', 'autostart', 'wake-info'],
     }
     const d = this.displays().find((x) => x.id === this.display)!
     this.video = { type: 'video-config', display: d.id, width: d.width, height: d.height, codec: 'h264' }
     this.backend.historyUpdate(this.id, { os: this.os, authMode, fingerprint: this.host.fingerprint })
     this.setStatus('connected')
     this.replayConnected()
-    this.backend.markConnected(this.deviceId, this.os, this.host.fingerprint)
+    const macs = [macForId(this.deviceId)]
+    this.emit({ type: 'wake-info', macs })
+    this.backend.markConnected(this.deviceId, this.os, this.host.fingerprint, macs)
     this.startLoop()
     this.later(3000, () => {
       if (this.backend.settings.directConnections) this.path = 'lan'
@@ -850,6 +862,7 @@ export class MockBackend {
     { fingerprint: 'C08E 5A31 77D4 02BF', deviceIds: ['661930472'], name: 'Office iMac', approvedAt: Date.now() - 41 * 24 * HOUR },
   ]
   private history: HistoryEntry[]
+  private woken = new Map<string, number>()
 
   constructor() {
     const lang = flags.get('lang')
@@ -953,12 +966,13 @@ export class MockBackend {
     this.historyChanged()
   }
 
-  markConnected(id: string, os: Os, fingerprint: string) {
+  markConnected(id: string, os: Os, fingerprint: string, macs: string[]) {
     const d = this.devices.find((x) => x.id === id)
     if (d) {
       d.lastConnected = Date.now()
       d.os = os
       d.fingerprint = fingerprint
+      d.macs = macs
     }
   }
 
@@ -1147,6 +1161,7 @@ export class MockBackend {
             fingerprint: null,
             pinned: false,
             group: null,
+            macs: [],
           }
           this.devices.push(d)
         }
@@ -1161,10 +1176,23 @@ export class MockBackend {
       case 'remove_device':
         this.devices = this.devices.filter((d) => d.id !== a.id)
         return null
+      case 'wake_device': {
+        const d = this.devices.find((x) => x.id === normalizeId(String(a.id)))
+        if (!d) throw err('not-found', 'This device is not in the list')
+        if (!d.macs.length)
+          throw err(
+            'unsupported',
+            'Connect to this computer once while it is awake, then it can be woken up from here.',
+          )
+        await sleep(150)
+        this.woken.set(d.id, Date.now())
+        return null
+      }
       case 'presence': {
         const out: Record<string, { online: boolean; lastSeen: number | null }> = {}
         for (const id of a.ids as string[]) {
-          const offline = id.endsWith('0')
+          const woke = this.woken.get(id)
+          const offline = id.endsWith('0') && !(woke !== undefined && Date.now() - woke >= WAKE_DELAY)
           out[id] = { online: !offline, lastSeen: offline ? Date.now() - 5 * HOUR : Date.now() }
         }
         return out
@@ -1185,6 +1213,7 @@ export class MockBackend {
             fingerprint: null,
             pinned: false,
             group: null,
+            macs: [],
           }
           this.devices.push(d)
         }

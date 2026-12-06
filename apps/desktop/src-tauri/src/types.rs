@@ -365,6 +365,9 @@ pub struct SavedDevice {
     /// Address book group; `None` = not in a group.
     #[serde(default)]
     pub group: Option<String>,
+    /// MAC addresses for wake-on-LAN ("aa:bb:cc:dd:ee:ff"), learned when a session to the device connects.
+    #[serde(default)]
+    pub macs: Vec<String>,
 }
 
 pub const MAX_GROUP_CHARS: usize = 40;
@@ -713,6 +716,9 @@ pub enum SessionEvent {
         action: String,
         error: Option<String>,
     },
+    WakeInfo {
+        macs: Vec<String>,
+    },
 }
 
 #[derive(Serialize)]
@@ -1053,6 +1059,24 @@ mod tests {
                 .normalized_group()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn wake_info_event_and_device_macs() {
+        assert_eq!(
+            serde_json::to_value(SessionEvent::WakeInfo {
+                macs: vec!["00:00:5e:00:53:01".into()]
+            })
+            .unwrap(),
+            json!({ "type": "wake-info", "macs": ["00:00:5e:00:53:01"] })
+        );
+        let d: SavedDevice = serde_json::from_value(json!({
+            "id": "123456789", "name": "Mac", "os": null, "lastConnected": null,
+            "hasPassword": false, "fingerprint": null, "pinned": false
+        }))
+        .unwrap();
+        assert!(d.macs.is_empty());
+        assert_eq!(serde_json::to_value(&d).unwrap()["macs"], json!([]));
     }
 
     #[test]

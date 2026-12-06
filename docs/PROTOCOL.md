@@ -227,8 +227,17 @@ fragments (first plaintext byte: 1 = more, 0 = last).
    * `autostart`: the host app starts with the user's login, so a viewer can reconnect after a restart. After a
      confirmed restart the viewer polls `/v1/presence` (every 4 s) until the host went offline and is online again,
      then connects as usual.
-   * `wake-info`: the host sends `WakeInfo { macs }` (hardware addresses for wake-on-LAN).
+   * `wake-info`: the host sends `WakeInfo { macs }` after `Features` (see 9).
+   * `second-factor` (viewer): it can answer `SecondFactorRequired` (see the handshake).
    * Hosts may lock their screen when the last session ends (a local setting, no message).
+9. Wake-on-LAN: a host with `wake-info` sends `WakeInfo { macs }` after `Features`: the MAC addresses (6 bytes each)
+   of its physical Ethernet and Wi-Fi adapters, connected ones first, at most 8, possibly none. Loopback, VPN,
+   Tailscale, Docker, bridge and virtual machine adapters are left out where the OS tells them apart, and so are idle
+   adapters with a locally administered address. The viewer keeps at most 8 unicast, non-zero addresses; the app
+   stores them with the saved device. To wake it, the app sends a magic packet (6 x `0xFF`, then the address 16
+   times) by UDP broadcast to `255.255.255.255:9` and to the directed broadcast of each local IPv4 network on ports 9
+   and 7, three times (`rc_engine::wake`). Nothing relays these packets: they only reach a computer on the viewer's
+   own local network, and only if wake-on-LAN is enabled in its firmware and OS.
 
 ### Direct path (LAN, Tailscale)
 
