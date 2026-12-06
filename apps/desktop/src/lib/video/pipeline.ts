@@ -43,6 +43,15 @@ export class VideoPipeline {
   private ctx2d: CanvasRenderingContext2D | null = null
   private gl: I420Renderer | null = null
   private frameGl: FrameRenderer | null = null
+  private contextLost = false
+  private readonly onContextLost = (e: Event) => {
+    e.preventDefault()
+    this.contextLost = true
+  }
+  private readonly onContextRestored = () => {
+    this.contextLost = false
+    if (this.canvas) this.buildRenderer(this.canvas)
+  }
   private decoder: VideoDecoder | null = null
   private configKey: string | null = null
   private configGen = 0
@@ -95,12 +104,21 @@ export class VideoPipeline {
 
   attachCanvas(canvas: HTMLCanvasElement | null) {
     if (!canvas || canvas === this.canvas) return
+    this.canvas?.removeEventListener('webglcontextlost', this.onContextLost)
+    this.canvas?.removeEventListener('webglcontextrestored', this.onContextRestored)
+    this.canvas = canvas
+    this.contextLost = false
+    canvas.addEventListener('webglcontextlost', this.onContextLost)
+    canvas.addEventListener('webglcontextrestored', this.onContextRestored)
+    this.buildRenderer(canvas)
+  }
+
+  private buildRenderer(canvas: HTMLCanvasElement) {
     this.gl?.destroy()
     this.gl = null
     this.frameGl?.destroy()
     this.frameGl = null
     this.ctx2d = null
-    this.canvas = canvas
     if (this.mode === 'native') {
       try {
         this.gl = new I420Renderer(canvas)
@@ -112,6 +130,10 @@ export class VideoPipeline {
         this.frameGl = new FrameRenderer(canvas)
       } catch {
         this.ctx2d = canvas.getContext('2d', { alpha: false, desynchronized: true })
+        if (!this.ctx2d) {
+          this.switchToNative()
+          return
+        }
       }
     }
     this.needKey = true
@@ -331,7 +353,9 @@ export class VideoPipeline {
     const w = frame.displayWidth
     const h = frame.displayHeight
     try {
-      if (this.frameGl) {
+      if (this.contextLost) {
+        return
+      } else if (this.frameGl) {
         this.frameGl.draw(frame)
       } else if (this.canvas && this.ctx2d) {
         if (this.canvas.width !== w || this.canvas.height !== h) {
@@ -356,7 +380,7 @@ export class VideoPipeline {
     const p = this.pendingI420
     if (!p) return
     this.pendingI420 = null
-    if (this.gl) {
+    if (this.gl && !this.contextLost) {
       this.gl.draw(p)
       this.setSize(p.width, p.height)
       this.markDrawn()
@@ -382,6 +406,8 @@ export class VideoPipeline {
 
   destroy() {
     this.destroyed = true
+    this.canvas?.removeEventListener('webglcontextlost', this.onContextLost)
+    this.canvas?.removeEventListener('webglcontextrestored', this.onContextRestored)
     clearInterval(this.statsTimer)
     if (this.raf) cancelAnimationFrame(this.raf)
     try {
