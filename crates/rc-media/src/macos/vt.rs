@@ -681,7 +681,8 @@ impl Core {
 
     fn take_output(&mut self, pts: CMTime) -> Output {
         let mut out = self.shared.out.lock();
-        let deadline = Instant::now() + Duration::from_millis(30);
+        let probe_wait = std::env::var_os("RC_VT_PROBE_NO_COMPLETE").is_some();
+        let deadline = Instant::now() + Duration::from_millis(if probe_wait { 1500 } else { 30 });
         while out.len() < self.pending {
             if self.shared.cond.wait_until(&mut out, deadline).timed_out() {
                 break;
