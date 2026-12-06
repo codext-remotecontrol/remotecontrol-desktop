@@ -145,7 +145,7 @@ def run(a):
 
 
 def report(files):
-    rows = [json.load(open(f)) for f in files]
+    rows = [r for r in (json.load(open(f)) for f in files) if "median_ms" in r]  # glass-to-glass runs only
     print("| Run | median ms | p95 ms | fps shown | Mbit/s | frames |")
     print("|---|---:|---:|---:|---:|---:|")
     for r in rows:
