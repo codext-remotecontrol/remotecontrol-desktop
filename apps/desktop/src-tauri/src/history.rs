@@ -160,7 +160,7 @@ impl History {
         self.insert(HistoryEntry {
             id: s.id,
             direction: Direction::Incoming,
-            device_id: s.device_id,
+            device_id: s.device_id.and_then(|d| rc_proto::id::normalize_id(&d)),
             name: s.name,
             os: s.os,
             known_device: s.known_device,
@@ -224,7 +224,7 @@ impl History {
         })
     }
 
-    /// One viewer window is one entry: reconnects keep it open, a retry after a failure reopens it.
+    /// One viewer window is one entry: reconnects keep it open, a retry after it closed reopens it.
     pub fn outgoing_status(
         &mut self,
         id: &str,
@@ -245,10 +245,11 @@ impl History {
                 }
                 reopened || first
             }
-            SessionStatus::Reconnecting | SessionStatus::Restarting => false,
             SessionStatus::Connecting
             | SessionStatus::Handshaking
-            | SessionStatus::AwaitingApproval => {
+            | SessionStatus::AwaitingApproval
+            | SessionStatus::Reconnecting
+            | SessionStatus::Restarting => {
                 if e.is_open() {
                     return false;
                 }
@@ -476,6 +477,18 @@ mod tests {
             Some(CloseCode::ClosedByMe),
             9_000
         ));
+        let before = h.entries();
+
+        assert!(h.outgoing_status("s1", SessionStatus::Reconnecting, None, 10_000));
+        assert!(h.entries()[0].is_open());
+        assert_eq!(h.entries()[0].outcome.as_deref(), Some(CONNECTED));
+        assert!(h.outgoing_status(
+            "s1",
+            SessionStatus::Closed,
+            Some(CloseCode::PeerLeft),
+            8_000
+        ));
+        assert_eq!(h.entries(), before);
 
         let list = h.entries();
         assert_eq!(list.len(), 1);
@@ -485,6 +498,20 @@ mod tests {
         assert_eq!(e.end_reason.as_deref(), Some("peer-left"));
         assert_eq!(e.ended_at, Some(8_000));
         assert_eq!(e.auth_mode, Some(AuthMode::PermanentPassword));
+    }
+
+    #[test]
+    fn claimed_ids_are_normalized_or_dropped() {
+        let mut h = History::load(None);
+        let mut spaced = incoming("a", 1);
+        spaced.device_id = Some("204 718 593".into());
+        h.incoming_started(spaced);
+        let mut junk = incoming("b", 2);
+        junk.device_id = Some("<script>".into());
+        h.incoming_started(junk);
+        let list = h.entries();
+        assert_eq!(list[1].device_id.as_deref(), Some("204718593"));
+        assert_eq!(list[0].device_id, None);
     }
 
     #[test]

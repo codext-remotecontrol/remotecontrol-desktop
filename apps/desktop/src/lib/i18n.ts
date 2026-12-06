@@ -89,7 +89,6 @@ const en = {
   'devices.groupPlaceholder': 'Group name',
   'devices.groupRemove': 'Remove from group',
   'devices.groupMove': 'Move',
-  'devices.groupCount': '{n} devices',
 
   'main.view': 'View',
 
@@ -519,7 +518,6 @@ const de: Record<MessageKey, string> = {
   'devices.groupPlaceholder': 'Name der Gruppe',
   'devices.groupRemove': 'Aus Gruppe entfernen',
   'devices.groupMove': 'Verschieben',
-  'devices.groupCount': '{n} Geräte',
 
   'main.view': 'Ansicht',
 

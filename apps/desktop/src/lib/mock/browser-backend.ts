@@ -900,7 +900,7 @@ export class MockBackend {
     this.historyChanged()
   }
 
-  /** One window is one entry: reconnects keep it open, a retry after a failure reopens it. */
+  /** One window is one entry: reconnects keep it open, a retry after it closed reopens it. */
   historyStatus(id: string, status: SessionStatus, code?: CloseCode) {
     const e = this.history.find((x) => x.id === id)
     if (!e) return
@@ -913,7 +913,7 @@ export class MockBackend {
       const c = code ?? 'closed-by-me'
       if (e.outcome === 'connected') Object.assign(e, { endedAt: Date.now(), endReason: c })
       else Object.assign(e, { endedAt: Date.now(), outcome: c })
-    } else if (status === 'reconnecting' || status === 'restarting' || open) {
+    } else if (open) {
       return
     } else {
       Object.assign(e, { endedAt: null, endReason: null, outcome: e.outcome === 'connected' ? 'connected' : null })

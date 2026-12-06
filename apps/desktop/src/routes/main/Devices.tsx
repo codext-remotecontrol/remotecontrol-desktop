@@ -474,7 +474,6 @@ function GroupHeader({
   disabled: boolean
   onToggle: () => void
 }) {
-  const t = useT()
   return (
     <button
       type="button"
@@ -489,9 +488,7 @@ function GroupHeader({
         aria-hidden
       />
       <span className="truncate text-xs font-semibold text-muted-foreground">{name}</span>
-      <span className="text-xs text-tertiary tabular" aria-label={t('devices.groupCount', { n: count })}>
-        {count}
-      </span>
+      <span className="text-xs text-tertiary tabular">{count}</span>
     </button>
   )
 }
