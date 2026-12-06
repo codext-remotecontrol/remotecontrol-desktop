@@ -806,7 +806,9 @@ mod tests {
                 .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
         };
         let malfunction = |e: &Box<dyn std::any::Any + Send>| {
-            message(e).is_some_and(|m| m.contains("-12912") || m.contains("did not answer"))
+            message(e).is_some_and(|m| {
+                m.contains("-12912") || m.contains("did not answer") || m.contains(RESTARTED)
+            })
         };
         let Err(e) = run() else { return };
         if std::env::var_os("CI").is_none() || !malfunction(&e) {
@@ -823,6 +825,22 @@ mod tests {
                 "::notice title=rc-media encoder::VideoToolbox malfunctioned twice (-12912 or no answer) on this runner; test skipped"
             );
         }
+    }
+
+    /// In a test's panic message: the encoder service was replaced mid-sequence (`hardware_test` retries, then skips).
+    const RESTARTED: &str = "VideoToolbox encoder service restarted";
+
+    fn encoder_service_pids() -> String {
+        std::process::Command::new("pgrep")
+            .arg("VTEncoderXPCService")
+            .output()
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default()
     }
 
     fn encoder(w: u32, h: u32, bitrate: u32) -> Option<VtEncoder> {
@@ -880,7 +898,9 @@ mod tests {
     }
 
     /// Moving content without key frames in between, decoded by OpenH264 as viewers without WebCodecs do. With
-    /// CABAC the picture fell apart from the second P frame on (PSNR about 20 dB).
+    /// CABAC the picture fell apart from the second P frame on (PSNR about 20 dB). On the CI runners the encoder
+    /// service crashes now and then: a new one sends a key frame nobody asked for, and the P frames after it decode
+    /// at about 20 dB (7 of 7 failures in 10 runs); that counts as a malfunction, any other bad frame fails.
     #[test]
     fn long_sequence_decodes_with_openh264() {
         hardware_test(|| {
@@ -891,7 +911,8 @@ mod tests {
             let mut dec = crate::openh264_codec::OpenH264Decoder::new().unwrap();
             let mut cap = crate::synthetic::SyntheticCapturer::new(w, h, 1000);
             let mut yuv = crate::color::I420::default();
-            let mut n = 0;
+            let pids = encoder_service_pids();
+            let (mut n, mut unasked_key) = (0, None);
             while n < 120 {
                 let Captured::Frame(f) = cap.next(Duration::from_millis(100)).unwrap() else {
                     continue;
@@ -900,11 +921,22 @@ mod tests {
                 let Some(out) = enc.encode(&frame_ref(&src, w, h), false).unwrap() else {
                     continue;
                 };
+                if out.key && n > 0 {
+                    unasked_key.get_or_insert(n);
+                }
                 let d = dec.decode(&out.data).unwrap().expect("decoded picture");
                 crate::color::bgra_to_i420(&src, w as usize * 4, w, h, &mut yuv).unwrap();
                 let luma = (w * h) as usize;
                 let p = crate::color::psnr(&yuv.data[..luma], &d.i420[..luma]);
-                assert!(p > 35.0, "frame {n}: Y PSNR {p:.1} dB");
+                if p <= 35.0 {
+                    let now = encoder_service_pids();
+                    if let Some(k) = unasked_key.filter(|_| now != pids) {
+                        panic!(
+                            "{RESTARTED} (pids {pids} -> {now}, unrequested key frame {k}): frame {n} at {p:.1} dB"
+                        );
+                    }
+                    panic!("frame {n}: Y PSNR {p:.1} dB (unrequested key frame: {unasked_key:?})");
+                }
                 n += 1;
             }
         })
