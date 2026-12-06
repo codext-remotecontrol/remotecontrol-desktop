@@ -11,9 +11,9 @@ RustDesk say on their own pages, and against RemoteControl's code and tests.
 
 ## Summary
 
-RemoteControl rows per group, in 2.0.1 and on this branch (2.1):
+RemoteControl rows per group, in 2.0.1 and in 2.0.2:
 
-| Group | 2.0.1 yes / partial / no | 2.1 yes / partial / no |
+| Group | 2.0.1 yes / partial / no | 2.0.2 yes / partial / no |
 |---|---|---|
 | Connecting | 7 / 0 / 7 | 8 / 1 / 5 |
 | Control | 5 / 2 / 10 | 7 / 3 / 7 |
@@ -23,12 +23,12 @@ RemoteControl rows per group, in 2.0.1 and on this branch (2.1):
 | Platforms | 4 / 0 / 3 | 4 / 0 / 3 |
 | **All 66 rows** | **32 / 6 / 28** | **40 / 7 / 19** |
 
-Rows marked "new in 2.1" were built on this branch; the other RemoteControl cells describe 2.0.1 as released. 2.1
+Rows marked "new in 2.0.2" are new in 2.0.2; the other RemoteControl cells describe 2.0.1 as released. 2.0.2
 and 2.0.1 still connect in both directions: new messages are only appended and offered after a feature exchange
 (docs/PROTOCOL.md). Tested: `rc-proto msg.rs roundtrip` pins the 2.0 message numbers, and
 `second_factor.rs a_viewer_that_cannot_enter_a_code_is_told_why` shows that a viewer which never answers the feature
 exchange (as 2.0.1 does) is told to update when the host asks for an authenticator code. A session between the
-released 2.0.1 `rc-cli` and this branch was tried while the features were built, but not repeated for this version of
+released 2.0.1 `rc-cli` and the 2.0.2 code was tried while the features were built, but not repeated for this version of
 the comparison.
 
 
@@ -47,8 +47,8 @@ the comparison.
 | Web client | yes [[7]][s7] | ? | partial, public preview; self-hosted with Pro [[15]][s15] [[16]][s16] | no (skipped) |
 | Custom branded client | yes [[17]][s17] | paid [[18]][s18] | paid [[16]][s16] | no (skipped) |
 | Reconnects after a network drop | ? | yes [[19]][s19] | yes [[20]][s20] | yes (tested: `lifecycle.rs viewer_reconnects_after_network_failure`) |
-| Wake-on-LAN | yes [[17]][s17] | yes, via another AnyDesk in the LAN [[21]][s21] | partial, after LAN discovery [[6]][s6] | yes (new in 2.1; from a computer in the same LAN; tested: `wake.rs the_viewer_learns_the_hosts_mac_addresses`, `wake::tests::sends_every_packet_to_every_target`; not tried on real hardware) |
-| Restart the remote computer and reconnect | partial, Windows only [[22]][s22] | yes [[23]][s23] | yes [[24]][s24] [[6]][s6] | partial (new in 2.1; the restart request, the wait and the reconnect are tested with a stand-in for the OS: `power.rs restart_waits_for_the_computer_and_reconnects`, `a_restart_that_never_comes_back_gives_up`; the OS restart call itself (`rc-media power.rs`) is not covered by a test and was not tried on a real computer for this comparison) |
+| Wake-on-LAN | yes [[17]][s17] | yes, via another AnyDesk in the LAN [[21]][s21] | partial, after LAN discovery [[6]][s6] | yes (new in 2.0.2; from a computer in the same LAN; tested: `wake.rs the_viewer_learns_the_hosts_mac_addresses`, `wake::tests::sends_every_packet_to_every_target`; not tried on real hardware) |
+| Restart the remote computer and reconnect | partial, Windows only [[22]][s22] | yes [[23]][s23] | yes [[24]][s24] [[6]][s6] | partial (new in 2.0.2; the restart request, the wait and the reconnect are tested with a stand-in for the OS: `power.rs restart_waits_for_the_computer_and_reconnects`, `a_restart_that_never_comes_back_gives_up`; the OS restart call itself (`rc-media power.rs`) is not covered by a test and was not tried on a real computer for this comparison) |
 | Switch sides | yes [[25]][s25] | paid [[26]][s26] [[27]][s27] | yes [[28]][s28] | no |
 | Several sessions in tabs | yes [[22]][s22] | yes [[29]][s29] | yes [[30]][s30] | no (several sessions at once, one window each) |
 | **Control** | | | | |
@@ -61,12 +61,12 @@ the comparison.
 | Send key combinations | yes [[22]][s22] | yes [[9]][s9] | ? | yes (keyboard menu per host OS (Cmd+Tab, Alt+Tab, Win+L, ...), sent as ordinary key events (`InputController.sendCombo`); tested: `input.test.ts`, `video_input.rs input_needs_control_and_permissions_change_live`) |
 | Privacy screen (black screen on the host) | paid [[36]][s36] | yes [[37]][s37] | yes, Windows; macOS initial [[38]][s38] [[39]][s39] | no (skipped) |
 | Block the host's mouse and keyboard | yes [[22]][s22] | yes [[31]][s31] | partial, Windows [[6]][s6] | no (skipped) |
-| Lock the remote computer, now or when the session ends | yes [[22]][s22] | yes [[26]][s26] | yes [[6]][s6] [[40]][s40] | partial (new in 2.1; locking on request and when the last session ends is tested with a stand-in for the OS: `power.rs locks_when_the_last_session_ends`, `the_viewer_can_lock_the_computer_when_it_leaves`; the OS lock call itself (`rc-media power.rs`) is not covered by a test and was not tried on a real computer for this comparison) |
+| Lock the remote computer, now or when the session ends | yes [[22]][s22] | yes [[26]][s26] | yes [[6]][s6] [[40]][s40] | partial (new in 2.0.2; locking on request and when the last session ends is tested with a stand-in for the OS: `power.rs locks_when_the_last_session_ends`, `the_viewer_can_lock_the_computer_when_it_leaves`; the OS lock call itself (`rc-media power.rs`) is not covered by a test and was not tried on a real computer for this comparison) |
 | Remote printing | paid [[41]][s41] | partial, Windows [[42]][s42] | partial, Windows [[43]][s43] | no (skipped) |
 | Whiteboard, drawing on the screen | yes [[22]][s22] | yes [[44]][s44] | ? | no (skipped) |
 | Voice and video call | paid [[22]][s22] [[45]][s45] | ? | partial, voice [[20]][s20] | no (skipped) |
-| Session recording | yes [[22]][s22] | yes [[46]][s46] | yes [[6]][s6] | yes (new in 2.1; MP4 on the viewer, video only, no re-encoding; tested: `recording.rs records_the_session_to_mp4`, `a_display_switch_continues_in_a_new_file_and_disconnect_completes_it`, `mp4::tests::muxes_real_h264`; checked: a file from `records_the_session_to_mp4` reads as H.264 in ffprobe and decodes in ffmpeg without errors) |
-| Screenshot of the remote screen | yes [[22]][s22] | yes [[26]][s26] | yes [[47]][s47] | yes (new in 2.1; PNG in full resolution; tested: `screenshot::tests::saves_under_a_free_name`, `mock::tests::screenshots_need_a_session_and_a_png`; checked in the browser mock, `docs/screenshots/session-screenshot.png`) |
+| Session recording | yes [[22]][s22] | yes [[46]][s46] | yes [[6]][s6] | yes (new in 2.0.2; MP4 on the viewer, video only, no re-encoding; tested: `recording.rs records_the_session_to_mp4`, `a_display_switch_continues_in_a_new_file_and_disconnect_completes_it`, `mp4::tests::muxes_real_h264`; checked: a file from `records_the_session_to_mp4` reads as H.264 in ffprobe and decodes in ffmpeg without errors) |
+| Screenshot of the remote screen | yes [[22]][s22] | yes [[26]][s26] | yes [[47]][s47] | yes (new in 2.0.2; PNG in full resolution; tested: `screenshot::tests::saves_under_a_free_name`, `mock::tests::screenshots_need_a_session_and_a_png`; checked in the browser mock, `docs/screenshots/session-screenshot.png`) |
 | Remote terminal | paid, Windows [[48]][s48] | partial, Linux [[49]][s49] | yes [[40]][s40] | no (skipped) |
 | TCP tunneling | partial, VPN on Windows [[50]][s50] | yes [[51]][s51] | yes [[6]][s6] | no (skipped) |
 | **Files, clipboard, chat** | | | | |
@@ -82,20 +82,20 @@ the comparison.
 | End-to-end encryption | yes [[1]][s1] | yes [[9]][s9] | yes, with a server key [[11]][s11] | yes (the relay sees no content; tested: `rc-proto replay_and_tamper`, `a_mitm_grinding_server_hellos_cannot_steer_the_viewer_sas`) |
 | Brute-force protection | yes [[1]][s1] | ? | partial, one-time password [[63]][s63] | yes (tested: `auth.rs wrong_password_then_lockout`, `parallel_wrong_passwords_respect_the_limit`) |
 | Verify the remote computer's identity | yes [[1]][s1] | yes [[64]][s64] | ? | yes (key pinning; tested: `lifecycle.rs host_key_pinning`) |
-| Two-factor authentication for unattended access | yes, app push [[65]][s65] | yes, TOTP [[8]][s8] | yes [[20]][s20] [[59]][s59] | yes (new in 2.1; TOTP, "trust this device for 30 days"; a code works once, also after a restart, and wrong codes count toward the password lockout; tested: `second_factor.rs the_permanent_password_also_needs_the_code`, `a_trusted_device_skips_the_code_until_forgotten`, `a_code_works_once`, `a_used_code_stays_used_after_a_restart`, `wrong_codes_count_like_wrong_passwords`, `totp::tests::rfc_6238_vectors`) |
-| Allow unattended access only from chosen devices | yes [[1]][s1] | yes [[9]][s9] | yes, IP allow list [[6]][s6] | yes (new in 2.1; approved devices, by key; tested: `approved_devices.rs the_permanent_password_from_a_new_device_asks_first`) |
+| Two-factor authentication for unattended access | yes, app push [[65]][s65] | yes, TOTP [[8]][s8] | yes [[20]][s20] [[59]][s59] | yes (new in 2.0.2; TOTP, "trust this device for 30 days"; a code works once, also after a restart, and wrong codes count toward the password lockout; tested: `second_factor.rs the_permanent_password_also_needs_the_code`, `a_trusted_device_skips_the_code_until_forgotten`, `a_code_works_once`, `a_used_code_stays_used_after_a_restart`, `wrong_codes_count_like_wrong_passwords`, `totp::tests::rfc_6238_vectors`) |
+| Allow unattended access only from chosen devices | yes [[1]][s1] | yes [[9]][s9] | yes, IP allow list [[6]][s6] | yes (new in 2.0.2; approved devices, by key; tested: `approved_devices.rs the_permanent_password_from_a_new_device_asks_first`) |
 | Permissions per session, changeable live | partial, clipboard [[58]][s58] | yes [[5]][s5] | yes [[6]][s6] [[54]][s54] | yes (tested: `video_input.rs input_needs_control_and_permissions_change_live`) |
 | Permission profiles | yes [[34]][s34] | yes [[31]][s31] | partial [[6]][s6] | partial (one default set, changeable per request; no named profiles) |
 | Host sees who is connected and can end it | partial, attended sessions [[66]][s66] | yes [[5]][s5] | yes [[54]][s54] | yes (tested: `sign_in.rs the_host_sees_who_the_viewer_is`, `auth.rs one_time_and_permanent_password`) |
-| Log of incoming connections | yes [[17]][s17] | yes [[9]][s9] | paid [[67]][s67] | yes (new in 2.1; tested: `history::tests::persists_round_trip_and_clears`, `open_entries_from_a_previous_run_are_interrupted`) |
+| Log of incoming connections | yes [[17]][s17] | yes [[9]][s9] | paid [[67]][s67] | yes (new in 2.0.2; tested: `history::tests::persists_round_trip_and_clears`, `open_entries_from_a_previous_run_are_interrupted`) |
 | Works without an account | partial [[4]][s4] | yes [[68]][s68] | yes [[3]][s3] | yes (there are no accounts; tested: `with_rc_relay.rs ids_presence_offline_and_check`) |
 | **Management** | | | | |
 | Address book | yes [[17]][s17] | yes [[68]][s68] | partial, favorites; full with Pro [[16]][s16] [[69]][s69] | yes (tested: `devices.test.ts`, `mock::tests::password_scenarios`) |
-| Groups in the address book | yes [[17]][s17] | paid [[70]][s70] | paid [[69]][s69] | yes (new in 2.1; tested: `devices.test.ts`, `types::tests::group_names_are_trimmed_and_limited`, `mock::tests::devices_move_between_groups`) |
+| Groups in the address book | yes [[17]][s17] | paid [[70]][s70] | paid [[69]][s69] | yes (new in 2.0.2; tested: `devices.test.ts`, `types::tests::group_names_are_trimmed_and_limited`, `mock::tests::devices_move_between_groups`) |
 | Search the address book | yes [[71]][s71] | ? | paid, tag filter [[69]][s69] | yes (tested: `devices.test.ts`) |
 | Online status of saved computers | yes [[72]][s72] | yes [[9]][s9] | yes [[16]][s16] | yes (tested: `lifecycle.rs relay_check_and_presence`) |
 | Saved passwords | yes [[72]][s72] | yes [[8]][s8] | yes [[69]][s69] | yes (OS keychain; tested: `mock::tests::password_scenarios`) |
-| History of outgoing connections | yes [[17]][s17] | yes [[73]][s73] | yes [[6]][s6] | yes (new in 2.1; 2.0.1 only kept the last connection per saved computer; tested: `history::tests::reconnects_and_retries_stay_one_entry`, `history.test.ts`) |
+| History of outgoing connections | yes [[17]][s17] | yes [[73]][s73] | yes [[6]][s6] | yes (new in 2.0.2; 2.0.1 only kept the last connection per saved computer; tested: `history::tests::reconnects_and_retries_stay_one_entry`, `history.test.ts`) |
 | Mass deployment | paid [[74]][s74] | paid, MSI [[27]][s27] [[75]][s75] | yes [[76]][s76] | no (skipped for now) |
 | Central management console | yes [[1]][s1] | paid [[77]][s77] | paid [[67]][s67] | no (skipped, needs accounts) |
 | Automatic updates | yes [[78]][s78] | yes [[79]][s79] | partial, Windows and macOS [[28]][s28] | yes (checked: the v2.0.1 release publishes `latest.json` with a signature for all six platforms, read by the app's updater with the public key in `tauri.conf.json`) |

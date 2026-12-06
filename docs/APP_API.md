@@ -78,7 +78,7 @@ type ApprovedDevice = {
   fingerprint: string              // the viewer's key fingerprint (groups of 4 hex digits)
   deviceIds: string[]              // RemoteControl ids this key connected from
   name: string                     // the name it gave when it was approved
-  approvedAt: number | null        // Unix ms; null for devices approved before 2.1
+  approvedAt: number | null        // Unix ms; null for devices approved before 2.0.2
 }
 
 type SavedDevice = {

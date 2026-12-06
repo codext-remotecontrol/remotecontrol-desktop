@@ -207,7 +207,7 @@ fragments (first plaintext byte: 1 = more, 0 = last).
    throughput. Waiting on the frame limit (a round trip already holds its frames) is no reason to back off.
    Unchanged screens send nothing.
 
-   Frame rate: `SetQuality { max_fps }` caps it (0 = no cap; viewers before 2.1 send 60). The host streams at
+   Frame rate: `SetQuality { max_fps }` caps it (0 = no cap; viewers before 2.0.2 send 60). The host streams at
    `min(max_fps, preset limit, refresh rate of the shared display)`: Speed and Balanced allow up to 240 fps, Quality
    30; a display that reports no refresh rate counts as 60 Hz. Above 60 fps only while the link keeps up: after a
    bitrate back-off the host paces frames at 60 fps for 10 s. The bitrate limit is 1.5 x the preset's above 60 fps.
@@ -223,7 +223,7 @@ fragments (first plaintext byte: 1 = more, 0 = last).
 6. Audio (only while the viewer asked for it with `SetAudio` and has the audio permission): `AudioConfig
    { sample_rate: 48000, channels: 2 }`, then `AudioFrame { ts_us, opus }`, 20 ms Opus frames at about 96 kbit/s.
 7. `Ping`/`Pong` every 2 s for RTT.
-8. Optional features (v2.1). New messages are appended to `Msg`, so their wire index never changes the older ones;
+8. Optional features (v2.0.2). New messages are appended to `Msg`, so their wire index never changes the older ones;
    a 2.0 peer cannot decode them and drops them (it logs and continues). The host sends `Features { list }` right
    after `HostInfo`; the viewer answers with its own `Features`. A peer that sent none is treated as 2.0: the viewer
    offers nothing that needs a feature.

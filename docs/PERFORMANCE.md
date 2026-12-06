@@ -56,9 +56,9 @@ The Wi-Fi link has a periodic stall: `ping -i 0.01` shows a round trip of 60-90 
 | RustDesk, LAN, custom 50 % / 60 fps | 87.2 | 129.2 | 154.2 | 50 | 0.6 |
 
 Raw results: `scripts/bench/results/before-*.json` (except the loopback files). RemoteControl 2.0.1 is the release
-version: it streams at most 60 fps. None of this branch's changes were part of these runs.
+version: it streams at most 60 fps. None of the 2.0.2 changes were part of these runs.
 
-## Loopback, one Mac (this branch)
+## Loopback, one Mac (2.0.2)
 
 ### Method
 
@@ -87,7 +87,7 @@ running on the Mac at the same time (1 minute load average 4.8-8.0, recorded per
 Machine: MacBook Pro (Mac16,8), Apple M4 Pro (14 cores), 24 GB, macOS 27.2.1, built-in display 3024 x 1964 at 120 Hz.
 Balanced, frame rate Max: 1920 x 1246 (screen) at up to 120 fps, VideoToolbox encoder.
 
-*Before* = `a550862` (this branch before the latency changes, with the per-stage timestamps only). *After* =
+*Before* = `a550862` (the perf branch before the latency changes, with the per-stage timestamps only). *After* =
 `c79fe25`. Raw results: `scripts/bench/results/{before,after}-loopback-{screen,synthetic}.json` (2026-12-06).
 
 ### Results: real screen (ScreenCaptureKit)
@@ -133,7 +133,7 @@ waited 0.5 ms (median) for the thread to finish the previous frame.
 The loopback does not contain the network between two machines, the app's path from the engine into the WebView
 or the time to the viewer's glass; the next section measures those on one Mac.
 
-## Glass to glass through the app, one Mac (this branch)
+## Glass to glass through the app, one Mac (2.0.2)
 
 ### Method
 
@@ -183,7 +183,7 @@ With the change: 8.9 ms floor, about 7.3 ms in the host's engine (glass to sent,
 from the engine to the WebGL draw call leave about 16 ms (two refreshes) from the draw call to the viewer's glass:
 WebKit's compositing and the window server. That remainder is derived, not measured per stage.
 
-## Changes on this branch
+## Changes in 2.0.2
 
 **Frame rate up to the host display's refresh rate.** The host captures and encodes at up to the display's refresh
 rate (120 Hz ProMotion, 144/240 Hz external displays; 60 when unknown), limited by the quality preset (Quality: 30)
