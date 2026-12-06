@@ -60,7 +60,18 @@ async fn connect_clicks_types_moves_files_and_syncs_the_clipboard() {
         },
         ..HostConfig::default()
     };
-    let service = HostService::start(Identity::ephemeral(), platform, cfg, Arc::new(|_| {}));
+    let viewers = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let seen = viewers.clone();
+    let service = HostService::start(
+        Identity::ephemeral(),
+        platform,
+        cfg,
+        Arc::new(move |e| {
+            if let HostEvent::SessionStarted(s) = e {
+                seen.lock().push(s.viewer_name);
+            }
+        }),
+    );
     let started = Instant::now();
     while service.relay_status().status != RelayState::Online {
         assert!(started.elapsed() < Duration::from_secs(10), "host offline");
@@ -142,6 +153,11 @@ async fn connect_clicks_types_moves_files_and_syncs_the_clipboard() {
     assert_eq!(v["typed"], "Hi 1-x ü");
     assert_eq!(v["clipboard_sent"], "from viewer ✓");
     assert_eq!(v["clipboard_received"], "from host ✓");
+    assert_eq!(
+        *viewers.lock(),
+        [format!("rc-cli on {}", rc_media::device_name())],
+        "the viewer names the real computer, also with --synthetic"
+    );
 
     // files arrived intact on both sides, and the summary's checksums are those of the content
     assert_eq!(

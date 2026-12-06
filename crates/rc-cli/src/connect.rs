@@ -194,7 +194,7 @@ pub async fn connect(a: ConnectArgs) -> ExitCode {
     let clip_on = a.clipboard.is_some() || a.expect_clipboard.is_some();
     let mut o = ViewerOptions::new(&a.relay, &id);
     o.password = a.password.clone();
-    o.name = format!("rc-cli on {}", (crate::platform(true).device_name)());
+    o.name = format!("rc-cli on {}", rc_media::device_name());
     o.direct = !a.no_direct;
     o.decode_mode = if a.native || a.screenshot.is_some() {
         DecodeMode::Native

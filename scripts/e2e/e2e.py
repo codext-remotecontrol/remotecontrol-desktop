@@ -18,6 +18,8 @@ import time
 from pathlib import Path
 
 PROBE_RGB = (0x2A, 0x9D, 0x8F)
+BAR_RGB = (0xE9, 0xC4, 0x6A)
+BAR_SIZE = (120, 60)
 MAX_WIDTH = 1920  # the "balanced" quality preset (crates/rc-engine/src/pipeline.rs)
 
 
@@ -83,7 +85,7 @@ def probe(a):
         pass
     canvas = tk.Canvas(root, width=w, height=h, bg=bg, highlightthickness=0, cursor="crosshair")
     canvas.pack(fill="both", expand=True)
-    bar = canvas.create_rectangle(0, h - 140, 120, h - 80, fill="#e9c46a", outline="")
+    bar = canvas.create_rectangle(0, 0, *BAR_SIZE, fill="#%02x%02x%02x" % BAR_RGB, outline="")
     label = canvas.create_text(w // 2, h // 2, text="rc-e2e probe", fill="white", font=("Helvetica", 32))
     state = {
         "pid": os.getpid(),
@@ -117,8 +119,11 @@ def probe(a):
     pos = [0]
 
     def tick():
-        pos[0] = (pos[0] + 12) % max(w - 120, 1)
-        canvas.coords(bar, pos[0], h - 140, pos[0] + 120, h - 80)
+        # In the window's lower part, above a dock or task bar.
+        cw, ch = canvas.winfo_width(), canvas.winfo_height()
+        pos[0] = (pos[0] + 12) % max(cw - BAR_SIZE[0] - 40, 1)
+        top = int(ch * 0.8)
+        canvas.coords(bar, pos[0], top, pos[0] + BAR_SIZE[0], top + BAR_SIZE[1])
         root.after(16, tick)
 
     def clipboard_text():
@@ -240,17 +245,39 @@ def os_clipboard():
 # ------------------------------------------------------------------------------------------------------ report
 
 
-def picture_share(png):
-    """Share of the picture in the probe's colour: the host's real screen, not a test pattern."""
-    try:
-        from PIL import Image
-    except ImportError:
-        return None
+def near(p, rgb, tol):
+    return abs(p[0] - rgb[0]) <= tol and abs(p[1] - rgb[1]) <= tol and abs(p[2] - rgb[2]) <= tol
+
+
+def picture(png, screen, window):
+    """What the decoded picture shows: the share in the probe's colour (the host's real screen, not a test pattern)
+    and the moving bar in the probe window, which must appear once, whole and in its size (a decoder that loses
+    track of the stream leaves stale copies and smears)."""
+    from PIL import Image
+
     img = Image.open(png).convert("RGB")
-    img.thumbnail((480, 480))
-    px = list(img.getdata())
-    near = sum(1 for p in px if all(abs(p[i] - PROBE_RGB[i]) <= 24 for i in range(3)))
-    return near / max(len(px), 1)
+    w, h = img.size
+    px = img.load()
+    k = w / max(screen[0], 1)
+    wx, wy, ww, wh = window or [0, 0, screen[0], screen[1]]
+    x0, y0 = max(int(wx * k), 0), max(int(wy * k), 0)
+    x1, y1 = min(int((wx + ww) * k), w), min(int((wy + wh) * k), h)
+    probe = bar = 0
+    box = [w, h, -1, -1]
+    for y in range(0, h):
+        inside_y = y0 <= y < y1
+        for x in range(0, w):
+            p = px[x, y]
+            if near(p, PROBE_RGB, 24):
+                probe += 1
+            elif inside_y and x0 <= x < x1 and near(p, BAR_RGB, 32):
+                bar += 1
+                box = [min(box[0], x), min(box[1], y), max(box[2], x), max(box[3], y)]
+    bw, bh = box[2] - box[0] + 1, box[3] - box[1] + 1
+    want = (BAR_SIZE[0] * k, BAR_SIZE[1] * k)
+    area = want[0] * want[1]
+    bar_ok = abs(bw - want[0]) <= 6 and abs(bh - want[1]) <= 6 and 0.85 * area <= bar <= 1.15 * area
+    return {"probe_share": probe / (w * h), "bar_pixels": bar, "bar_box": [bw, bh], "bar_ok": bar_ok}
 
 
 def report(a):
@@ -268,11 +295,12 @@ def report(a):
         screen = h.get("screen") or [0, 0]
         decoded = s.get("decoded")
         size_ok = bool(decoded) and decoded == expected_size(*screen)
-        share = picture_share(vdir / "screen.png") if (vdir / "screen.png").exists() else None
+        pic = picture(vdir / "screen.png", screen, h.get("window")) if (vdir / "screen.png").exists() else {}
+        share = pic.get("probe_share")
         real = share is not None and share >= 0.25
         checks = {
             "connected": bool(s.get("connected")),
-            "picture": size_ok and real,
+            "picture": size_ok and real and pic.get("bar_ok", False),
             "input": ok(hc, "typed", *[k for k in hc if k.startswith("click")]) and any(k.startswith("click") for k in hc),
             "files": ok(hc, "file_from_viewer") and ok(vc, "file_to_host_sent", "file_from_host"),
             "clipboard": ok(hc, "clipboard_to_host", "clipboard_reply") and ok(vc, "clipboard_from_host"),
@@ -282,11 +310,12 @@ def report(a):
         mark = lambda b: "yes" if b else "**no**"
         rows.append(
             f"| {host_os} | {viewer_os} | {mark(checks['connected'])} "
-            f"| {'x'.join(map(str, decoded or ['?']))} of {'x'.join(map(str, screen))}, {round((share or 0) * 100)} % probe {mark(checks['picture'])} "
+            f"| {'x'.join(map(str, decoded or ['?']))} of {'x'.join(map(str, screen))}, {round((share or 0) * 100)} % probe, "
+            f"bar {'x'.join(map(str, pic.get('bar_box', ['?'])))} {mark(checks['picture'])} "
             f"| {s.get('fps', 0):.1f} | {s.get('rtt_ms', 0):.1f} | {s.get('first_frame_ms') or 0:.0f} | {s.get('encoder', '')} "
             f"| {mark(checks['input'])} | {mark(checks['files'])} | {mark(checks['clipboard'])} |"
         )
-        results[pair] = {"ok": bool(all_ok), "checks": checks, "screen": screen, "decoded": decoded, "probe_share": share,
+        results[pair] = {"ok": bool(all_ok), "checks": checks, "screen": screen, "decoded": decoded, "picture": pic,
                          "fps": s.get("fps"), "rtt_ms": s.get("rtt_ms"), "first_frame_ms": s.get("first_frame_ms"),
                          "kbps": s.get("kbps"), "encoder": s.get("encoder"), "frames": s.get("frames"),
                          "host": h.get("checks"), "viewer": v.get("checks")}
