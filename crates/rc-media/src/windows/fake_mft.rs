@@ -1,13 +1,15 @@
 //! An emulated hardware H.264 encoder MFT for tests, since no CI runner has a GPU: the asynchronous contract of
 //! NVENC / Quick Sync / AMF around the synchronous Microsoft encoder. It is locked until `MF_TRANSFORM_ASYNC_UNLOCK`,
-//! asks for input with `METransformNeedInput`, announces output `lag` frames late with `METransformHaveOutput`,
-//! reports a stream change before the first output, refuses (and counts) calls out of turn, provides its own
-//! output samples and can be switched to fail in the ways drivers do.
+//! asks for input with `METransformNeedInput`, announces output `lag` frames late (and, with `delay`, from another
+//! thread after the call returned) with `METransformHaveOutput`, asks for more input only once output was taken,
+//! reports a stream change before the first output, refuses (and counts) calls not backed by an event the client
+//! has read, provides its own output samples and can be switched to fail in the ways drivers do.
 
 use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use ::windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOTIMPL, E_UNEXPECTED, S_OK};
 use ::windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED;
@@ -49,11 +51,12 @@ struct Control {
 pub struct FakeHw {
     ctl: Arc<Control>,
     lag: usize,
+    delay: Duration,
 }
 
 impl FakeHw {
     /// `None` without the Microsoft software encoder.
-    pub fn new(lag: usize) -> Option<Self> {
+    pub fn new(lag: usize, delay: Duration) -> Option<Self> {
         ensure_mf().ok()?;
         if activates(false).ok()?.is_empty() {
             return None;
@@ -65,6 +68,7 @@ impl FakeHw {
                 stream_changes: AtomicU32::new(0),
             }),
             lag,
+            delay,
         })
     }
 
@@ -82,7 +86,7 @@ impl FakeHw {
     }
 
     pub fn opener(&self) -> Opener {
-        let (ctl, lag) = (self.ctl.clone(), self.lag);
+        let (ctl, lag, delay) = (self.ctl.clone(), self.lag, self.delay);
         Box::new(move |cfg| {
             ensure_mf()?;
             let a = activates(false)?
@@ -93,8 +97,8 @@ impl FakeHw {
                 ))?;
             let inner: IMFTransform =
                 unsafe { a.ActivateObject() }.map_err(|e| win_err("ActivateObject", e))?;
-            let mft =
-                FakeMft::create(inner, ctl.clone(), lag).map_err(|e| win_err("fake MFT", e))?;
+            let mft = FakeMft::create(inner, ctl.clone(), lag, delay)
+                .map_err(|e| win_err("fake MFT", e))?;
             MfEncoder::start(mft, Some(a), "emulated hardware MFT".into(), cfg)
         })
     }
@@ -104,7 +108,8 @@ impl FakeHw {
 struct FakeMft {
     ctl: Arc<Control>,
     lag: usize,
-    st: Mutex<State>,
+    delay: Duration,
+    st: Arc<Mutex<State>>,
 }
 
 struct State {
@@ -113,9 +118,11 @@ struct State {
     queue: IMFMediaEventQueue,
     attrs: IMFAttributes,
     streaming: bool,
-    /// Announced and not yet answered.
+    /// Announced and not yet answered, and of these the ones the client has read.
     need: u32,
     have: u32,
+    need_seen: u32,
+    have_seen: u32,
     /// Output of the last inputs, announced `lag` inputs later.
     held: VecDeque<Vec<IMFSample>>,
     ready: VecDeque<IMFSample>,
@@ -163,6 +170,7 @@ impl FakeMft {
         inner: IMFTransform,
         ctl: Arc<Control>,
         lag: usize,
+        delay: Duration,
     ) -> ::windows::core::Result<IMFTransform> {
         unsafe {
             let codec = inner.cast::<ICodecAPI>()?;
@@ -175,7 +183,8 @@ impl FakeMft {
             Ok(Self {
                 ctl,
                 lag,
-                st: Mutex::new(State {
+                delay,
+                st: Arc::new(Mutex::new(State {
                     inner,
                     codec,
                     queue,
@@ -183,13 +192,15 @@ impl FakeMft {
                     streaming: false,
                     need: 0,
                     have: 0,
+                    need_seen: 0,
+                    have_seen: 0,
                     held: VecDeque::new(),
                     ready: VecDeque::new(),
                     changed: false,
                     awaiting_type: false,
                     dead: false,
                     shut: false,
-                }),
+                })),
             }
             .into())
         }
@@ -223,6 +234,17 @@ impl FakeMft {
             ));
         }
         Ok(st)
+    }
+
+    /// The client read `ev`: it may answer it now.
+    fn seen(&self, ev: &IMFMediaEvent) {
+        let ty = unsafe { ev.GetType() }.unwrap_or(0);
+        let mut st = self.st.lock().unwrap();
+        if ty == METransformNeedInput.0 as u32 {
+            st.need_seen += 1;
+        } else if ty == METransformHaveOutput.0 as u32 {
+            st.have_seen += 1;
+        }
     }
 
     fn queue(&self) -> IMFMediaEventQueue {
@@ -435,6 +457,7 @@ impl IMFTransform_Impl for FakeMft_Impl {
             st.held.clear();
             st.ready.clear();
             st.have = 0;
+            st.have_seen = 0;
         } else if emessage == MFT_MESSAGE_NOTIFY_END_STREAMING {
             st.streaming = false;
         }
@@ -449,7 +472,7 @@ impl IMFTransform_Impl for FakeMft_Impl {
         dwflags: u32,
     ) -> ::windows::core::Result<()> {
         let mut st = self.unlocked()?;
-        if st.need == 0 {
+        if st.need_seen == 0 {
             drop(st);
             return Err(self.broken(
                 "ProcessInput without METransformNeedInput",
@@ -457,6 +480,7 @@ impl IMFTransform_Impl for FakeMft_Impl {
             ));
         }
         st.need -= 1;
+        st.need_seen -= 1;
         match self.fault() {
             Fault::FailInput => return Err(Error::from_hresult(DXGI_ERROR_DEVICE_REMOVED)),
             Fault::ErrorEvent => {
@@ -486,7 +510,17 @@ impl IMFTransform_Impl for FakeMft_Impl {
             out.clear();
         }
         st.held.push_back(out);
-        st.release(self.lag);
+        if self.delay.is_zero() {
+            st.release(self.lag);
+        } else {
+            let (state, lag, delay, depth) = (self.st.clone(), self.lag, self.delay, self.depth());
+            std::thread::spawn(move || {
+                std::thread::sleep(delay);
+                let mut st = state.lock().unwrap();
+                st.release(lag);
+                st.top_up(depth);
+            });
+        }
         st.top_up(self.depth());
         Ok(())
     }
@@ -499,7 +533,7 @@ impl IMFTransform_Impl for FakeMft_Impl {
         pdwstatus: *mut u32,
     ) -> ::windows::core::Result<()> {
         let mut st = self.unlocked()?;
-        if st.have == 0 {
+        if st.have_seen == 0 {
             drop(st);
             return Err(self.broken("ProcessOutput without METransformHaveOutput", E_UNEXPECTED));
         }
@@ -507,6 +541,7 @@ impl IMFTransform_Impl for FakeMft_Impl {
             return Err(Error::from_hresult(E_INVALIDARG));
         }
         st.have -= 1;
+        st.have_seen -= 1;
         if self.fault() == Fault::FailOutput {
             return Err(Error::from_hresult(E_FAIL));
         }
@@ -541,7 +576,9 @@ impl IMFMediaEventGenerator_Impl for FakeMft_Impl {
         &self,
         dwflags: MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS,
     ) -> ::windows::core::Result<IMFMediaEvent> {
-        unsafe { self.queue().GetEvent(dwflags.0) }
+        let ev = unsafe { self.queue().GetEvent(dwflags.0) }?;
+        self.seen(&ev);
+        Ok(ev)
     }
 
     fn BeginGetEvent(
@@ -556,7 +593,9 @@ impl IMFMediaEventGenerator_Impl for FakeMft_Impl {
     }
 
     fn EndGetEvent(&self, presult: Ref<IMFAsyncResult>) -> ::windows::core::Result<IMFMediaEvent> {
-        unsafe { self.queue().EndGetEvent(presult.as_ref()) }
+        let ev = unsafe { self.queue().EndGetEvent(presult.as_ref()) }?;
+        self.seen(&ev);
+        Ok(ev)
     }
 
     fn QueueEvent(
