@@ -92,6 +92,43 @@ jobs:
           path: stress-logs
           retention-days: 7
 
+  vtprobe:
+    name: Which encoding pattern crashes the VideoToolbox service (macos-15, ${{ matrix.n }})
+    if: contains(github.event.head_commit.message, '[vtprobe]')
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3]
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          cargo build -p rc-media --example vt_crash_probe --locked
+          cargo test -p rc-media --lib --locked --no-run --message-format=json \
+            | jq -r 'select(.profile.test == true and .executable != null) | .executable' > bin.txt
+      - name: Probe
+        run: |
+          p=target/debug/examples/vt_crash_probe
+          bin=$(head -1 bin.txt)
+          dir=~/Library/Logs/DiagnosticReports
+          crashes() { sleep 3; echo "== $1: $(find $dir -name 'VTEncoderXPCService*' -newer marker | wc -l | tr -d ' ') service crashes in 3 runs"; }
+          t() { touch marker; for k in 1 2 3; do "$bin" --exact macos::vt::tests::roundtrip_through_openh264_decoder > /dev/null 2>&1 || echo "  test failed"; done; crashes "test roundtrip_through_openh264_decoder"; }
+          pr() { touch marker; for k in 1 2 3; do env DECODE=1 PAUSE_MS=0 "$p" 1280 720 40 $1 > /dev/null 2>&1 || echo "  probe failed"; done; crashes "probe 1280x720 forced [$1]"; }
+          t
+          pr 20,21,33
+          pr ""
+          pr 20
+          pr 20,21
+          pr 33
+          t
+          pr 20,21,33
+          pr ""
+
   vt:
     name: rc-media tests 300 times with stack samples on a hang (macos-15, ${{ matrix.n }})
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[vt]')
