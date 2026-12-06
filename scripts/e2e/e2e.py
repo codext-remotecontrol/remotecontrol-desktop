@@ -280,6 +280,22 @@ def picture(png, screen, window):
     return {"probe_share": probe / (w * h), "bar_pixels": bar, "bar_box": [bw, bh], "bar_ok": bar_ok}
 
 
+def screen_bar(a):
+    import tempfile
+    from PIL import ImageGrab
+
+    p = read_json(a.probe)
+    tmp = os.path.join(tempfile.gettempdir(), "rc-e2e-grab.png")
+    boxes = []
+    for _ in range(a.n):
+        img = ImageGrab.grab()
+        img.save(tmp)
+        pic = picture(tmp, [img.size[0], img.size[1]], p.get("window"))
+        boxes.append((tuple(pic["bar_box"]), pic["bar_pixels"]))
+        time.sleep(0.05)
+    print(f"GDI screen grabs {img.size}: bar boxes {boxes}")
+
+
 def report(a):
     root = Path(a.dir)
     pairs = sorted(a.pairs.split())
@@ -358,13 +374,16 @@ def main():
         p.add_argument("--clip-to-viewer", default=os.environ.get("CLIP_TO_VIEWER", ""))
         p.add_argument("--min-frames", type=int, default=300)
         p.add_argument("--os-clipboard", action="store_true")
+    p = sub.add_parser("screen-bar")
+    p.add_argument("--probe", required=True)
+    p.add_argument("--n", type=int, default=12)
     p = sub.add_parser("report")
     p.add_argument("--dir", required=True)
     p.add_argument("--pairs", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--relay", default="")
     a = ap.parse_args()
-    return {"probe": probe, "check-host": check_host, "check-viewer": check_viewer, "report": report}[a.cmd](a) or 0
+    return {"probe": probe, "check-host": check_host, "check-viewer": check_viewer, "screen-bar": screen_bar, "report": report}[a.cmd](a) or 0
 
 
 if __name__ == "__main__":
