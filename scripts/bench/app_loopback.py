@@ -50,10 +50,10 @@ def start_host(binary, port):
     return p, line[1], line[2]
 
 
-def run_app(binary, host_id, password):
+def run_app(binary, host_id, password, log=None):
     env = dict(os.environ, RC_BENCH_CONNECT=f"{host_id} {password}", RC_BENCH_WINDOW=",".join(map(str, VIEWER)))
-    return subprocess.Popen([binary, "--background"], env=env, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
+    err = open(log, "w") if log else subprocess.DEVNULL
+    return subprocess.Popen([binary, "--background"], env=env, stdout=subprocess.DEVNULL, stderr=err)
 
 
 def stop(p):
@@ -91,6 +91,7 @@ def main():
     ap.add_argument("--rect", help="the clock's barcode inside the viewer window: x,y,w,h points")
     ap.add_argument("--out", help="output path with {name}")
     ap.add_argument("--note", default="")
+    ap.add_argument("--app-log", help="app's stderr per run, path with {name} and {round}")
     a = ap.parse_args()
     versions = [v.split("=", 1) for v in a.versions]
     write_settings(a.port)
@@ -107,7 +108,8 @@ def main():
         for i in range(a.rounds):
             for name, binary in versions:
                 load = os.getloadavg()[0]
-                app = run_app(binary, host_id, password)
+                log = a.app_log.format(name=name, round=i + 1) if a.app_log else None
+                app = run_app(binary, host_id, password, log)
                 time.sleep(a.settle)
                 r = measure(a.rect, a.seconds, name)
                 stop(app)
@@ -138,10 +140,10 @@ def main():
             "method": f"scripts/bench/app_loopback.py, {a.rounds} interleaved rounds of {a.seconds} s",
             "note": a.note,
             "summary": {
-                "median_ms": statistics.median(meds),
+                "median_ms": round(statistics.median(meds), 2),
                 "run_medians_min_ms": min(meds),
                 "run_medians_max_ms": max(meds),
-                "p95_ms_median": statistics.median(r["p95_ms"] for r in rs),
+                "p95_ms_median": round(statistics.median(r["p95_ms"] for r in rs), 2),
                 "fps_shown_median": statistics.median(r["fps_shown"] for r in rs),
             },
             "runs": rs,

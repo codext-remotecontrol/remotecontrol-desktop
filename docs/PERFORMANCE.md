@@ -1,9 +1,9 @@
 # Performance: frame rate and glass-to-glass latency
 
 How fast a picture change on the host reaches the viewer, how many frames per second arrive, and where the time
-goes. Two kinds of measurement: glass to glass on two Macs (RemoteControl 2.0.1, RustDesk, AnyDesk) and a loopback
-of the video pipeline on one Mac (this branch, before and after its latency changes). Numbers only; what was not
-measured is listed at the end.
+goes. Three kinds of measurement: glass to glass on two Macs (RemoteControl 2.0.1, RustDesk, AnyDesk), glass to
+glass through the desktop app on one Mac, and a loopback of the engine's video pipeline on one Mac (both this
+branch, before and after its latency changes). Numbers only; what was not measured is listed at the end.
 
 ## Glass to glass, two Macs (2026-12-06)
 
@@ -131,7 +131,57 @@ waited 0.5 ms (median) for the thread to finish the previous frame.
 - **Decoding** with OpenH264 takes 1.3 ms after the change. The app decodes with WebCodecs instead (see below).
 
 The loopback does not contain the network between two machines, the app's path from the engine into the WebView
-(IPC, WebCodecs decoding, drawing on `requestAnimationFrame`) or the time to the viewer's glass; see "Not measured".
+or the time to the viewer's glass; the next section measures those on one Mac.
+
+## Glass to glass through the app, one Mac (this branch)
+
+### Method
+
+Clock, host and viewer app on the same Mac and display. `scripts/bench/clock.swift --window 560x260 --origin 0,40`
+shows the clock in a floating window at the top left. The host is the loopback bench in host-only mode
+(`loopback --serve 47800`: local relay, real screen capture and encoder, input from the viewer ignored). The viewer
+is a release build of the desktop app with `--features bench` (own identifier next to the installed app; it
+connects on start, see `apps/desktop/src-tauri/src/bench.rs`) with its session window at (580, 40), 932 x 640
+points, above other windows, over the direct link on 127.0.0.1. The window shows this Mac's screen, so the clock
+appears inside it; `glass.swift` reads the barcode there (`bench.py run --host local --rect 584,98,290,72`).
+Latency = when a clock frame showed up in the viewer window minus when it was due on the glass, as in the two-Mac
+method; the floor of the method on this Mac (clock read directly) is 8.9 ms (`results/floor-one-mac.json`).
+
+`scripts/bench/app_loopback.py` ran the two app builds alternately, 4 rounds each: start the app, wait 6 s, read for
+20 s, quit the app. Same machine as the loopback (display 1800 x 1169 points, 120 Hz), Balanced, frame rate Max,
+1920 x 1246 video at up to 120 fps, WebCodecs decoding in the app. 1 minute load average 5.2-6.7.
+
+*Before* = `673f1e3` (frames drawn with `drawImage` on a 2D canvas on `requestAnimationFrame`). *After* = this
+change (frames drawn with WebGL2 on the decoder's output). Raw results:
+`scripts/bench/results/{before,after}-app-loopback.json` (2026-12-06).
+
+### Results
+
+| | median ms | range of run medians | p95 ms (median of runs) | fps shown |
+|---|---:|---:|---:|---:|
+| before: 2D canvas, `requestAnimationFrame` | 42.15 | 42.0-42.3 | 42.45 | 100.4 |
+| after: WebGL2, drawn on decoder output | **33.85** | 33.7-34.0 | 34.2 | 97.0 |
+| floor (clock read directly) | 8.9 | | 9.2 | 118.4 |
+
+### Where the time goes in the app
+
+From a diagnostic build (timestamps in the WebView, not part of the branch), 2026-12-06, medians over 3 s windows:
+
+- Engine to JavaScript (Tauri channel, raw bytes, no base64 or JSON; payloads above 1 KB go through Tauri's fetch
+  path): -0.2 to 0.1 ms between the engine's wall clock and the page's, i.e. not measurable at the page clock's
+  resolution. Left unchanged.
+- WebCodecs decoding (submitted to output callback): 2 ms.
+- Waiting for `requestAnimationFrame` after decoding: 3-4 ms. Drawing on the decoder's output instead brought the
+  time from engine to draw call from 5.5 to 1.9 ms, but the glass-to-glass median stayed at 42.1 ms with the 2D
+  canvas: WebKit shows a canvas change at its next rendering update either way.
+- 2D canvas versus WebGL2: with WebGL2 the same frames reached the glass one refresh (8.3 ms) sooner (single runs:
+  2D 42.0-42.3 ms, WebGL2 33.9 ms). Decoding in the engine (OpenH264, I420 over IPC, WebGL2) gave 34.1 ms.
+- WebGL2 on `requestAnimationFrame` versus on decoder output, alternating single runs of 15 s: 34.0 / 41.7 / 34.0 ms
+  versus 33.8 / 33.8 / 33.8 ms (one rAF run landed a refresh later); kept on decoder output.
+
+With the change: 8.9 ms floor, about 7.3 ms in the host's engine (glass to sent, loopback above) and about 1.9 ms
+from the engine to the WebGL draw call leave about 16 ms (two refreshes) from the draw call to the viewer's glass:
+WebKit's compositing and the window server. That remainder is derived, not measured per stage.
 
 ## Changes on this branch
 
@@ -144,7 +194,12 @@ the frame rate (12 frames at 60 fps). Session windows on macOS render at the dis
 otherwise limits pages to about 60 fps). Measured: 120 fps decoded with the test pattern, 106-107 fps with the
 screen and the motion window (loopback above); not measured on two machines.
 
-**Latency (measured in the loopback above):**
+**Latency in the app (measured glass to glass on one Mac, above):** WebCodecs frames are drawn with WebGL2
+(`texImage2D` of the `VideoFrame`, `FrameRenderer`) instead of `drawImage` on a 2D canvas, and right on the
+decoder's output instead of on the next `requestAnimationFrame`: 42.15 to 33.85 ms. A 2D canvas remains the
+fallback without WebGL2; if WebGL can't take a `VideoFrame` the session switches to decoding in the engine.
+
+**Latency in the engine (measured in the loopback above):**
 
 - Capture, encoder and decoder threads and ScreenCaptureKit's queue run at user-interactive QoS on macOS (above
   normal priority on Windows). On Apple Silicon default-QoS threads may run on efficiency cores. Decode 1.70 to
@@ -172,10 +227,10 @@ after decoding (native), and has no jitter buffer; WebCodecs is configured with 
 - **The branch was not re-measured glass to glass on two machines**, neither alone nor against RustDesk or
   AnyDesk: the second Mac (the viewer above) is away for repair. The two-Mac numbers above are RemoteControl
   2.0.1, RustDesk and AnyDesk only.
-- The app's viewer path (engine to WebView over Tauri IPC, WebCodecs decoding, drawing on
-  `requestAnimationFrame`, compositing): the loopback ends at the decoded frame and uses OpenH264. Whether drawing
-  on the decoder's output instead of on `requestAnimationFrame` gains a refresh in WebKit was not measured, so the
-  viewer still draws on `requestAnimationFrame`.
+- The app path was measured on one Mac only (host and viewer share the CPU, GPU and display; no network). The
+  WebView stages are from a diagnostic build; the time from the draw call to the glass is derived.
+- Windows (WebView2) and Linux (WebKitGTK) viewers: the WebGL2 renderer was neither run nor measured there (the
+  frontend tests and build pass; the fallbacks are the same as on macOS).
 - Network: the loopback link is 127.0.0.1 (0.1 ms); Wi-Fi, the relay and the flow control's behaviour on them are
   not in it.
 - Windows and Linux: the latency changes compile and pass the tests there (CI); no latency was measured on them.
@@ -216,3 +271,21 @@ python3 scripts/bench/loopback_ab.py before=/tmp/lb-before after=/tmp/lb-after -
 ```
 
 A single run: `target/release/examples/loopback --seconds 20 [--synthetic] [--quality speed|balanced|quality]`.
+
+App glass to glass (one Mac; Screen Recording permission for the terminal; the clock and the session window cover
+the top of the screen for every run):
+
+```
+cargo build --release -p rc-engine --example loopback
+(cd apps/desktop && pnpm build)
+TAURI_CONFIG='{"identifier":"de.codext.remotecontrol.bench"}' \
+  cargo build --release -p remotecontrol --features bench,tauri/custom-protocol && cp target/release/remotecontrol /tmp/app-after
+# the same on the commit to compare with, copied to /tmp/app-before
+swiftc -O scripts/bench/clock.swift -o /tmp/clock
+python3 scripts/bench/app_loopback.py before=/tmp/app-before after=/tmp/app-after --rounds 4 --seconds 20 \
+  --host-bin target/release/examples/loopback --clock /tmp/clock --rect 584,98,290,72 \
+  --out "scripts/bench/results/{name}-app-loopback.json"
+```
+
+Without `--rect` the runner only shows the layout; the rect is where the clock's barcode appears inside the session
+window and depends on the display's size in points.
