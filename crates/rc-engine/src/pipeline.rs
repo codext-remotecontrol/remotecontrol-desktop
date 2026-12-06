@@ -4,6 +4,10 @@
 //! Flow control: at most `clamp(ceil(srtt * fps) + 1, 3, 12)` frames are unacknowledged, and the unacknowledged
 //! bytes stay below 1.5 x delivery rate x min RTT (two frames may always be in flight), so a slow uplink never
 //! builds a queue. While the window is full nothing is captured; encoded frames are never dropped.
+//!
+//! Frame rate: up to the display's refresh rate (120 Hz ProMotion, 144/240 Hz gaming displays), limited by the
+//! preset and the viewer. Above [`BASE_FPS`] only while the link keeps up: a bitrate back-off paces the stream at
+//! [`BASE_FPS`] for [`HIGH_FPS_HOLD`].
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -30,6 +34,11 @@ const BASE_STALE: Duration = Duration::from_secs(10);
 const ACK_TIMEOUT: Duration = Duration::from_secs(5);
 const START_BITRATE: u32 = 4_000_000;
 const MIN_BITRATE: u32 = 300_000;
+/// Frame rate when the display's refresh rate is unknown, and while the link does not keep up with more.
+pub(crate) const BASE_FPS: u32 = 60;
+pub(crate) const MAX_FPS: u32 = 240;
+/// How long a bitrate back-off keeps the frame rate at [`BASE_FPS`].
+const HIGH_FPS_HOLD: Duration = Duration::from_secs(10);
 /// How long the screen may stay unchanged before a requested key frame forces a fresh capture.
 const KEY_REFRESH_AFTER: Duration = Duration::from_millis(150);
 
@@ -37,8 +46,26 @@ const KEY_REFRESH_AFTER: Duration = Duration::from_millis(150);
 pub(crate) struct Preset {
     /// 0 = native.
     pub max_width: u32,
+    /// Upper limit; the display's refresh rate and the viewer may set a lower one.
     pub fps: u32,
+    /// At up to [`BASE_FPS`]; 1.5 x above.
     pub max_bitrate: u32,
+}
+
+/// Frame rate to capture and encode at: the preset's limit, the viewer's (0 = none) and the display's refresh rate
+/// ([`BASE_FPS`] when unknown).
+pub(crate) fn target_fps(preset_fps: u32, viewer_max: u32, refresh: Option<u32>) -> u32 {
+    let viewer = if viewer_max == 0 { MAX_FPS } else { viewer_max };
+    preset_fps
+        .min(viewer)
+        .min(refresh.unwrap_or(BASE_FPS))
+        .clamp(1, MAX_FPS)
+}
+
+/// Bitrate limit of `q` at `fps`.
+pub(crate) fn max_bitrate(q: Quality, fps: u32) -> u32 {
+    let max = preset(q).max_bitrate;
+    if fps > BASE_FPS { max / 2 * 3 } else { max }
 }
 
 /// Errors that retrying will not fix (no permission, unsupported session such as Wayland).
@@ -117,12 +144,12 @@ pub(crate) fn preset(q: Quality) -> Preset {
     match q {
         Quality::Speed => Preset {
             max_width: 1600,
-            fps: 60,
+            fps: MAX_FPS,
             max_bitrate: 8_000_000,
         },
         Quality::Balanced => Preset {
             max_width: 1920,
-            fps: 60,
+            fps: MAX_FPS,
             max_bitrate: 16_000_000,
         },
         Quality::Quality => Preset {
@@ -191,6 +218,8 @@ struct State {
     /// Waiting for the window to drain to take a clean sample.
     probing: bool,
     fps: u32,
+    /// Frames are paced at [`BASE_FPS`] until then (the link did not keep up).
+    slow_until: Option<Instant>,
     stats: PipelineStats,
 }
 
@@ -210,6 +239,12 @@ impl State {
     fn base_delay(&self) -> Option<Duration> {
         self.base.map(|(b, _)| b)
     }
+
+    /// Shortest time between two frames right now.
+    fn frame_interval(&self, now: Instant) -> Option<Duration> {
+        (self.fps > BASE_FPS && self.slow_until.is_some_and(|t| t > now))
+            .then(|| Duration::from_secs(1) / BASE_FPS)
+    }
 }
 
 /// Counters for tests and diagnostics.
@@ -222,6 +257,10 @@ pub struct PipelineStats {
     /// Current limits (frames, bytes; 0 = no byte limit yet).
     pub window_frames: usize,
     pub window_bytes: usize,
+    /// Frame rate the capture and encoder run at.
+    pub fps: u32,
+    /// Frames are paced at [`BASE_FPS`] because the link did not keep up.
+    pub paced: bool,
 }
 
 /// Shared between the session task and the capture thread.
@@ -252,7 +291,8 @@ impl Pipeline {
                 rates: VecDeque::new(),
                 base: None,
                 probing: false,
-                fps: preset(quality).fps,
+                fps: BASE_FPS.min(preset(quality).fps),
+                slow_until: None,
                 stats: PipelineStats::default(),
             }),
             cv: Condvar::new(),
@@ -284,7 +324,7 @@ impl Pipeline {
         if s.quality != q || s.max_fps != max_fps {
             s.quality = q;
             s.max_fps = max_fps;
-            s.bitrate = s.bitrate.min(preset(q).max_bitrate);
+            s.bitrate = s.bitrate.min(max_bitrate(q, s.fps));
             s.reconfigure = true;
         }
         self.cv.notify_all();
@@ -366,11 +406,17 @@ impl Pipeline {
     }
 
     pub fn max_bitrate(&self) -> u32 {
-        preset(self.state.lock().quality).max_bitrate
+        let s = self.state.lock();
+        max_bitrate(s.quality, s.fps)
     }
 
+    /// A lower rate than before is a back-off: frame rates above [`BASE_FPS`] pause for [`HIGH_FPS_HOLD`].
     pub fn set_bitrate(&self, bps: u32) {
-        self.state.lock().bitrate = bps;
+        let mut s = self.state.lock();
+        if bps < s.bitrate {
+            s.slow_until = Some(Instant::now() + HIGH_FPS_HOLD);
+        }
+        s.bitrate = bps;
     }
 
     /// Bytes sent and time spent with a full window since the last call.
@@ -417,6 +463,7 @@ impl Pipeline {
         let mut unchanged_since: Option<Instant> = None;
         let mut startup = Some(Startup::new());
         let mut warm: Option<WarmEncoder> = None;
+        let mut last_frame: Option<Instant> = None;
         loop {
             // Wait for room in the window.
             let (reconfigure, display, quality, max_fps, bitrate) = {
@@ -459,12 +506,13 @@ impl Pipeline {
 
             if reconfigure || cap.is_none() {
                 let p = preset(quality);
-                fps = if max_fps > 0 {
-                    p.fps.min(max_fps).max(1)
-                } else {
-                    p.fps
-                };
-                self.state.lock().fps = fps;
+                fps = target_fps(p.fps, max_fps, (platform.refresh_rate)(display));
+                {
+                    let mut s = self.state.lock();
+                    s.fps = fps;
+                    s.stats.fps = fps;
+                    s.bitrate = s.bitrate.min(max_bitrate(quality, fps));
+                }
                 cap = None;
                 enc = None;
                 let size = (platform.displays)()
@@ -528,6 +576,11 @@ impl Pipeline {
             let Some(capturer) = cap.as_mut() else {
                 continue;
             };
+            if let Some(last) = last_frame
+                && !self.pace(last)
+            {
+                return;
+            }
 
             let frame_timeout = Duration::from_millis(100);
             let captured = match capturer.next(frame_timeout) {
@@ -543,6 +596,7 @@ impl Pipeline {
             let frame = match captured {
                 Captured::Frame(f) => {
                     unchanged_since = None;
+                    last_frame = Some(Instant::now());
                     if let Some(st) = startup.as_mut() {
                         st.first_capture.get_or_insert(st.at.elapsed());
                     }
@@ -682,6 +736,25 @@ impl Pipeline {
         }
     }
 
+    /// Waits until the next frame is due after one taken at `last`. False when stopped.
+    fn pace(&self, last: Instant) -> bool {
+        let mut s = self.state.lock();
+        loop {
+            if s.stop {
+                return false;
+            }
+            let now = Instant::now();
+            let interval = s.frame_interval(now);
+            s.stats.paced = interval.is_some();
+            match interval.map(|i| last + i).filter(|due| *due > now) {
+                Some(due) => {
+                    self.cv.wait_until(&mut s, due);
+                }
+                None => return true,
+            }
+        }
+    }
+
     fn sleep_unless_stopped(&self, d: Duration) {
         let mut s = self.state.lock();
         if !s.stop {
@@ -812,7 +885,7 @@ mod tests {
             preset(Quality::Speed),
             Preset {
                 max_width: 1600,
-                fps: 60,
+                fps: 240,
                 max_bitrate: 8_000_000
             }
         );
@@ -820,7 +893,7 @@ mod tests {
             preset(Quality::Balanced),
             Preset {
                 max_width: 1920,
-                fps: 60,
+                fps: 240,
                 max_bitrate: 16_000_000
             }
         );
@@ -831,6 +904,53 @@ mod tests {
                 fps: 30,
                 max_bitrate: 30_000_000
             }
+        );
+    }
+
+    #[test]
+    fn frame_rate_follows_display_preset_and_viewer() {
+        let balanced = preset(Quality::Balanced).fps;
+        let quality = preset(Quality::Quality).fps;
+        assert_eq!(target_fps(balanced, 0, Some(120)), 120, "ProMotion");
+        assert_eq!(target_fps(balanced, 0, Some(240)), 240);
+        assert_eq!(target_fps(balanced, 0, Some(360)), 240, "capped");
+        assert_eq!(target_fps(balanced, 0, None), 60, "unknown display");
+        assert_eq!(target_fps(balanced, 0, Some(50)), 50);
+        assert_eq!(target_fps(balanced, 60, Some(144)), 60, "viewer limit");
+        assert_eq!(target_fps(balanced, 144, Some(120)), 120);
+        assert_eq!(target_fps(quality, 0, Some(120)), 30);
+        assert_eq!(target_fps(quality, 15, Some(120)), 15);
+        assert_eq!(max_bitrate(Quality::Balanced, 60), 16_000_000);
+        assert_eq!(max_bitrate(Quality::Balanced, 120), 24_000_000);
+    }
+
+    #[test]
+    fn a_back_off_paces_high_frame_rates() {
+        let p = Pipeline::new(1, Quality::Balanced, Arc::default());
+        let now = Instant::now();
+        p.state.lock().fps = 120;
+        assert_eq!(p.state.lock().frame_interval(now), None);
+        p.set_bitrate(8_000_000);
+        assert_eq!(
+            p.state.lock().frame_interval(now),
+            None,
+            "raising is no back-off"
+        );
+        p.set_bitrate(6_000_000);
+        let interval = p.state.lock().frame_interval(Instant::now());
+        assert_eq!(interval, Some(Duration::from_secs(1) / 60));
+        assert_eq!(
+            p.state
+                .lock()
+                .frame_interval(Instant::now() + HIGH_FPS_HOLD),
+            None,
+            "tried again later"
+        );
+        p.state.lock().fps = 60;
+        assert_eq!(
+            p.state.lock().frame_interval(Instant::now()),
+            None,
+            "60 fps is never paced"
         );
     }
 

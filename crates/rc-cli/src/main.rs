@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! rc-cli host [--synthetic] [--relay URL] [--password PW] [--data DIR]
-//! rc-cli connect <id> [--password PW] [--relay URL] [--frames N] [--synthetic]
+//! rc-cli connect <id> [--password PW] [--relay URL] [--frames N] [--fps N] [--synthetic]
 //! rc-cli relay-check [--relay URL]
 //! ```
 
@@ -78,6 +78,9 @@ enum Cmd {
         data: Option<PathBuf>,
         #[arg(long, value_parser = ["speed", "balanced", "quality"], default_value = "balanced")]
         quality: String,
+        /// Highest frame rate to ask for (0 = up to the host display's refresh rate).
+        #[arg(long, default_value_t = 0)]
+        fps: u32,
     },
     /// Check that a relay answers.
     RelayCheck {
@@ -120,6 +123,7 @@ async fn main() -> ExitCode {
             timeout,
             data,
             quality,
+            fps,
         } => {
             let quality = match quality.as_str() {
                 "speed" => Quality::Speed,
@@ -137,6 +141,7 @@ async fn main() -> ExitCode {
                 timeout,
                 data,
                 quality,
+                fps,
             };
             connect(opts).await
         }
@@ -251,6 +256,7 @@ struct ConnectArgs {
     timeout: u64,
     data: Option<PathBuf>,
     quality: Quality,
+    fps: u32,
 }
 
 async fn connect(a: ConnectArgs) -> ExitCode {
@@ -269,6 +275,7 @@ async fn connect(a: ConnectArgs) -> ExitCode {
     };
     o.clipboard_sync = !a.synthetic;
     o.quality = a.quality;
+    o.max_fps = a.fps;
     o.reconnect = false;
     if let Some(dir) = &a.data {
         o.known_hosts = KnownHosts::load(dir);

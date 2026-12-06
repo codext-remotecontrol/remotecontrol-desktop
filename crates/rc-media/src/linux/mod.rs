@@ -107,6 +107,11 @@ pub fn open_capturer(opts: &CaptureOptions) -> Result<Box<dyn Capturer>> {
     Ok(Box::new(capture::X11Capturer::new(opts)?))
 }
 
+pub fn refresh_rate(display: u32) -> Option<u32> {
+    let (conn, screen) = connect().ok()?;
+    display::refresh_rate(&conn, screen, display)
+}
+
 pub fn open_encoder(cfg: &EncoderConfig) -> Result<Box<dyn VideoEncoder>> {
     #[cfg(feature = "openh264")]
     {

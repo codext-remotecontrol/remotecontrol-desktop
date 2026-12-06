@@ -14,6 +14,7 @@
   The timestamp is taken in the requestAnimationFrame callback that draws it.
 
   ?motion=1 also scrolls a full-width pattern below the barcode (encoder load like scrolling or video).
+  ?render=webgl draws with WebGL instead of a 2D canvas (to compare the browser's paths to the glass).
 -->
 <style>
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; cursor: none; }
@@ -27,9 +28,11 @@
 <script>
 const CELLS = 44
 const X0 = 0.04, X1 = 0.96, RULER = [0.30, 0.36], DATA = [0.36, 0.54]
-const motion = new URLSearchParams(location.search).get('motion') === '1'
+const params = new URLSearchParams(location.search)
+const motion = params.get('motion') === '1'
 const canvas = document.getElementById('c')
-const ctx = canvas.getContext('2d', { alpha: false })
+const gl = params.get('render') === 'webgl' ? canvas.getContext('webgl', { alpha: false, antialias: false }) : null
+const ctx = gl ? null : canvas.getContext('2d', { alpha: false })
 const fpsEl = document.getElementById('fps')
 let frame = 0, count = 0, since = performance.now()
 
@@ -52,23 +55,34 @@ function bits(ms) {
   return out
 }
 
+function rect(x, y, w, h, white) {
+  if (gl) {
+    gl.enable(gl.SCISSOR_TEST)
+    gl.scissor(x, canvas.height - y - h, w, h)
+    gl.clearColor(white, white, white, 1)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+  } else {
+    ctx.fillStyle = white ? '#fff' : '#000'
+    ctx.fillRect(x, y, w, h)
+  }
+}
+
 function draw() {
   const ms = Date.now()
   const w = canvas.width, h = canvas.height
-  ctx.fillStyle = '#000'
-  ctx.fillRect(0, 0, w, h)
+  rect(0, 0, w, h, 0)
   const x0 = w * X0, cw = (w * (X1 - X0)) / CELLS
-  const cell = (i, y0, y1, on) => {
-    ctx.fillStyle = on ? '#fff' : '#000'
-    ctx.fillRect(Math.round(x0 + i * cw), Math.round(h * y0), Math.round(x0 + (i + 1) * cw) - Math.round(x0 + i * cw), Math.round(h * (y1 - y0)))
-  }
+  const cell = (i, y0, y1, on) =>
+    rect(Math.round(x0 + i * cw), Math.round(h * y0), Math.round(x0 + (i + 1) * cw) - Math.round(x0 + i * cw), Math.round(h * (y1 - y0)), on ? 1 : 0)
   for (let i = 0; i < CELLS; i++) cell(i, RULER[0], RULER[1], i % 2 === 0)
   const b = bits(ms)
   for (let i = 0; i < CELLS; i++) cell(i, DATA[0], DATA[1], b[i] === 1)
-  ctx.fillStyle = '#fff'
-  ctx.font = `${Math.round(h * 0.05)}px ui-monospace, monospace`
-  ctx.fillText(String(ms), x0, h * 0.26)
-  if (motion) {
+  if (ctx) {
+    ctx.fillStyle = '#fff'
+    ctx.font = `${Math.round(h * 0.05)}px ui-monospace, monospace`
+    ctx.fillText(String(ms), x0, h * 0.26)
+  }
+  if (motion && ctx) {
     const y0 = h * 0.6, band = h * 0.38, step = Math.round(w / 64)
     const shift = (frame * 6) % (step * 2)
     for (let x = -step * 2 + shift; x < w; x += step * 2) {

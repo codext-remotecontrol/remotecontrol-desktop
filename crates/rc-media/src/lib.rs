@@ -221,6 +221,11 @@ pub fn open_capturer(opts: &CaptureOptions) -> Result<Box<dyn Capturer>> {
     platform::open_capturer(opts)
 }
 
+/// Refresh rate of a display in Hz (0 = the primary display), if the system reports one.
+pub fn refresh_rate(display: u32) -> Option<u32> {
+    platform::refresh_rate(display).filter(|hz| (1..=1000).contains(hz))
+}
+
 /// Hardware encoder when `cfg.hardware` and available, otherwise OpenH264.
 pub fn open_encoder(cfg: &EncoderConfig) -> Result<Box<dyn VideoEncoder>> {
     platform::open_encoder(cfg)

@@ -41,6 +41,8 @@ type EncoderFactory = Arc<dyn Fn(&EncoderConfig) -> MResult<Box<dyn VideoEncoder
 #[derive(Clone)]
 pub struct Platform {
     pub displays: Factory<Vec<DisplayInfo>>,
+    /// Refresh rate of a display in Hz (0 = primary), when known.
+    pub refresh_rate: Arc<dyn Fn(u32) -> Option<u32> + Send + Sync>,
     pub open_capturer: CapturerFactory,
     pub open_encoder: EncoderFactory,
     pub open_decoder: Factory<Box<dyn VideoDecoder>>,
@@ -63,6 +65,7 @@ impl Platform {
     pub fn system() -> Self {
         Self {
             displays: Arc::new(rc_media::displays),
+            refresh_rate: Arc::new(rc_media::refresh_rate),
             open_capturer: Arc::new(rc_media::open_capturer),
             open_encoder: Arc::new(rc_media::open_encoder),
             open_decoder: Arc::new(rc_media::open_decoder),
@@ -96,8 +99,10 @@ impl Platform {
         let captured = handles.frames_captured.clone();
         let injector = handles.input.clone();
         let name = opts.device_name.clone();
+        let refresh = opts.refresh_rate;
         let platform = Self {
             displays: Arc::new(move || Ok(displays.clone())),
+            refresh_rate: Arc::new(move |_| refresh),
             open_capturer: Arc::new(move |o: &CaptureOptions| {
                 if let Some(msg) = unsupported {
                     return Err(MediaError::Unsupported(msg));
@@ -171,6 +176,8 @@ pub struct SyntheticOptions {
     /// Pad every encoded frame to at least this many bytes (0 = tiny frames).
     pub frame_bytes: usize,
     pub device_name: String,
+    /// What the displays report as their refresh rate.
+    pub refresh_rate: Option<u32>,
 }
 
 impl Default for SyntheticOptions {
@@ -181,6 +188,7 @@ impl Default for SyntheticOptions {
             capture_unsupported: None,
             frame_bytes: 0,
             device_name: "Synthetic".into(),
+            refresh_rate: None,
         }
     }
 }
