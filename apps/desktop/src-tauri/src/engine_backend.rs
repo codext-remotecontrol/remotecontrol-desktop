@@ -187,13 +187,8 @@ impl EngineBackend {
 
         let (tx, rx) = mpsc::unbounded_channel();
         let host_tx = tx.clone();
-        let cfg = host_config(
-            &settings,
-            secrets.get(secrets::PERMANENT_PASSWORD),
-            secrets
-                .get(secrets::SECOND_FACTOR)
-                .and_then(|s| crate::second_factor::decode(&s)),
-        );
+        let (password, second_factor) = unattended_secrets(&secrets);
+        let cfg = host_config(&settings, password, second_factor);
         let host = engine::HostService::start(
             identity,
             engine::Platform::system(),
@@ -220,6 +215,39 @@ impl EngineBackend {
         inner.save_settings();
         tokio::spawn(event_loop(Arc::downgrade(&inner), rx));
         Ok(Self { inner })
+    }
+}
+
+fn unattended_secrets(secrets: &Secrets) -> (Option<String>, Option<Vec<u8>>) {
+    unattended(
+        secrets.get(secrets::PERMANENT_PASSWORD),
+        secrets.read(secrets::SECOND_FACTOR),
+    )
+}
+
+/// A stored authenticator secret that can't be read (keychain access denied, damaged entry) keeps the permanent
+/// password from working on its own: unattended access stays off until the secret is readable again.
+fn unattended(
+    password: Option<String>,
+    second_factor: Result<Option<String>, String>,
+) -> (Option<String>, Option<Vec<u8>>) {
+    match second_factor {
+        Ok(None) => (password, None),
+        Ok(Some(stored)) => match crate::second_factor::decode(&stored) {
+            Some(key) => (password, Some(key)),
+            None => {
+                tracing::warn!(
+                    "authenticator secret is damaged; the permanent password is disabled"
+                );
+                (None, None)
+            }
+        },
+        Err(e) => {
+            tracing::warn!(
+                "authenticator secret unreadable ({e}); the permanent password is disabled"
+            );
+            (None, None)
+        }
     }
 }
 
@@ -612,13 +640,8 @@ impl Inner {
     }
 
     fn apply_host_config(&self) {
-        let cfg = host_config(
-            &self.st.lock().settings,
-            self.secrets.get(secrets::PERMANENT_PASSWORD),
-            self.secrets
-                .get(secrets::SECOND_FACTOR)
-                .and_then(|s| crate::second_factor::decode(&s)),
-        );
+        let (password, second_factor) = unattended_secrets(&self.secrets);
+        let cfg = host_config(&self.st.lock().settings, password, second_factor);
         if self.host.config() != cfg {
             self.host.set_config(cfg);
         }
@@ -1216,6 +1239,17 @@ pub(crate) fn decode_png(png: &str) -> BackendResult<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unreadable_authenticator_secret_disables_the_permanent_password() {
+        let pw = || Some("hunter2-long".to_string());
+        let key = vec![7u8; 20];
+        let stored = crate::second_factor::encode(&key);
+        assert_eq!(unattended(pw(), Ok(None)), (pw(), None));
+        assert_eq!(unattended(pw(), Ok(Some(stored))), (pw(), Some(key)));
+        assert_eq!(unattended(pw(), Ok(Some("!!".into()))), (None, None));
+        assert_eq!(unattended(pw(), Err("denied".into())), (None, None));
+    }
 
     #[test]
     fn screenshots_must_be_png() {

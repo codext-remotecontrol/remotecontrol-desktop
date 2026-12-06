@@ -33,18 +33,23 @@ impl Secrets {
     }
 
     pub fn get(&self, account: &str) -> Option<String> {
+        self.read(account).unwrap_or_else(|e| {
+            tracing::warn!("credential store: {e}");
+            None
+        })
+    }
+
+    /// Like [`Self::get`], but tells "not stored" (`Ok(None)`) apart from "stored but unreadable" (`Err`).
+    pub fn read(&self, account: &str) -> Result<Option<String>, String> {
         if !self.use_fallback.load(Ordering::Relaxed) {
             match keyring::Entry::new(SERVICE, account).and_then(|e| e.get_password()) {
-                Ok(v) => return Some(v),
-                Err(keyring::Error::NoEntry) => return self.read_fallback().remove(account),
+                Ok(v) => return Ok(Some(v)),
+                Err(keyring::Error::NoEntry) => return Ok(self.read_fallback().remove(account)),
                 Err(e) if fallback_allowed(&e) => self.use_fallback.store(true, Ordering::Relaxed),
-                Err(e) => {
-                    tracing::warn!("credential store: {e}");
-                    return None;
-                }
+                Err(e) => return Err(e.to_string()),
             }
         }
-        self.read_fallback().remove(account)
+        Ok(self.read_fallback().remove(account))
     }
 
     pub fn set(&self, account: &str, value: &str) -> Result<(), String> {
