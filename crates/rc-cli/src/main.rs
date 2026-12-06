@@ -289,8 +289,17 @@ async fn connect(a: ConnectArgs) -> ExitCode {
         let bytes = bytes.clone();
         let first = first.clone();
         let decoded = decoded.clone();
-        session.attach(
-            Arc::new(move |e| drop(etx.send(e))),
+        // The session runs from `connect` on (a refusal can close it within a millisecond); what happened until
+        // `attach` is only in its snapshot, which goes first, ahead of every later event.
+        let order = Arc::new(parking_lot::Mutex::new(()));
+        let gate = order.clone();
+        let snapshot_first = order.lock();
+        let tx = etx.clone();
+        let snap = session.attach(
+            Arc::new(move |e| {
+                let _queued_after_snapshot = gate.lock();
+                drop(tx.send(e))
+            }),
             Arc::new(move |buf: Vec<u8>| {
                 let _ = first.set(Instant::now());
                 if let Some(size) = video::parse_header(&buf).and_then(|h| h.size) {
@@ -301,6 +310,13 @@ async fn connect(a: ConnectArgs) -> ExitCode {
                 let _ = ftx.send(());
             }),
         );
+        let _ = etx.send(SessionEvent::Status {
+            status: snap.status,
+            sas: snap.sas,
+            reason: snap.reason,
+            code: snap.code,
+        });
+        drop(snapshot_first);
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(a.timeout);
     let mut stats: Option<(f32, u32, f32, PathKind, String)> = None;

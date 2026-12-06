@@ -28,6 +28,12 @@ impl RelayUrl for rc_relay::RelayHandle {
     }
 }
 
+impl RelayUrl for String {
+    fn ws_url(&self) -> String {
+        self.clone()
+    }
+}
+
 pub const T: Duration = Duration::from_secs(10);
 
 /// Direct connections over 127.0.0.1 only.
@@ -61,6 +67,15 @@ pub async fn start_host(
     relay: &impl RelayUrl,
     f: impl FnOnce(&mut HostConfig, &mut SyntheticOptions),
 ) -> Host {
+    start_host_with(relay, f, |_| {}).await
+}
+
+/// [`start_host`] with a change to the synthetic platform.
+pub async fn start_host_with(
+    relay: &impl RelayUrl,
+    f: impl FnOnce(&mut HostConfig, &mut SyntheticOptions),
+    p: impl FnOnce(&mut Platform),
+) -> Host {
     init_tracing();
     let downloads = tempfile::tempdir().unwrap();
     let mut synth = SyntheticOptions::default();
@@ -81,7 +96,8 @@ pub async fn start_host(
         ..HostConfig::default()
     };
     f(&mut cfg, &mut synth);
-    let (platform, handles) = Platform::synthetic_with(synth);
+    let (mut platform, handles) = Platform::synthetic_with(synth);
+    p(&mut platform);
     let (tx, events) = mpsc::unbounded_channel();
     let service = HostService::start(
         Identity::ephemeral(),
@@ -118,22 +134,50 @@ pub fn connect(relay: &impl RelayUrl, id: &str, f: impl FnOnce(&mut ViewerOption
     o.direct = false;
     f(&mut o);
     let session = ViewerSession::connect(o, platform);
-    let (etx, events) = mpsc::unbounded_channel();
-    let (vtx, video) = mpsc::unbounded_channel();
-    session.attach(
-        Arc::new(move |e| {
-            let _ = etx.send(e);
-        }),
-        Arc::new(move |v| {
-            let _ = vtx.send(v);
-        }),
-    );
+    let (events, video) = attach(&session);
     Viewer {
         session,
         events,
         video,
         handles,
     }
+}
+
+/// Attaches channels to a session. The session runs before it is attached (a refusal from the relay can close it
+/// within a millisecond), and what happened until then is only in the snapshot `attach` returns: it is queued
+/// first, ahead of every later event, as an app window starts from the snapshot.
+pub fn attach(
+    session: &ViewerSession,
+) -> (
+    mpsc::UnboundedReceiver<SessionEvent>,
+    mpsc::UnboundedReceiver<Vec<u8>>,
+) {
+    let (etx, events) = mpsc::unbounded_channel();
+    let (vtx, video) = mpsc::unbounded_channel();
+    let order = Arc::new(parking_lot::Mutex::new(()));
+    let gate = order.clone();
+    let snapshot_first = order.lock();
+    let tx = etx.clone();
+    let snap = session.attach(
+        Arc::new(move |e| {
+            let _queued_after_snapshot = gate.lock();
+            let _ = tx.send(e);
+        }),
+        Arc::new(move |v| {
+            let _ = vtx.send(v);
+        }),
+    );
+    if let Some(h) = snap.host {
+        let _ = etx.send(SessionEvent::Host(h));
+    }
+    let _ = etx.send(SessionEvent::Status {
+        status: snap.status,
+        sas: snap.sas,
+        reason: snap.reason,
+        code: snap.code,
+    });
+    drop(snapshot_first);
+    (events, video)
 }
 
 pub async fn wait_until(timeout: Duration, cond: impl Fn() -> bool) {

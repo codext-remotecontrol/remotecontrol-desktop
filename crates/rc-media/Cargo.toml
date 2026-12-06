@@ -52,6 +52,7 @@ windows = { version = "0.101", features = [
   "Win32_Media_MediaFoundation",
   "Win32_Security",
   "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
   "Win32_System_LibraryLoader",
   "Win32_System_Ole",
   "Win32_System_Registry",
@@ -63,6 +64,10 @@ windows = { version = "0.101", features = [
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+# The emulated hardware encoder MFT in the tests implements COM interfaces.
+windows-core = "0.101"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.14", features = ["shm", "randr", "xfixes", "xtest", "damage"] }

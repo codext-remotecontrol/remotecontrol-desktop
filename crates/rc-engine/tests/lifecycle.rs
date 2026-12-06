@@ -25,21 +25,8 @@ async fn unreachable_relay_is_a_network_error() {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("ws://{}", l.local_addr().unwrap());
     drop(l);
-    let mut o = ViewerOptions::new(&url, "123456789");
-    o.password = Some("x".into());
-    let s = ViewerSession::connect(o, Platform::synthetic());
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    s.attach(Arc::new(move |e| drop(tx.send(e))), Arc::new(|_| {}));
-    let code = next_matching(&mut rx, T, "closed", |e| match e {
-        SessionEvent::Status {
-            status: SessionStatus::Closed,
-            code,
-            ..
-        } => *code,
-        _ => None,
-    })
-    .await;
-    assert_eq!(code, CloseCode::Network);
+    let mut v = connect(&url, "123456789", |o| o.password = Some("x".into()));
+    assert_eq!(wait_closed(&mut v).await.0, CloseCode::Network);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

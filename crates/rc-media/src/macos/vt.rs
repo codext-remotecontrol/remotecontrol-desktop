@@ -3,11 +3,17 @@
 //! Low-latency rate control (`EnableLowLatencyRateControl`), real time, no frame reordering, Constrained High
 //! profile (High / Main as fallbacks) at an automatic level, key frames only on demand, live bitrate changes. Output
 //! is converted from AVCC to Annex B with SPS/PPS in front of every key frame. BT.601 limited range, like OpenH264.
+//!
+//! VideoToolbox encodes in a separate service process, and its calls block, without a timeout, while that service
+//! does not answer (a stopped service stalls `VTCompressionSessionEncodeFrame` for as long as it is stopped). The
+//! session therefore lives on the encoder's own thread and every call has a deadline: one that is missed gives the
+//! session up, the encoder fails, and `open_encoder` uses OpenH264 for a while. A service that crashes is restarted
+//! by VideoToolbox within a few seconds; that counts as a stall too.
 
 use std::collections::VecDeque;
 use std::ffi::{c_int, c_void};
 use std::ptr::{NonNull, null, null_mut};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use objc2::rc::autoreleasepool;
@@ -44,6 +50,25 @@ type Output = Result<Option<EncodedFrame>>;
 struct Shared {
     out: Mutex<VecDeque<Output>>,
     cond: Condvar,
+}
+
+/// Longest wait for a session to be created and tested, and for any other call.
+const OPEN_LIMIT: Duration = Duration::from_secs(5);
+const CALL_LIMIT: Duration = Duration::from_secs(2);
+/// How long `open_encoder` skips VideoToolbox after a call missed its deadline.
+const REST: Duration = Duration::from_secs(600);
+
+static STALLED_AT: parking_lot::Mutex<Option<Instant>> = parking_lot::Mutex::new(None);
+
+/// VideoToolbox missed a deadline in the last [`REST`].
+pub(super) fn resting() -> bool {
+    STALLED_AT.lock().is_some_and(|t| t.elapsed() < REST)
+}
+
+fn stalled(what: &str, limit: Duration) -> MediaError {
+    MediaError::Other(anyhow::anyhow!(
+        "VideoToolbox did not answer ({what}) within {limit:?}"
+    ))
 }
 
 fn os_err(what: &str, status: i32) -> MediaError {
@@ -270,7 +295,24 @@ fn with_planes(
     res
 }
 
+type Job = Box<dyn FnOnce() + Send>;
+
+/// The encoder; its calls into VideoToolbox run on its own thread (see the module docs).
 pub struct VtEncoder {
+    /// Here between calls; gone for good after a call missed its deadline.
+    core: Option<Box<Core>>,
+    jobs: mpsc::Sender<Job>,
+    #[cfg(test)]
+    delay: Duration,
+}
+
+/// A pixel buffer handed to the encoder thread.
+struct Input(CFRetained<CVPixelBuffer>);
+
+// SAFETY: CVPixelBuffer is a thread-safe CF object; the encoder thread only reads it.
+unsafe impl Send for Input {}
+
+struct Core {
     shared: Arc<Shared>,
     session: Option<Session>,
     width: u32,
@@ -287,9 +329,21 @@ pub struct VtEncoder {
 }
 
 // SAFETY: VTCompressionSession and CVPixelBufferPool are thread-safe CF objects; access goes through `&mut self`.
-unsafe impl Send for VtEncoder {}
+unsafe impl Send for Core {}
 
 impl Drop for VtEncoder {
+    /// Tears the session down on the encoder thread and waits for that, but not longer than any other call.
+    fn drop(&mut self) {
+        if self.core.is_some() {
+            let _ = self.call("teardown", CALL_LIMIT, |c| {
+                c.session = None;
+                Ok(())
+            });
+        }
+    }
+}
+
+impl Drop for Core {
     fn drop(&mut self) {
         // The session's output callback points at `shared`: tear the session down (it flushes pending frames)
         // while `shared` is still alive.
@@ -299,7 +353,12 @@ impl Drop for VtEncoder {
 
 impl VtEncoder {
     pub fn new(cfg: &EncoderConfig) -> Result<Self> {
-        let mut enc = Self {
+        let (jobs, rx) = mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name("rc-videotoolbox".into())
+            .spawn(move || rx.into_iter().for_each(|job| job()))
+            .map_err(|e| MediaError::Other(e.into()))?;
+        let core = Core {
             shared: Arc::default(),
             session: None,
             width: cfg.width & !1,
@@ -313,29 +372,78 @@ impl VtEncoder {
             need_key: true,
             last_convert: Duration::ZERO,
         };
-        enc.session = Some(enc.create_session()?);
-        enc.verify_color()?;
-        enc.need_key = true;
+        let mut enc = Self {
+            core: Some(Box::new(core)),
+            jobs,
+            #[cfg(test)]
+            delay: Duration::ZERO,
+        };
+        enc.call("open", OPEN_LIMIT, |c| {
+            c.session = Some(c.create_session()?);
+            c.verify_color()?;
+            c.need_key = true;
+            Ok(())
+        })?;
         Ok(enc)
+    }
+
+    /// Runs `f` on the encoder thread and waits at most `limit` for it.
+    fn call<R: Send + 'static>(
+        &mut self,
+        what: &'static str,
+        limit: Duration,
+        f: impl FnOnce(&mut Core) -> Result<R> + Send + 'static,
+    ) -> Result<R> {
+        let mut core = self.core.take().ok_or_else(|| stalled(what, limit))?;
+        #[cfg(test)]
+        let delay = self.delay;
+        let (tx, rx) = mpsc::sync_channel(1);
+        let job: Job = Box::new(move || {
+            #[cfg(test)]
+            std::thread::sleep(delay);
+            let res = f(&mut core);
+            // Dropped here, on this thread, if the caller gave up.
+            let _ = tx.send((core, res));
+        });
+        let _ = self.jobs.send(job);
+        match rx.recv_timeout(limit) {
+            Ok((core, res)) => {
+                self.core = Some(core);
+                res
+            }
+            Err(_) => {
+                *STALLED_AT.lock() = Some(Instant::now());
+                Err(stalled(what, limit))
+            }
+        }
     }
 
     /// The H.264 profile the session runs with ("ConstrainedHigh", "High" or "Main").
     pub fn profile(&self) -> &'static str {
-        self.session.as_ref().map_or("", |s| s.profile)
+        self.core
+            .as_ref()
+            .and_then(|c| c.session.as_ref())
+            .map_or("", |s| s.profile)
     }
 
     /// Time the last `encode` spent getting the frame into the encoder's NV12 buffer (GPU or CPU conversion).
     pub fn last_convert_time(&self) -> Duration {
-        self.last_convert
+        self.core
+            .as_ref()
+            .map_or(Duration::ZERO, |c| c.last_convert)
     }
 
     /// Converts frames that come straight from the ScreenCaptureKit capturer on the GPU (VTPixelTransferSession)
     /// instead of the CPU. Off by default: the CPU conversion (NEON, ~1.8 ms at 3024x1986) finishes the frame
     /// ~0.7 ms sooner because the encoder waits for the GPU work; on means less CPU load.
     pub fn set_gpu_convert(&mut self, on: bool) {
-        self.gpu_convert = on;
+        if let Some(c) = &mut self.core {
+            c.gpu_convert = on;
+        }
     }
+}
 
+impl Core {
     fn create_session(&self) -> Result<Session> {
         let (w, h) = (self.width, self.height);
         if w < 16 || h < 16 {
@@ -606,31 +714,49 @@ impl VideoEncoder for VtEncoder {
     fn encode(&mut self, frame: &FrameRef<'_>, force_key: bool) -> Result<Option<EncodedFrame>> {
         let (w, h) = (frame.width & !1, frame.height & !1);
         let mut force_key = force_key;
-        if (w, h) != (self.width, self.height) || self.session.is_none() {
-            self.session = None;
-            self.shared.out.lock().clear();
-            self.pending = 0;
-            (self.width, self.height) = (w, h);
-            self.session = Some(self.create_session()?);
+        let core = self
+            .core
+            .as_ref()
+            .ok_or_else(|| stalled("encode", CALL_LIMIT))?;
+        if (w, h) != (core.width, core.height) || core.session.is_none() {
+            self.call("new session", OPEN_LIMIT, move |c| {
+                c.session = None;
+                c.shared.out.lock().clear();
+                c.pending = 0;
+                (c.width, c.height) = (w, h);
+                c.session = Some(c.create_session()?);
+                Ok(())
+            })?;
             force_key = true;
         }
+        let Some(core) = self.core.as_mut() else {
+            unreachable!("present after a call that succeeded")
+        };
         let t = Instant::now();
-        let pb = self.input_buffer(frame, w, h)?;
-        self.last_convert = t.elapsed();
-        let pts = self.next_pts(frame);
-        let key = std::mem::take(&mut self.need_key) || force_key;
-        self.submit(&pb, pts, key)
+        let pb = Input(core.input_buffer(frame, w, h)?);
+        core.last_convert = t.elapsed();
+        let pts = core.next_pts(frame);
+        let key = std::mem::take(&mut core.need_key) || force_key;
+        self.call("EncodeFrame", CALL_LIMIT, move |c| {
+            let pb = pb;
+            c.submit(&pb.0, pts, key)
+        })
     }
 
     fn set_bitrate(&mut self, bps: u32) {
         let bps = bps.max(100_000);
-        if bps == self.bitrate {
+        let Some(core) = self.core.as_mut() else {
+            return;
+        };
+        if bps == core.bitrate {
             return;
         }
-        self.bitrate = bps;
-        if let Some(s) = &self.session
-            && let Err(e) = s.set_bitrate(bps)
-        {
+        core.bitrate = bps;
+        let res = self.call("AverageBitRate", CALL_LIMIT, move |c| match &c.session {
+            Some(s) => s.set_bitrate(bps),
+            None => Ok(()),
+        });
+        if let Err(e) = res {
             tracing::warn!("{e}");
         }
     }
@@ -658,8 +784,15 @@ mod tests {
     }
 
     /// VideoToolbox on shared CI runners sometimes fails a session that worked a moment ago with -12912
-    /// (kVTVideoEncoderMalfunctionErr). On CI such a test runs once more and is skipped with a notice if the
-    /// encoder malfunctions again; any other failure (and every failure off CI) still fails the test.
+    /// (kVTVideoEncoderMalfunctionErr) or stops answering. On CI such a test runs once more and is skipped with a
+    /// notice if the encoder malfunctions again; any other failure (and every failure off CI) still fails the test.
+    ///
+    /// Found by running these tests hundreds of times on macos-15 runners: the runner's encoder service
+    /// (VTEncoderXPCService, VCPRealtimeEncoder) segfaults now and then, on some runner VMs in most runs and on
+    /// others never, most often while `roundtrip_through_openh264_decoder` runs. All sessions of the process share
+    /// that service, so the crash hits whichever tests encode at that moment: a call that never returns (before
+    /// the deadlines this hung the whole job), an unrequested key frame, a lost bitrate change, and rarely an abort
+    /// in VideoProcessing's rate control or a test process that does not exit even on SIGKILL. Never seen on a Mac.
     fn hardware_test(body: impl Fn()) {
         let run = || std::panic::catch_unwind(std::panic::AssertUnwindSafe(&body));
         let message = |e: &Box<dyn std::any::Any + Send>| {
@@ -667,8 +800,9 @@ mod tests {
                 .cloned()
                 .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
         };
-        let malfunction =
-            |e: &Box<dyn std::any::Any + Send>| message(e).is_some_and(|m| m.contains("-12912"));
+        let malfunction = |e: &Box<dyn std::any::Any + Send>| {
+            message(e).is_some_and(|m| m.contains("-12912") || m.contains("did not answer"))
+        };
         let Err(e) = run() else { return };
         if std::env::var_os("CI").is_none() || !malfunction(&e) {
             std::panic::resume_unwind(e);
@@ -681,7 +815,7 @@ mod tests {
             use std::io::Write;
             let _ = writeln!(
                 std::io::stdout(),
-                "::notice title=rc-media encoder::VideoToolbox malfunctioned twice (-12912) on this runner; test skipped"
+                "::notice title=rc-media encoder::VideoToolbox malfunctioned twice (-12912 or no answer) on this runner; test skipped"
             );
         }
     }
@@ -791,7 +925,8 @@ mod tests {
                             height: h,
                             stride: w as usize * 4,
                             bgra: &src,
-                            captured_at: enc.start + Duration::from_millis(t as u64 * 33),
+                            captured_at: enc.core.as_ref().unwrap().start
+                                + Duration::from_millis(t as u64 * 33),
                         };
                         enc.encode(&f, false).unwrap().map_or(0, |f| f.data.len())
                     })
@@ -926,11 +1061,11 @@ mod tests {
                 };
                 enc.set_gpu_convert(true);
                 let t = Instant::now();
-                let gpu = read(&enc.input_buffer(&f, w, h).unwrap());
+                let gpu = read(&enc.core.as_ref().unwrap().input_buffer(&f, w, h).unwrap());
                 let gpu_ms = t.elapsed().as_secs_f64() * 1000.0;
                 enc.set_gpu_convert(false);
                 let t = Instant::now();
-                let cpu = read(&enc.input_buffer(&f, w, h).unwrap());
+                let cpu = read(&enc.core.as_ref().unwrap().input_buffer(&f, w, h).unwrap());
                 let cpu_ms = t.elapsed().as_secs_f64() * 1000.0;
                 let ny = (w * h) as usize;
                 let y_max = gpu[..ny]
@@ -958,8 +1093,49 @@ mod tests {
         })
     }
 
+    /// Held by the tests that depend on whether VideoToolbox rests.
+    static REST_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+    /// A call that does not come back in time fails the encoder without blocking the caller, and `open_encoder`
+    /// takes OpenH264 while VideoToolbox rests.
+    #[test]
+    fn stalled_videotoolbox_fails_fast_and_rests() {
+        let _rest = REST_LOCK.lock();
+        struct Unrest;
+        impl Drop for Unrest {
+            fn drop(&mut self) {
+                *STALLED_AT.lock() = None;
+            }
+        }
+        let _unrest = Unrest;
+        hardware_test(|| {
+            let Some(mut enc) = encoder(640, 360, 2_000_000) else {
+                return;
+            };
+            roundtrip(&mut enc, 640, 360, 3, &[]);
+            enc.delay = CALL_LIMIT + Duration::from_secs(3);
+            let src = screen_frame(640, 360, 9);
+            let t = Instant::now();
+            let err = enc
+                .encode(&frame_ref(&src, 640, 360), false)
+                .err()
+                .expect("no answer in time");
+            assert!(err.to_string().contains("EncodeFrame"), "{err}");
+            assert!(t.elapsed() < enc.delay, "waited for the stalled call");
+            assert!(enc.encode(&frame_ref(&src, 640, 360), false).is_err());
+            enc.set_bitrate(1_000_000);
+            let t = Instant::now();
+            drop(enc);
+            assert!(t.elapsed() < Duration::from_secs(1), "drop waited");
+            assert!(resting());
+            let fallback = open_encoder(&cfg(640, 360, 2_000_000)).unwrap();
+            assert_eq!(fallback.name(), "openh264");
+        })
+    }
+
     #[test]
     fn open_encoder_prefers_hardware_and_falls_back() {
+        let _rest = REST_LOCK.lock();
         let enc = open_encoder(&cfg(640, 360, 2_000_000)).unwrap();
         if std::env::var_os("CI").is_none() {
             assert_eq!(enc.name(), "videotoolbox");
