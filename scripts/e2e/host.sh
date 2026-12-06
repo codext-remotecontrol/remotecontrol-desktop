@@ -48,7 +48,6 @@ fi
 pids+=($!)
 wait_for "$OUT/probe.json" '"window"' 60 || { cat "$OUT/probe.log"; exit 1; }
 cat "$OUT/probe.json"
-case "$(uname -s)" in Linux | Darwin) ;; *) "$PY" -m pip install -q pillow numpy dxcam opencv-python-headless; "$PY" "$here/e2e.py" screen-bar --probe "$OUT/probe.json" || true ;; esac
 
 mkdir -p "$HOME/rc-e2e"
 cp "$SECRETS/files/down.bin" "$HOME/rc-e2e/down.bin"
