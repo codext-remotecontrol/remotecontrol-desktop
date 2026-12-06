@@ -90,10 +90,13 @@ wide, cut on its leading edge, on every Windows host in five runs. It is not `rc
 The probe on Windows now repaints its whole window on every tick; `dxcam` then saw the bar whole in 177 of 177
 frames (run 47669436680), and so do the viewers.
 
-### Known flaky unit test
+### VideoToolbox on the macOS runners
 
-`rc-media`'s `long_sequence_decodes_with_openh264` (macOS) failed in 9 of 13 attempts on macos-15 runners, each time
-at a random frame (9 to 32) with a Y PSNR of 22 to 25 dB; CI runs failing tests a second time, so the macOS job
-passed in 4 of 7 runs. It passes every time on a Mac. The runners' VideoToolbox does encode CAVLC (the SPS/PPS test checks it), and comparing with the previous two
-inputs does not raise the PSNR, so it is neither CABAC nor a frame arriving late. Still open; E2E pictures from the
-macOS runners decode cleanly with OpenH264.
+`rc-media`'s `long_sequence_decodes_with_openh264` (macOS) failed in 9 of 13 attempts on macos-15 runners at a random
+frame with a Y PSNR of 22 to 25 dB, and passes every time on a Mac. Instrumented and run 10 times alongside the other
+`rc-media` tests on a runner, all 7 failing sequences had the same cause: the runner's `VTEncoderXPCService` was
+replaced mid-sequence (another pid after it), the new one sent a key frame nobody asked for 2 to 3 frames before the
+first bad frame, and the P frames after it decoded at about 20 dB. The 3 passing runs had neither, and the same
+sequence run on its own passed 20 of 20 times. The test now reports exactly that case (unrequested key frame and a
+new service pid) as a VideoToolbox malfunction, which `hardware_test` retries once on CI and then skips with a
+notice; every other frame below 35 dB still fails, and off CI everything fails.
