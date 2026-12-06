@@ -280,3 +280,21 @@ pub fn open_permission_settings(kind: PermissionKind) {
 pub fn device_name() -> String {
     platform::device_name()
 }
+
+/// Raises the calling thread's priority for latency-critical video work (capture, encoding, decoding), so other
+/// busy processes delay frames less: user-interactive QoS on macOS, above normal on Windows, unchanged on Linux.
+pub fn prioritize_current_thread() {
+    #[cfg(target_os = "macos")]
+    {
+        const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+        unsafe extern "C" {
+            fn pthread_set_qos_class_self_np(qos: u32, relative_priority: i32) -> i32;
+        }
+        unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) };
+    }
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use ::windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
+}

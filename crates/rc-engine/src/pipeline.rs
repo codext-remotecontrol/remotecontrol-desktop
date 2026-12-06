@@ -463,6 +463,7 @@ impl Pipeline {
     }
 
     fn run(&self, platform: Platform, outbox: Outbox, epoch: Instant, on_fatal: impl Fn(String)) {
+        rc_media::prioritize_current_thread();
         let mut cap: Option<Box<dyn Capturer>> = None;
         let mut enc: Option<Box<dyn VideoEncoder>> = None;
         let mut enc_size = (0, 0);

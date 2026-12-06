@@ -819,6 +819,7 @@ impl Decoder {
         std::thread::Builder::new()
             .name("rc-decoder".into())
             .spawn(move || {
+                rc_media::prioritize_current_thread();
                 for (seq, key, ts, data) in rx {
                     match dec.decode(&data) {
                         Ok(Some(f)) => {

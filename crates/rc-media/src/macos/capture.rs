@@ -11,7 +11,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
-use dispatch2::{DispatchQueue, DispatchRetained};
+use dispatch2::{DispatchQoS, DispatchQueue, DispatchQueueAttr, DispatchRetained};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send};
@@ -293,7 +293,8 @@ impl SckCapturer {
                 Some(ProtocolObject::from_ref(&*output)),
             )
         };
-        let queue = DispatchQueue::new("de.codext.remotecontrol.capture", None);
+        let attr = DispatchQueueAttr::with_qos_class(None, DispatchQoS::UserInteractive, 0);
+        let queue = DispatchQueue::new("de.codext.remotecontrol.capture", Some(&attr));
         unsafe {
             stream.addStreamOutput_type_sampleHandlerQueue_error(
                 ProtocolObject::from_ref(&*output),
