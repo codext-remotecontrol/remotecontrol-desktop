@@ -356,7 +356,7 @@ def main():
         p.add_argument("--clicks", default=os.environ.get("CLICKS", ""))
         p.add_argument("--clip-to-host", default=os.environ.get("CLIP_TO_HOST", ""))
         p.add_argument("--clip-to-viewer", default=os.environ.get("CLIP_TO_VIEWER", ""))
-        p.add_argument("--min-frames", type=int, default=100)
+        p.add_argument("--min-frames", type=int, default=300)
         p.add_argument("--os-clipboard", action="store_true")
     p = sub.add_parser("report")
     p.add_argument("--dir", required=True)

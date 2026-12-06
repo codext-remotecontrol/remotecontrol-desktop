@@ -3,7 +3,7 @@
 # the relay until the viewer has come and gone, then checks on this machine what the viewer did.
 #
 # Env: PAIR (host-viewer), SECRETS (password, hosts/<pair>, files), OUT (results, uploaded), RC_CLI, PY, TYPE_TEXT,
-# CLICKS, CLIP_TO_HOST, CLIP_TO_VIEWER; optional WAIT_VIEWER (s, default 1800), SCREEN (Linux, default 1680x1050).
+# CLICKS, CLIP_TO_HOST, CLIP_TO_VIEWER; optional WAIT_VIEWER (s, default 2700), SCREEN (Linux, default 1680x1050).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$OUT/downloads"
@@ -48,7 +48,7 @@ pids+=($!)
 wait_for "$OUT/host.err" 'relay: Online' 180 || { cat "$OUT/host.err"; exit 1; }
 grep '^ID:' "$OUT/host.log" | tail -1
 echo "online, waiting for the viewer"
-wait_for "$OUT/host.log" 'session .* started' "${WAIT_VIEWER:-1800}" || { cat "$OUT/host.log" "$OUT/host.err"; exit 1; }
+wait_for "$OUT/host.log" 'session .* started' "${WAIT_VIEWER:-2700}" || { cat "$OUT/host.log" "$OUT/host.err"; exit 1; }
 grep 'started' "$OUT/host.log"
 wait_for "$OUT/host.log" 'session .* ended' 600 || true
 sleep 2

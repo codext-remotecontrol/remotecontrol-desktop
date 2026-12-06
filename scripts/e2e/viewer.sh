@@ -26,7 +26,7 @@ fi
 click_args=()
 for c in $FOCUS_CLICK $CLICKS; do click_args+=(--click "$c"); done
 code=0
-"$RC_CLI" connect "$id" --no-direct --wait-online "${WAIT_HOST:-1800}" --timeout 180 --frames 300 \
+"$RC_CLI" connect "$id" --no-direct --wait-online "${WAIT_HOST:-2700}" --timeout 180 --frames 300 \
   "${click_args[@]}" --type "$TYPE_TEXT" \
   --send-file "$SECRETS/files/up.bin" --fetch-file rc-e2e/down.bin --save-dir "$OUT/fetched" \
   --clipboard "$CLIP_TO_HOST" --expect-clipboard "$CLIP_TO_VIEWER" \

@@ -97,7 +97,8 @@ jobs:
     name: Host ${{ matrix.pair }}
     needs: [build, setup]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 50
+    # Partner jobs may wait for a free runner: hosts and viewers wait up to 45 minutes for each other.
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
@@ -153,7 +154,7 @@ jobs:
     name: Viewer ${{ matrix.pair }}
     needs: [build, setup]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 50
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
