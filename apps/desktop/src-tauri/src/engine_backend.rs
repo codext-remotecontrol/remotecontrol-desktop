@@ -782,10 +782,9 @@ impl Backend for EngineBackend {
             .devices
             .iter()
             .find(|d| d.id == id)
-            .map(|d| d.macs.clone());
-        let macs = wake_macs(
-            &saved.ok_or_else(|| BackendError::not_found("This device is not in the list"))?,
-        )?;
+            .map(|d| d.macs.clone())
+            .ok_or_else(|| BackendError::not_found("This device is not in the list"))?;
+        let macs = wake_macs(&saved)?;
         let sent = engine::wake::send(&macs)
             .await
             .map_err(|e| BackendError::offline(format!("The wake-up could not be sent: {e}")))?;
