@@ -8,13 +8,13 @@ on:
     inputs:
       generators:
         description: Generator jobs
-        default: "20"
+        default: "16"
       hosts:
         description: Idle hosts per generator
-        default: "5250"
+        default: "6600"
       sessions:
         description: Active sessions per generator
-        default: "55"
+        default: "69"
       ramp:
         description: Ramp (s)
         default: "600"
@@ -43,9 +43,6 @@ on:
         description: Keep the staging worker afterwards
         type: boolean
         default: false
-  push:
-    branches: [scale]
-    paths: [.github/workflows/loadtest.yml]
 
 permissions:
   contents: read
@@ -67,7 +64,6 @@ env:
 jobs:
   build:
     name: Build generator
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -193,7 +189,7 @@ jobs:
   report:
     name: Aggregate
     needs: [deploy, load]
-    if: always() && github.event_name == 'workflow_dispatch' && needs.deploy.result == 'success'
+    if: always() && needs.deploy.result == 'success'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
@@ -220,7 +216,7 @@ jobs:
   cleanup:
     name: Delete staging worker
     needs: [deploy, load, report]
-    if: always() && github.event_name == 'workflow_dispatch' && !inputs.keep_worker
+    if: always() && !inputs.keep_worker
     runs-on: ubuntu-24.04
     steps:
       - name: Wait

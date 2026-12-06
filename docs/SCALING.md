@@ -31,7 +31,7 @@ limits (10 connects per IP and id, 10 waiting viewers) are unchanged; the genera
 **Runner.** `.github/workflows/loadtest.yml` (manual): build the generator, deploy the staging Worker, run a matrix
 of generators on `ubuntu-24.04` (port range widened, file limit raised), aggregate (job summary and a
 `loadtest-results` artifact), delete the staging Worker (always, also after a failure or cancel). Run it with
-`gh workflow run loadtest.yml -f generators=16 -f hosts=6600 -f sessions=69`. Locally:
+`gh workflow run loadtest.yml` (defaults: the runs below). Locally:
 `npx wrangler dev --env loadtest --local-upstream 127.0.0.1:8787` in `relay/` (keeps the local host that the
 signatures name) and `cargo run -p rc-loadtest --release -- run --url ws://127.0.0.1:8787 --hosts 200 --sessions 5`.
 
