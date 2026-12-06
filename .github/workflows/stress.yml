@@ -112,22 +112,20 @@ jobs:
         run: |
           p=target/debug/examples/vt_crash_probe
           dir=~/Library/Logs/DiagnosticReports
-          to() { if command -v timeout > /dev/null; then timeout "$@"; elif command -v gtimeout > /dev/null; then gtimeout "$@"; else shift; "$@"; fi; }
           probe() {
             touch marker
-            for k in 1 2 3 4 5; do to 60 env $1 "$p" $2 > out.txt 2>&1 || echo "  exit $?"; tail -1 out.txt; done
+            for k in 1 2 3 4 5; do env $1 "$p" $2 > out.txt 2>&1 || echo "  exit $?"; grep -E "dropping|frame [0-9]+: [A-Z]|exit" out.txt | head -4; done
             sleep 3
             echo "== [$1] $2: $(find $dir -name 'VTEncoderXPCService*' -newer marker | wc -l | tr -d ' ') service crashes in 5 runs"
+            for f in $(find $dir -name 'VTEncoderXPCService*' -newer marker); do grep -o '"captureTime" : "[^"]*"' "$f" | head -1; done
           }
-          probe X=1 "1280 720 40 20,21,33"
-          probe X=1 "1280 720 40"
-          probe X=1 "1280 720 40 20"
-          probe X=1 "1280 720 40 20,21"
-          probe X=1 "640 360 40 20,21,33"
-          probe X=1 "1920 1080 40 20,21,33"
-          probe RC_VT_PROBE_NO_COMPLETE=1 "1280 720 40 20,21,33"
-          probe RC_VT_PROBE_NO_COMPLETE=1 "1280 720 40"
-          probe X=1 "1280 720 40 20,21,33"
+          probe PAUSE_MS=0 "1280 720 40 20,21,33"
+          probe PAUSE_MS=60 "1280 720 40 20,21,33"
+          probe PAUSE_MS=60 "1280 720 40"
+          probe PAUSE_MS=60 "1280 720 40 20"
+          probe PAUSE_MS=60 "640 360 40 20,21,33"
+          probe "PAUSE_MS=60 BPS=20000000" "1280 720 40 20,21,33"
+          probe "PAUSE_MS=60 RC_VT_PROBE_NO_COMPLETE=1" "1280 720 40 20,21,33"
 
   vt:
     name: rc-media tests 300 times with stack samples on a hang (macos-15, ${{ matrix.n }})
