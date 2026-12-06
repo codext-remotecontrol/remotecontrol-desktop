@@ -97,6 +97,16 @@ export function SecuritySection() {
           </Button>
         </Row>
       </Group>
+      <Group>
+        <Row label={t('security.lockOnEnd')} hint={t('security.lockOnEndHint')}>
+          <Switch
+            disabled={locked}
+            checked={settings.lockOnSessionEnd}
+            onCheckedChange={(v) => void patch({ lockOnSessionEnd: v })}
+            aria-label={t('security.lockOnEnd')}
+          />
+        </Row>
+      </Group>
       <Group title={t('security.defaults')} footer={t('security.defaultsHint')}>
         {perms.map(({ key, icon: Icon, label }) => (
           <Row

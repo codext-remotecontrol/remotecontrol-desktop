@@ -8,10 +8,13 @@ import {
   Gauge,
   Keyboard,
   Lock,
+  LockKeyhole,
   Maximize,
   MessageCircle,
   Minimize,
   Monitor,
+  Power,
+  RotateCcw,
   Scan,
   Volume2,
   VolumeX,
@@ -21,12 +24,26 @@ import { AnimatePresence, motion } from 'motion/react'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Kbd, Segmented } from '@/components/common'
 import { formatBitrate, formatRtt } from '@/lib/format'
@@ -51,6 +68,9 @@ export type ToolbarActions = {
   sendSecureAttention: () => void
   togglePanel: (p: 'files' | 'chat') => void
   toggleFullscreen: () => void
+  lockScreen: () => void
+  restart: () => void
+  setLockOnDisconnect: (on: boolean) => void
   disconnect: () => void
 }
 
@@ -284,6 +304,7 @@ function ToolbarContent({
       </Tip>
       <SoundButton actions={actions} name={name} t={t} />
       <KeyboardPopover actions={actions} menuProps={menuProps} name={name} hostOs={host?.os} t={t} />
+      <ActionsMenu actions={actions} menuProps={menuProps} name={name} t={t} />
       <Sep />
       <Tip label={t('tb.files')}>
         <TbButton
@@ -426,6 +447,114 @@ function KeyboardPopover({
         </div>
       </PopoverContent>
     </Popover>
+  )
+}
+
+function ActionsMenu({
+  actions,
+  menuProps,
+  name,
+  t,
+}: {
+  actions: ToolbarActions
+  menuProps: MenuProps
+  name: string
+  t: TFn
+}) {
+  const host = useSession((s) => s.host)
+  const connected = useSession((s) => s.status === 'connected')
+  const control = useSession((s) => s.permissions?.control ?? true)
+  const lockOnDisconnect = useSession((s) => s.lockOnDisconnect)
+  const [confirm, setConfirm] = useState(false)
+  const features = host?.features ?? []
+  const canLock = features.includes('lock')
+  const canRestart = features.includes('restart')
+  const note = !canLock && !canRestart ? t('actions.needsUpdate', { name }) : !control ? t('actions.noControl', { name }) : null
+  const openConfirm = (o: boolean) => {
+    setConfirm(o)
+    menuProps.onOpenChange(o)
+  }
+  return (
+    <>
+      <DropdownMenu {...menuProps}>
+        <Tip label={t('tb.actions')}>
+          <DropdownMenuTrigger asChild disabled={!connected}>
+            <TbButton aria-label={t('tb.actions')}>
+              <Power />
+            </TbButton>
+          </DropdownMenuTrigger>
+        </Tip>
+        <DropdownMenuContent align="center" className="w-[260px]">
+          <DropdownMenuItem disabled={!canLock || !control} onSelect={actions.lockScreen}>
+            <LockKeyhole />
+            {t('actions.lock')}
+          </DropdownMenuItem>
+          <DropdownMenuItem disabled={!canRestart || !control} onSelect={() => openConfirm(true)}>
+            <RotateCcw />
+            {t('actions.restart')}
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuCheckboxItem
+            checked={lockOnDisconnect}
+            disabled={!canLock || !control}
+            onCheckedChange={(v) => actions.setLockOnDisconnect(v === true)}
+            onSelect={(e) => e.preventDefault()}
+          >
+            {t('actions.lockOnDisconnect')}
+          </DropdownMenuCheckboxItem>
+          {note && <p className="px-2 pt-1 pb-1.5 text-xs leading-[16px] text-muted-foreground">{note}</p>}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <RestartDialog open={confirm} onOpenChange={openConfirm} onConfirm={actions.restart} name={name} t={t} />
+    </>
+  )
+}
+
+function RestartDialog({
+  open,
+  onOpenChange,
+  onConfirm,
+  name,
+  t,
+}: {
+  open: boolean
+  onOpenChange: (o: boolean) => void
+  onConfirm: () => void
+  name: string
+  t: TFn
+}) {
+  const host = useSession((s) => s.host)
+  const notes = [
+    host && !host.features.includes('autostart') ? t('restart.noAutostart', { name }) : null,
+    host && host.authMode !== 'permanent-password' ? t('restart.approval', { name }) : null,
+    host?.os === 'macos' ? t('restart.mac') : null,
+  ].filter((n): n is string => !!n)
+  return (
+    <AlertDialog open={open} onOpenChange={onOpenChange}>
+      <AlertDialogContent size="sm">
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t('restart.title', { name })}</AlertDialogTitle>
+          <AlertDialogDescription>{t('restart.body')}</AlertDialogDescription>
+        </AlertDialogHeader>
+        {notes.length > 0 && (
+          <ul className="space-y-1.5 text-center text-xs leading-[17px] text-muted-foreground">
+            {notes.map((n) => (
+              <li key={n}>{n}</li>
+            ))}
+          </ul>
+        )}
+        <AlertDialogFooter>
+          <AlertDialogCancel asChild>
+            <Button variant="secondary">{t('common.cancel')}</Button>
+          </AlertDialogCancel>
+          <AlertDialogAction asChild>
+            <Button variant="destructive" onClick={onConfirm}>
+              {t('restart.confirm')}
+            </Button>
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   )
 }
 

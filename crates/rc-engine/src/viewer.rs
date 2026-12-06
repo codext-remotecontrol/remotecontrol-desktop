@@ -118,6 +118,8 @@ struct ViewState {
     /// The viewer asked for sound (kept across reconnects).
     audio_on: bool,
     audio_config: Option<SessionEvent>,
+    /// Lock the host when we end the session.
+    lock_on_end: bool,
 }
 
 struct Shared {
@@ -229,6 +231,7 @@ impl ViewerSession {
                     stats: None,
                     audio_on: false,
                     audio_config: None,
+                    lock_on_end: false,
                 },
                 events: None,
                 video: None,
@@ -1131,11 +1134,14 @@ impl Live {
                 },
                 c = cmd_rx.recv() => match c {
                     None => {
-                        self.channel.close(Some("closed-by-viewer".into())).await;
+                        self.leave(events).await;
                         break closed(CloseCode::ClosedByMe, "disconnected");
                     }
                     Some(c) => {
                         if let Some(end) = self.on_cmd(c).await {
+                            if end.code == CloseCode::ClosedByMe {
+                                self.leave(events).await;
+                            }
                             break end;
                         }
                     }
@@ -1476,6 +1482,29 @@ impl Live {
         }
     }
 
+    /// Ends the session from this side; locks the host first when asked to (and waits briefly for it).
+    async fn leave(&mut self, events: &mut ChannelEvents) {
+        let lock = self.me.shared.lock().state.lock_on_end
+            && self.permissions.control
+            && self.host.features.iter().any(|f| f == feature::LOCK);
+        if lock {
+            self.outbox.send(Msg::LockScreen).await;
+            let locked = async {
+                while let Some(ev) = events.recv().await {
+                    match ev {
+                        ChannelEvent::Msg(Msg::ActionResult { action, .. }) if action == "lock" => {
+                            return;
+                        }
+                        ChannelEvent::Closed(_) => return,
+                        _ => {}
+                    }
+                }
+            };
+            let _ = tokio::time::timeout(Duration::from_secs(2), locked).await;
+        }
+        self.channel.close(Some("closed-by-viewer".into())).await;
+    }
+
     async fn power(&mut self, msg: Msg, feature: &str, action: &str) {
         if self.host.features.iter().any(|f| f == feature) {
             self.outbox.send(msg).await;
@@ -1573,8 +1602,10 @@ impl Live {
             }
             SessionCommand::Restart => self.power(Msg::Restart, feature::RESTART, "restart").await,
             SessionCommand::LockScreen => self.power(Msg::LockScreen, feature::LOCK, "lock").await,
+            SessionCommand::LockOnDisconnect { enabled } => {
+                self.me.shared.lock().state.lock_on_end = enabled;
+            }
             SessionCommand::Disconnect => {
-                self.channel.close(Some("closed-by-viewer".into())).await;
                 return Some(closed(CloseCode::ClosedByMe, "disconnected"));
             }
         }

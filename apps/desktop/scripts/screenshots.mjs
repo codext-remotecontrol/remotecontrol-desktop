@@ -154,6 +154,39 @@ await shot('session-disconnected', {
     await page.waitForTimeout(700)
   },
 })
+await shot('session-actions', {
+  ...session,
+  url: '?mock=instant#/session/demo',
+  wait: 2400,
+  run: async (page) => {
+    await revealToolbar(page)
+    await page.getByRole('button', { name: 'Actions' }).click()
+    await page.getByRole('menuitem', { name: 'Lock screen' }).hover()
+    await page.waitForTimeout(400)
+  },
+})
+await shot('session-restart-confirm', {
+  ...session,
+  url: '?mock=instant#/session/demo',
+  wait: 2400,
+  run: async (page) => {
+    await revealToolbar(page)
+    await page.getByRole('button', { name: 'Actions' }).click()
+    await page.waitForTimeout(300)
+    await page.getByRole('menuitem', { name: /Restart/ }).click()
+    await page.waitForTimeout(500)
+  },
+})
+await shot('session-restarting', {
+  ...session,
+  url: '?mock=instant#/session/demo',
+  wait: 2400,
+  run: async (page) => {
+    await page.evaluate(`${mock()}.sessions.get('demo').command({ t: 'restart' })`)
+    await page.mouse.move(640, 700)
+    await page.waitForTimeout(1600)
+  },
+})
 await shot('session-wrong-password', { ...session, url: '?mock=instant#/session/demo-wrong-password', wait: 1200 })
 await shot('session-host-key-changed', { ...session, url: '?mock=instant#/session/demo-host-key-changed', wait: 1200 })
 await shot('session-offline', { ...session, url: '?mock=instant#/session/demo-offline', wait: 1200 })

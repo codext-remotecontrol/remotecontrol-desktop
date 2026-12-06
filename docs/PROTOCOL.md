@@ -206,6 +206,18 @@ fragments (first plaintext byte: 1 = more, 0 = last).
 6. Audio (only while the viewer asked for it with `SetAudio` and has the audio permission): `AudioConfig
    { sample_rate: 48000, channels: 2 }`, then `AudioFrame { ts_us, opus }`, 20 ms Opus frames at about 96 kbit/s.
 7. `Ping`/`Pong` every 2 s for RTT.
+8. Optional features (v2.1). New messages are appended to `Msg`, so their wire index never changes the older ones;
+   a 2.0 peer cannot decode them and drops them (it logs and continues). The host sends `Features { list }` right
+   after `HostInfo`; the viewer answers with its own `Features`. A peer that sent none is treated as 2.0: the viewer
+   offers nothing that needs a feature.
+   * `restart`: viewer `Restart` -> host `ActionResult { action: "restart", error: None }`, then the host restarts
+     (`error: Some(..)` if it can't). `lock`: viewer `LockScreen` -> host locks its screen and answers
+     `ActionResult { action: "lock", .. }`. Both need the control permission (`error: "permission denied"`).
+   * `autostart`: the host app starts with the user's login, so a viewer can reconnect after a restart. After a
+     confirmed restart the viewer polls `/v1/presence` (every 4 s) until the host went offline and is online again,
+     then connects as usual.
+   * `wake-info`: the host sends `WakeInfo { macs }` (hardware addresses for wake-on-LAN).
+   * Hosts may lock their screen when the last session ends (a local setting, no message).
 
 ### Direct path (LAN, Tailscale)
 

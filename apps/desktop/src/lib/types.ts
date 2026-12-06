@@ -117,6 +117,7 @@ export type SessionCommand =
   | { t: 'cancel-file'; id: number }
   | { t: 'restart' }
   | { t: 'lock-screen' }
+  | { t: 'lock-on-disconnect'; enabled: boolean }
   | { t: 'disconnect' }
 
 export type SessionStatus =

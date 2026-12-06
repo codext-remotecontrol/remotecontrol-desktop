@@ -333,6 +333,10 @@ pub enum SessionCommand {
     Restart,
     /// Lock the remote computer's screen (host feature "lock").
     LockScreen,
+    /// Lock the remote computer when this side ends the session (host feature "lock"); kept across reconnects.
+    LockOnDisconnect {
+        enabled: bool,
+    },
     Disconnect,
 }
 

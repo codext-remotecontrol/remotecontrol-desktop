@@ -107,6 +107,21 @@ function OverlayCard({ actions, t }: { actions: OverlayActions; t: TFn }) {
     )
   }
 
+  if (status === 'restarting') {
+    return (
+      <Card>
+        <Pulse os={os} />
+        <Title>{t('session.restarting', { name })}</Title>
+        <Sub>{t('session.restartingBody')}</Sub>
+        <Actions>
+          <Button variant="secondary" onClick={actions.cancel}>
+            {t('session.cancel')}
+          </Button>
+        </Actions>
+      </Card>
+    )
+  }
+
   if (status === 'awaiting-approval') {
     return (
       <Card wide>

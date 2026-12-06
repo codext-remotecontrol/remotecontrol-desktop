@@ -166,3 +166,21 @@ async fn no_lock_at_the_end_unless_asked() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(host.handles.power.lock().is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_viewer_can_lock_the_computer_when_it_leaves() {
+    let relay = TestRelay::start().await;
+    let mut host = start_host(&relay, |_, _| {}).await;
+    let mut v = connect(&relay, &host.id, with_password);
+    host_features(&mut v).await;
+    v.session
+        .command(SessionCommand::LockOnDisconnect { enabled: true });
+    v.session.disconnect();
+    v.session.wait_ended().await;
+    next_matching(&mut host.events, T, "session ended", |e| {
+        matches!(e, HostEvent::SessionEnded { .. }).then_some(())
+    })
+    .await;
+    let power = host.handles.power.clone();
+    wait_until(T, move || *power.lock() == [PowerAction::Lock]).await;
+}

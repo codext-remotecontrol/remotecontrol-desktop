@@ -58,6 +58,26 @@ export type SessionState = {
   audioConfig?: { sampleRate: number; channels: number }
   audioOn: boolean
   audioState: AudioPlayerState
+  /** Lock the remote computer when this side disconnects (kept in localStorage). */
+  lockOnDisconnect: boolean
+}
+
+const LOCK_ON_DISCONNECT_KEY = 'rc.lockOnDisconnect'
+
+function storedLockOnDisconnect(): boolean {
+  try {
+    return localStorage.getItem(LOCK_ON_DISCONNECT_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function storeLockOnDisconnect(on: boolean) {
+  try {
+    localStorage.setItem(LOCK_ON_DISCONNECT_KEY, on ? '1' : '0')
+  } catch {
+    /* storage unavailable */
+  }
 }
 
 export const useSession = create<SessionState>(() => ({
@@ -82,6 +102,7 @@ export const useSession = create<SessionState>(() => ({
   captured: false,
   audioOn: false,
   audioState: 'off',
+  lockOnDisconnect: storedLockOnDisconnect(),
 }))
 
 export function applySnapshot(s: SessionSnapshot) {

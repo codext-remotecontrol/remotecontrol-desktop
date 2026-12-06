@@ -718,6 +718,7 @@ impl Session {
                 });
                 Ok(())
             }
+            SessionCommand::LockOnDisconnect { .. } => Ok(()),
             SessionCommand::Disconnect => Ok(()),
         }
     }

@@ -66,6 +66,7 @@ type Settings = {
   theme: 'system' | 'light' | 'dark'
   language: 'system' | 'en' | 'de'
   autoUpdate: boolean
+  lockOnSessionEnd: boolean        // lock this computer when the last remote session ends (default false)
 }
 
 type SavedDevice = {
@@ -142,13 +143,18 @@ type SessionCommand =
   | { t: 'fetch-file'; path: string; saveDir?: string }   // default ~/Downloads
   | { t: 'send-files'; paths: string[]; destDir?: string } // default: host's Downloads
   | { t: 'cancel-file'; id: number }
+  | { t: 'restart' }                                    // host feature 'restart'; answered with an 'action' event
+  | { t: 'lock-screen' }                                // host feature 'lock'; answered with an 'action' event
+  | { t: 'lock-on-disconnect'; enabled: boolean }       // lock the host when this side ends the session
   | { t: 'disconnect' }
 
-type SessionStatus = 'connecting' | 'handshaking' | 'awaiting-approval' | 'connected' | 'reconnecting' | 'closed'
+type SessionStatus = 'connecting' | 'handshaking' | 'awaiting-approval' | 'connected' | 'reconnecting'
+  | 'restarting'   // the host restarts at our request; the session reconnects when it is back (up to 10 min)
+  | 'closed'
 
 type SessionEvent =
   | { type: 'status'; status: SessionStatus; sas?: string; reason?: string; code?: CloseCode }
-  | { type: 'host'; name: string; os: Os; hostname: string; displays: DisplayInfo[]; activeDisplay: number; permissions: Permissions; authMode: AuthMode; fingerprint: string }
+  | { type: 'host'; name: string; os: Os; hostname: string; displays: DisplayInfo[]; activeDisplay: number; permissions: Permissions; authMode: AuthMode; fingerprint: string; features: string[] }
   | { type: 'video-config'; display: number; width: number; height: number; codec: 'h264' }
   | { type: 'audio-config'; sampleRate: number; channels: number; codec: 'opus' }  // host has audio; packets arrive on the video channel
   | { type: 'cursor-pos'; x: number; y: number; visible: boolean }
@@ -161,6 +167,7 @@ type SessionEvent =
   | { type: 'file'; transfer: FileTransfer }
   | { type: 'dir-listing'; req: number; path: string; entries: DirEntry[]; error: string | null }
   | { type: 'error'; message: string }
+  | { type: 'action'; action: 'restart' | 'lock'; error: string | null }  // null = done (restart: started)
 
 type CloseCode = 'offline' | 'wrong-password' | 'locked-out' | 'denied' | 'password-required' | 'host-key-changed'
   | 'timeout' | 'version' | 'network' | 'peer-left' | 'closed-by-host' | 'closed-by-me'
@@ -181,6 +188,15 @@ The UI decodes Opus with WebCodecs `AudioDecoder` and plays it with ~60 ms of ji
 missing it shows audio as unavailable.
 
 The UI acks nothing itself; Rust acks a frame when it hands it to the channel.
+
+`host.features` lists what the host offers beyond 2.0 (empty for 2.0 hosts): `restart`, `lock`, `autostart` (the
+host app starts with its login session, so a restart can reconnect), `wake-info`. The UI only offers actions the host
+supports.
+
+Restart: after `{ type: 'action', action: 'restart', error: null }` the host restarts. When the connection drops
+within 2 minutes the session goes to `restarting`, waits until the relay reports the host offline and online again,
+and reconnects (a session that used the one-time password asks for approval). It gives up after 10 minutes
+(`closed`, code `timeout`). Disconnecting while `restarting` ends the session.
 
 ### Host (this computer is being controlled)
 | Command | Args | Returns |

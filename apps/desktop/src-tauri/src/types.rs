@@ -484,6 +484,9 @@ pub enum SessionCommand {
     },
     Restart,
     LockScreen,
+    LockOnDisconnect {
+        enabled: bool,
+    },
     Disconnect,
 }
 
