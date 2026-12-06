@@ -61,6 +61,7 @@ type Settings = {
   oneTimePassword: boolean         // show/enable the one-time password
   directConnections: boolean       // LAN / Tailscale shortcut (default true)
   defaultQuality: Quality
+  maxFps: number                   // frame rate to ask hosts for; 0 = up to their display's refresh rate (default)
   defaultPermissions: Permissions  // what a session gets by default
   syncClipboard: boolean           // viewer default
   theme: 'system' | 'light' | 'dark'
@@ -132,7 +133,7 @@ type InputEvent =
 
 type SessionCommand =
   | { t: 'select-display'; id: number }
-  | { t: 'quality'; quality: Quality; maxFps: number }
+  | { t: 'quality'; quality: Quality; maxFps: number }  // maxFps 0 = up to the host display's refresh rate
   | { t: 'keyframe' }
   | { t: 'decode-mode'; mode: 'webcodecs' | 'native' }   // native = Rust decodes, video channel carries I420
   | { t: 'audio'; enabled: boolean }

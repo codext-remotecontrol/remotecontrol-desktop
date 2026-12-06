@@ -194,6 +194,11 @@ fragments (first plaintext byte: 1 = more, 0 = last).
 
    The bitrate adapts (AIMD) to frame-ack delay above the base delay, window stalls and measured throughput.
    Unchanged screens send nothing.
+
+   Frame rate: `SetQuality { max_fps }` caps it (0 = no cap; viewers before 2.1 send 60). The host streams at
+   `min(max_fps, preset limit, refresh rate of the shared display)`: Speed and Balanced allow up to 240 fps, Quality
+   30; a display that reports no refresh rate counts as 60 Hz. Above 60 fps only while the link keeps up: after a
+   bitrate back-off the host paces frames at 60 fps for 10 s. The bitrate limit is 1.5 x the preset's above 60 fps.
 3. Cursor: sent separately (`CursorPos`, `CursorShape`/`CursorRef`); the viewer draws it locally for zero-latency
    pointer feel.
 4. Input: viewer sends `MouseMove`/`MouseButton`/`Wheel`/`Key`/`Text`; the host ignores input without the control

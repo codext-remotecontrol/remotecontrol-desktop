@@ -41,7 +41,7 @@ pub struct DisplayInfo {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Quality {
-    /// Lowest latency: smaller picture, lower bitrate, up to 60 fps.
+    /// Lowest latency: smaller picture, lower bitrate, up to the display's refresh rate.
     Speed,
     /// Default: adapts to the link.
     Balanced,
@@ -172,6 +172,7 @@ pub enum Msg {
     },
     SetQuality {
         quality: Quality,
+        /// 0 = up to the refresh rate of the host's display.
         max_fps: u8,
     },
     SetAudio {
