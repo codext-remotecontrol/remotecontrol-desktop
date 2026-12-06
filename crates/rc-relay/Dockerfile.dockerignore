@@ -1,5 +1,6 @@
 **/target
 **/node_modules
 .git
-apps
+apps/**
+!apps/desktop/src-tauri/Cargo.toml
 relay
