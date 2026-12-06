@@ -64,6 +64,8 @@ export type SavedDevice = {
   hasPassword: boolean
   fingerprint: string | null
   pinned: boolean
+  /** MAC addresses for wake-on-LAN ("aa:bb:cc:dd:ee:ff"), learned while connected; empty until then. */
+  macs: string[]
 }
 
 export type Presence = { online: boolean; lastSeen: number | null }
@@ -193,6 +195,7 @@ export type SessionEvent =
   | { type: 'dir-listing'; req: number; path: string; entries: DirEntry[]; error: string | null }
   | { type: 'error'; message: string }
   | { type: 'action'; action: 'restart' | 'lock'; error: string | null }
+  | { type: 'wake-info'; macs: string[] }
 
 export type SessionSnapshot = {
   sessionId: string

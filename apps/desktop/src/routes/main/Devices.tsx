@@ -1,5 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Copy, Ellipsis, KeyRound, MonitorSmartphone, Pencil, Pin, PinOff, Plug, Search, Trash2, X } from 'lucide-react'
+import {
+  Copy,
+  Ellipsis,
+  KeyRound,
+  MonitorSmartphone,
+  Pencil,
+  Pin,
+  PinOff,
+  Plug,
+  Power,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -42,9 +55,8 @@ import { formatRelative } from '@/lib/format'
 import { formatId } from '@/lib/id'
 import { useApp, useT } from '@/lib/store'
 import type { Presence, SavedDevice } from '@/lib/types'
+import { canWake, presenceDelay, type PendingWake } from '@/lib/wake'
 import { connectTo } from './ConnectCard'
-
-const PRESENCE_INTERVAL = 15_000
 
 function sortDevices(list: SavedDevice[]) {
   return [...list].sort((a, b) => {
@@ -71,6 +83,7 @@ export function Devices() {
   const [presence, setPresence] = useState<Record<string, Presence>>({})
   const [query, setQuery] = useState('')
   const [dialog, setDialog] = useState<DialogState>(null)
+  const [wake, setWake] = useState<PendingWake | null>(null)
   const listRef = useRef<HTMLUListElement>(null)
 
   const load = useCallback(async () => {
@@ -93,22 +106,25 @@ export function Devices() {
   useEffect(() => {
     if (!ids) return
     let alive = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let last: Record<string, Presence> = {}
     const poll = async () => {
-      if (document.visibilityState !== 'visible') return
-      try {
-        const p = await api.presence(ids.split(','))
-        if (alive) setPresence(p)
-      } catch {
-        /* presence is best effort */
+      if (document.visibilityState === 'visible') {
+        try {
+          last = await api.presence(ids.split(','))
+          if (alive) setPresence(last)
+        } catch {
+          /* presence is best effort */
+        }
       }
+      if (alive) timer = setTimeout(() => void poll(), presenceDelay(Date.now(), wake, last))
     }
     void poll()
-    const id = setInterval(poll, PRESENCE_INTERVAL)
     return () => {
       alive = false
-      clearInterval(id)
+      clearTimeout(timer)
     }
-  }, [ids])
+  }, [ids, wake])
 
   const sorted = useMemo(() => sortDevices(devices ?? []), [devices])
   const filtered = useMemo(() => {
@@ -131,6 +147,16 @@ export function Devices() {
     try {
       await api.removeDevice(device.id)
       setDevices((list) => (list ?? []).filter((d) => d.id !== device.id))
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), 'error')
+    }
+  }
+
+  const wakeUp = async (device: SavedDevice) => {
+    try {
+      await api.wakeDevice(device.id)
+      toast(t('devices.wakeSent', { name: device.name }))
+      setWake({ id: device.id, at: Date.now() })
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e), 'error')
     }
@@ -226,6 +252,7 @@ export function Devices() {
                     onConnect={() => void connect(d)}
                     onAction={(action) => {
                       if (action === 'connect') void connect(d)
+                      else if (action === 'wake') void wakeUp(d)
                       else if (action === 'copy') void copyToClipboard(d.id, t('main.idCopied'))
                       else if (action === 'rename') setDialog({ kind: 'rename', device: d })
                       else if (action === 'password') setDialog({ kind: 'password', device: d })
@@ -278,7 +305,7 @@ type MenuItemComponent = React.ComponentType<{
   children?: React.ReactNode
 }>
 
-type DeviceAction = 'connect' | 'copy' | 'rename' | 'password' | 'forget' | 'pin' | 'remove'
+type DeviceAction = 'connect' | 'wake' | 'copy' | 'rename' | 'password' | 'forget' | 'pin' | 'remove'
 
 function DeviceRow({
   device,
@@ -301,6 +328,12 @@ function DeviceRow({
         <Plug />
         {t('devices.connect')}
       </Item>
+      {canWake(device) && (
+        <Item onSelect={() => onAction('wake')}>
+          <Power />
+          {t('devices.wake')}
+        </Item>
+      )}
       <Item onSelect={() => onAction('copy')}>
         <Copy />
         {t('devices.copyId')}

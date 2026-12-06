@@ -206,6 +206,18 @@ fragments (first plaintext byte: 1 = more, 0 = last).
 6. Audio (only while the viewer asked for it with `SetAudio` and has the audio permission): `AudioConfig
    { sample_rate: 48000, channels: 2 }`, then `AudioFrame { ts_us, opus }`, 20 ms Opus frames at about 96 kbit/s.
 7. `Ping`/`Pong` every 2 s for RTT.
+8. Optional features (v2.1): right after `HostInfo` the host sends `Features { list }` with the names it supports
+   (`rc_proto::msg::feature`: `restart`, `lock`, `autostart`, `wake-info`); the viewer answers with its own
+   (`second-factor`). A peer that sent none supports none. New messages are only appended to `Msg`, so peers before
+   v2.1 drop them as undecodable; check `Features` before relying on an answer.
+9. Wake-on-LAN: a host with `wake-info` sends `WakeInfo { macs }` after `Features`: the MAC addresses (6 bytes each)
+   of its physical Ethernet and Wi-Fi adapters, connected ones first, at most 8, possibly none. Loopback, VPN,
+   Tailscale, Docker, bridge and virtual machine adapters are left out where the OS tells them apart, and so are idle
+   adapters with a locally administered address. The viewer keeps at most 8 unicast, non-zero addresses; the app
+   stores them with the saved device. To wake it, the app sends a magic packet (6 x `0xFF`, then the address 16
+   times) by UDP broadcast to `255.255.255.255:9` and to the directed broadcast of each local IPv4 network on ports 9
+   and 7, three times (`rc_engine::wake`). Nothing relays these packets: they only reach a computer on the viewer's
+   own local network, and only if wake-on-LAN is enabled in its firmware and OS.
 
 ### Direct path (LAN, Tailscale)
 

@@ -68,6 +68,7 @@ export const api = {
     call<SavedDevice>('save_device', args),
   removeDevice: (id: string) => call<void>('remove_device', { id }),
   presence: (ids: string[]) => call<Record<string, Presence>>('presence', { ids }),
+  wakeDevice: (id: string) => call<void>('wake_device', { id }),
 
   connect: (id: string, password?: string, remember?: boolean) =>
     call<{ sessionId: string }>('connect', { id, password, remember }),

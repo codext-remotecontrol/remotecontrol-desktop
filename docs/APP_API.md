@@ -76,6 +76,7 @@ type SavedDevice = {
   hasPassword: boolean             // a permanent password is stored in the OS keychain
   fingerprint: string | null       // pinned host key fingerprint
   pinned: boolean
+  macs: string[]                   // wake-on-LAN addresses ("aa:bb:cc:dd:ee:ff") the host sent while connected; [] until then
 }
 
 type DisplayInfo = { id: number; name: string; width: number; height: number; scale: number; x: number; y: number; primary: boolean }
@@ -109,6 +110,12 @@ type FileTransfer = {
 | `save_device` | `{ id: string; name?: string; password?: string \| null; pinned?: boolean }` | `SavedDevice` |
 | `remove_device` | `{ id: string }` | - |
 | `presence` | `{ ids: string[] }` | `Record<string, { online: boolean; lastSeen: number \| null }>` |
+| `wake_device` | `{ id: string }` | - (sends wake-on-LAN magic packets to the device's `macs`) |
+
+`wake_device` fails with `unsupported` while the device has no `macs` (connect once while it is awake) and with
+`offline` when no packet could be sent. The packets are local broadcasts and are not relayed: they only reach a
+computer on this computer's local network, and only if wake-on-LAN is enabled in its firmware and OS. Whether it
+woke up shows in `presence` (the devices list polls every 3 s for 90 s after a wake-up instead of every 15 s).
 
 ### Viewer
 | Command | Args | Returns |
@@ -161,6 +168,7 @@ type SessionEvent =
   | { type: 'file'; transfer: FileTransfer }
   | { type: 'dir-listing'; req: number; path: string; entries: DirEntry[]; error: string | null }
   | { type: 'error'; message: string }
+  | { type: 'wake-info'; macs: string[] }                // the host's wake-on-LAN addresses, once per connection; the app saves them in SavedDevice.macs
 
 type CloseCode = 'offline' | 'wrong-password' | 'locked-out' | 'denied' | 'password-required' | 'host-key-changed'
   | 'timeout' | 'version' | 'network' | 'peer-left' | 'closed-by-host' | 'closed-by-me'
