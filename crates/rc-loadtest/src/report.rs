@@ -217,10 +217,68 @@ pub struct WaveSummary {
     pub recovered: u64,
     /// Per host, from the drop to online again.
     pub recover_ms: HistSummary,
+    /// Last sample before the wave (the sample at the wave's own instant may already miss some hosts).
     pub hosts_before: i64,
     pub hosts_min: i64,
     /// From the wave until the idle hosts are back to the count before it (5 s samples).
     pub back_after_s: Option<u64>,
+    /// All wave hosts are offline at once for at least the first backoff (1 s), shorter than a sample, so the
+    /// lowest count and the time below the goal come from the per-host recovery times, not from the samples.
+    pub hosts_lowest: i64,
+    /// `None`: the recovered wave hosts alone never brought the count back to the goal.
+    pub below_goal_ms: Option<f64>,
+}
+
+fn wave_summary(
+    n: usize,
+    at: u64,
+    kind: &str,
+    timeline: &[Sample],
+    counts: &BTreeMap<String, u64>,
+    hists: &BTreeMap<String, Hist>,
+    goal_hosts: u64,
+) -> WaveSummary {
+    let before = timeline.iter().rfind(|s| s.t < at).map_or(0, |s| s.hosts);
+    let after: Vec<&Sample> = timeline
+        .iter()
+        .filter(|s| s.t >= at && s.t <= at + 600_000)
+        .collect();
+    let dropped = counts
+        .get(&format!("wave{n}.dropped"))
+        .copied()
+        .unwrap_or(0);
+    let recover = hists
+        .get(&format!("wave{n}.recover_ms"))
+        .cloned()
+        .unwrap_or_default();
+    let lowest = before - dropped as i64;
+    let short = goal_hosts as i64 - lowest;
+    let below_goal_ms = if short <= 0 || dropped == 0 {
+        Some(0.0)
+    } else if short as u64 > recover.n {
+        None
+    } else {
+        Some((recover.quantile(short as f64 / dropped as f64) * 10.0).round() / 10.0)
+    };
+    WaveSummary {
+        n,
+        at_ms: at,
+        kind: kind.to_owned(),
+        dropped,
+        recovered: counts
+            .get(&format!("wave{n}.recovered"))
+            .copied()
+            .unwrap_or(0),
+        recover_ms: HistSummary::from(&recover),
+        hosts_before: before,
+        hosts_min: after.iter().map(|s| s.hosts).min().unwrap_or(before),
+        back_after_s: after
+            .iter()
+            .find(|s| s.hosts >= before)
+            .map(|s| (s.t - at) / 1000),
+        hosts_lowest: lowest,
+        below_goal_ms,
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -326,40 +384,19 @@ pub fn aggregate(
             }
         }
     }
-    let mut waves = Vec::new();
-    if let Some(r) = reports.iter().find(|r| !r.waves.is_empty()) {
-        for (i, (at, kind)) in r.waves.iter().enumerate() {
-            let n = i + 1;
-            let before = timeline.iter().rfind(|s| s.t <= *at).map_or(0, |s| s.hosts);
-            let after: Vec<&Sample> = timeline
+    let waves = reports
+        .iter()
+        .find(|r| !r.waves.is_empty())
+        .map(|r| {
+            r.waves
                 .iter()
-                .filter(|s| s.t > *at && s.t <= at + 600_000)
-                .collect();
-            waves.push(WaveSummary {
-                n,
-                at_ms: *at,
-                kind: kind.clone(),
-                dropped: counts
-                    .get(&format!("wave{n}.dropped"))
-                    .copied()
-                    .unwrap_or(0),
-                recovered: counts
-                    .get(&format!("wave{n}.recovered"))
-                    .copied()
-                    .unwrap_or(0),
-                recover_ms: hists
-                    .get(&format!("wave{n}.recover_ms"))
-                    .map(HistSummary::from)
-                    .unwrap_or_else(|| HistSummary::from(&Hist::default())),
-                hosts_before: before,
-                hosts_min: after.iter().map(|s| s.hosts).min().unwrap_or(before),
-                back_after_s: after
-                    .iter()
-                    .find(|s| s.hosts >= before)
-                    .map(|s| (s.t - at) / 1000),
-            });
-        }
-    }
+                .enumerate()
+                .map(|(i, (at, kind))| {
+                    wave_summary(i + 1, *at, kind, &timeline, &counts, &hists, goal_hosts)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let resources = reports
         .iter()
         .map(|r| {
@@ -550,22 +587,26 @@ pub fn markdown(s: &Summary) -> String {
         .collect();
     let _ = writeln!(
         o,
-        "| At or above the goal (UTC) | {} |",
+        "| At or above the goal (UTC, 5 s samples) | {} |",
         stretches.join(", ")
     );
     if !s.waves.is_empty() {
         let _ = writeln!(
             o,
-            "\n| Wave | at (UTC) | kind | hosts dropped / back | hosts before / lowest | back to before | recovery p50 / p95 / p99 / max (ms) |\n|---|---|---|---|---|---|---|"
+            "\n| Wave | at (UTC) | kind | hosts dropped / back | hosts before / lowest sample / lowest | back to before | below {} hosts | recovery p50 / p95 / p99 / max (ms) |\n|---|---|---|---|---|---|---|---|",
+            s.goal_hosts
         );
         for w in &s.waves {
             let back = w
                 .back_after_s
                 .map_or("no".to_string(), |b| format!("{b} s"));
+            let below = w
+                .below_goal_ms
+                .map_or("not back".to_string(), |b| format!("{b} ms"));
             let r = &w.recover_ms;
             let _ = writeln!(
                 o,
-                "| {} | {} | {} | {} / {} | {} / {} | {back} | {} / {} / {} / {} |",
+                "| {} | {} | {} | {} / {} | {} / {} / {} | {back} | {below} | {} / {} / {} / {} |",
                 w.n,
                 utc(w.at_ms),
                 w.kind,
@@ -573,6 +614,7 @@ pub fn markdown(s: &Summary) -> String {
                 w.recovered,
                 w.hosts_before,
                 w.hosts_min,
+                w.hosts_lowest,
                 r.p50,
                 r.p95,
                 r.p99,
@@ -613,7 +655,7 @@ pub fn markdown(s: &Summary) -> String {
     }
     if !s.events_per_minute.is_empty() {
         let _ = writeln!(o, "\n| Minute (UTC) | failures and drops |\n|---|---|");
-        for (m, kinds) in s.events_per_minute.iter().take(60) {
+        for (m, kinds) in &s.events_per_minute {
             let mut k: Vec<(&String, &u64)> = kinds.iter().collect();
             k.sort_by(|a, b| b.1.cmp(a.1));
             let list: Vec<String> = k.iter().take(4).map(|(k, v)| format!("{k} {v}")).collect();
@@ -625,4 +667,69 @@ pub fn markdown(s: &Summary) -> String {
         let _ = writeln!(o, "| {k} | {v} |");
     }
     o
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Shaped like soak run 47621688640: the wave fires on the sample grid and recovery takes about 2 s, so the
+    // sample at the wave already misses some hosts and no sample sees the dip.
+    #[test]
+    fn wave_against_the_sample_before_it_and_minutes_past_the_first_hour() {
+        let at = 1_796_545_265_000;
+        let sample = |t: u64, hosts: i64| Sample {
+            t,
+            hosts,
+            sessions: 10,
+            ..Sample::default()
+        };
+        let mut recover = Hist::default();
+        for ms in 1..=200 {
+            recover.record(ms as f64 * 10.0);
+        }
+        let report = Report {
+            waves: vec![(at, "close".into())],
+            hold_start_ms: at - 3_600_000,
+            hold_end_ms: at + 3_600_000,
+            counts: BTreeMap::from([
+                ("wave1.dropped".into(), 200),
+                ("wave1.recovered".into(), 200),
+            ]),
+            hists: BTreeMap::from([("wave1.recover_ms".into(), recover)]),
+            timeline: vec![
+                sample(at - 5000, 1000),
+                sample(at, 990),
+                sample(at + 5000, 1000),
+            ],
+            events: (0..90)
+                .map(|m| (at - 3_600_000 + m * 60_000, "host.drop.x".into()))
+                .collect(),
+            ..Report::default()
+        };
+        let dir = std::env::temp_dir().join(format!("rc-loadtest-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("result-0.json"),
+            serde_json::to_vec(&report).unwrap(),
+        )
+        .unwrap();
+        let summary = |goal| aggregate(std::slice::from_ref(&dir), goal, 1).unwrap();
+
+        let w = summary(900).waves.remove(0);
+        assert_eq!(
+            (w.hosts_before, w.hosts_min, w.hosts_lowest),
+            (1000, 990, 800)
+        );
+        assert_eq!(w.back_after_s, Some(5));
+        let below = w.below_goal_ms.unwrap();
+        assert!((1000.0..=1021.0).contains(&below), "{below}");
+        assert_eq!(summary(800).waves[0].below_goal_ms, Some(0.0));
+        assert_eq!(summary(1100).waves[0].below_goal_ms, None);
+
+        let md = markdown(&summary(900));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(md.matches("host.drop.x 1 |").count(), 90);
+        assert!(md.contains("| 1000 / 990 / 800 | 5 s | "), "{md}");
+    }
 }
