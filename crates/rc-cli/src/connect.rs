@@ -25,6 +25,7 @@ pub struct ConnectArgs {
     pub timeout: u64,
     pub data: Option<PathBuf>,
     pub quality: Quality,
+    pub fps: u32,
     pub wait_online: u64,
     pub clicks: Vec<Click>,
     pub type_text: Option<String>,
@@ -203,6 +204,7 @@ pub async fn connect(a: ConnectArgs) -> ExitCode {
     };
     o.clipboard_sync = !a.synthetic || clip_on;
     o.quality = a.quality;
+    o.max_fps = a.fps;
     o.reconnect = false;
     o.downloads_dir = a.save_dir.clone();
     if let Some(dir) = &a.data {

@@ -1,7 +1,7 @@
 import { hasKeyFrame, NAL_SPS, splitAnnexB } from './annexb'
 import { parseVideoPacket, type H264Packet, type I420Packet } from './header'
 import { codecString, parseSps } from './sps'
-import { I420Renderer } from './gl-renderer'
+import { FrameRenderer, I420Renderer } from './gl-renderer'
 
 export type DecodeMode = 'webcodecs' | 'native'
 
@@ -42,6 +42,7 @@ export class VideoPipeline {
   private canvas: HTMLCanvasElement | null = null
   private ctx2d: CanvasRenderingContext2D | null = null
   private gl: I420Renderer | null = null
+  private frameGl: FrameRenderer | null = null
   private decoder: VideoDecoder | null = null
   private configKey: string | null = null
   private configGen = 0
@@ -49,7 +50,6 @@ export class VideoPipeline {
   private queue: H264Packet[] = []
   private needKey = true
   private lastKeyRequest = 0
-  private pendingFrame: VideoFrame | null = null
   private pendingI420: I420Packet | null = null
   private raf = 0
   private submitted = new Map<number, number>()
@@ -97,6 +97,8 @@ export class VideoPipeline {
     if (!canvas || canvas === this.canvas) return
     this.gl?.destroy()
     this.gl = null
+    this.frameGl?.destroy()
+    this.frameGl = null
     this.ctx2d = null
     this.canvas = canvas
     if (this.mode === 'native') {
@@ -106,7 +108,11 @@ export class VideoPipeline {
         this.gl = null
       }
     } else {
-      this.ctx2d = canvas.getContext('2d', { alpha: false, desynchronized: true })
+      try {
+        this.frameGl = new FrameRenderer(canvas)
+      } catch {
+        this.ctx2d = canvas.getContext('2d', { alpha: false, desynchronized: true })
+      }
     }
     this.needKey = true
     this.requestKeyframe(true)
@@ -260,9 +266,9 @@ export class VideoPipeline {
           frame.close()
           return
         }
-        this.pendingFrame?.close()
-        this.pendingFrame = frame
-        this.schedule()
+        // Drawn right away: the page's next rendering update shows it, so waiting for an animation frame only
+        // delays the frame without making it reach the screen sooner.
+        this.drawFrame(frame)
       },
       error: () => this.fail(),
     })
@@ -298,8 +304,6 @@ export class VideoPipeline {
       /* ignore */
     }
     this.decoder = null
-    this.pendingFrame?.close()
-    this.pendingFrame = null
     this.queue = []
     this.mode = 'native'
     this.codec = null
@@ -323,33 +327,39 @@ export class VideoPipeline {
     this.hooks.onFrameSize(w, h)
   }
 
-  private draw() {
-    if (this.mode === 'webcodecs') {
-      const frame = this.pendingFrame
-      if (!frame) return
-      this.pendingFrame = null
-      const canvas = this.canvas
-      if (canvas && this.ctx2d) {
-        const w = frame.displayWidth
-        const h = frame.displayHeight
-        if (canvas.width !== w || canvas.height !== h) {
-          canvas.width = w
-          canvas.height = h
+  private drawFrame(frame: VideoFrame) {
+    const w = frame.displayWidth
+    const h = frame.displayHeight
+    try {
+      if (this.frameGl) {
+        this.frameGl.draw(frame)
+      } else if (this.canvas && this.ctx2d) {
+        if (this.canvas.width !== w || this.canvas.height !== h) {
+          this.canvas.width = w
+          this.canvas.height = h
         }
-        this.setSize(w, h)
         this.ctx2d.drawImage(frame, 0, 0, w, h)
-        this.markDrawn()
+      } else {
+        return
       }
+      this.setSize(w, h)
+      this.markDrawn()
+    } catch {
+      // WebGL that can't take a VideoFrame: decode in the engine instead.
+      this.switchToNative()
+    } finally {
       frame.close()
-    } else {
-      const p = this.pendingI420
-      if (!p) return
-      this.pendingI420 = null
-      if (this.gl) {
-        this.gl.draw(p)
-        this.setSize(p.width, p.height)
-        this.markDrawn()
-      }
+    }
+  }
+
+  private draw() {
+    const p = this.pendingI420
+    if (!p) return
+    this.pendingI420 = null
+    if (this.gl) {
+      this.gl.draw(p)
+      this.setSize(p.width, p.height)
+      this.markDrawn()
     }
   }
 
@@ -358,6 +368,7 @@ export class VideoPipeline {
     const canvas = this.canvas
     if (!canvas || !this.gotFirst || !canvas.width) return Promise.resolve(null)
     this.gl?.redraw()
+    this.frameGl?.redraw()
     return new Promise((resolve) => canvas.toBlob(resolve, 'image/png'))
   }
 
@@ -373,13 +384,12 @@ export class VideoPipeline {
     this.destroyed = true
     clearInterval(this.statsTimer)
     if (this.raf) cancelAnimationFrame(this.raf)
-    this.pendingFrame?.close()
-    this.pendingFrame = null
     try {
       if (this.decoder && this.decoder.state !== 'closed') this.decoder.close()
     } catch {
       /* ignore */
     }
     this.gl?.destroy()
+    this.frameGl?.destroy()
   }
 }

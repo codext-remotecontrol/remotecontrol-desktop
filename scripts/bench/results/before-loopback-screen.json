@@ -1,0 +1,407 @@
+{
+ "version": "a550862 (perf bac6bd3 + per-stage timestamps only)",
+ "at": "2026-12-06 16:00",
+ "method": "crates/rc-engine/examples/loopback.rs via scripts/bench/loopback_ab.py, 5 interleaved rounds of 15 s",
+ "args": [],
+ "note": "",
+ "summary": {
+  "stages": {
+   "decode": {
+    "median_ms": 1.7,
+    "run_medians_min_ms": 1.68,
+    "run_medians_max_ms": 1.7,
+    "p95_ms_median": 1.87
+   },
+   "encode": {
+    "median_ms": 6.13,
+    "run_medians_min_ms": 6.12,
+    "run_medians_max_ms": 6.17,
+    "p95_ms_median": 6.28
+   },
+   "frame_age_when_asked": {
+    "median_ms": 0.49,
+    "run_medians_min_ms": 0.32,
+    "run_medians_max_ms": 0.59,
+    "p95_ms_median": 1.11
+   },
+   "glass_to_captured": {
+    "median_ms": 1.13,
+    "run_medians_min_ms": 1.06,
+    "run_medians_max_ms": 1.17,
+    "p95_ms_median": 2.85
+   },
+   "network": {
+    "median_ms": 0.09,
+    "run_medians_min_ms": 0.09,
+    "run_medians_max_ms": 0.09,
+    "p95_ms_median": 0.11
+   },
+   "send_queue": {
+    "median_ms": 0.02,
+    "run_medians_min_ms": 0.02,
+    "run_medians_max_ms": 0.02,
+    "p95_ms_median": 0.02
+   },
+   "total": {
+    "median_ms": 9.07,
+    "run_medians_min_ms": 9.02,
+    "run_medians_max_ms": 9.17,
+    "p95_ms_median": 10.8
+   }
+  },
+  "fps_decoded_median": 106.5,
+  "fps_decoded_range": [
+   102.4,
+   107.5
+  ]
+ },
+ "runs": [
+  {
+   "asked_before_glass_share": 0.962,
+   "decoder": "openh264 (native)",
+   "encoder": "videotoolbox",
+   "fps_decoded": 107.0,
+   "frames_decoded": 1626,
+   "frames_sent": 1626,
+   "frames_traced": 1626,
+   "label": "before",
+   "path": "Lan",
+   "quality": "Balanced",
+   "rtt_ms_median": 0.10999999940395355,
+   "source": "screen (ScreenCaptureKit on macOS)",
+   "span_s": 15.2,
+   "stages": {
+    "decode": {
+     "mean_ms": 1.71,
+     "median_ms": 1.7,
+     "min_ms": 1.5,
+     "p95_ms": 1.85,
+     "p99_ms": 1.98
+    },
+    "encode": {
+     "mean_ms": 6.14,
+     "median_ms": 6.13,
+     "min_ms": 5.89,
+     "p95_ms": 6.27,
+     "p99_ms": 6.37
+    },
+    "frame_age_when_asked": {
+     "mean_ms": 0.56,
+     "median_ms": 0.59,
+     "min_ms": 0.0,
+     "p95_ms": 1.15,
+     "p99_ms": 1.27
+    },
+    "glass_to_captured": {
+     "mean_ms": 1.17,
+     "median_ms": 1.08,
+     "min_ms": 0.09,
+     "p95_ms": 2.86,
+     "p99_ms": 3.33
+    },
+    "network": {
+     "mean_ms": 0.09,
+     "median_ms": 0.09,
+     "min_ms": 0.06,
+     "p95_ms": 0.11,
+     "p99_ms": 0.13
+    },
+    "send_queue": {
+     "mean_ms": 0.02,
+     "median_ms": 0.02,
+     "min_ms": 0.01,
+     "p95_ms": 0.02,
+     "p99_ms": 0.04
+    },
+    "total": {
+     "mean_ms": 9.13,
+     "median_ms": 9.04,
+     "min_ms": 7.86,
+     "p95_ms": 10.86,
+     "p99_ms": 11.37
+    }
+   },
+   "video": "1920x1246",
+   "round": 1,
+   "load_avg_1m": 6.76
+  },
+  {
+   "asked_before_glass_share": 0.961,
+   "decoder": "openh264 (native)",
+   "encoder": "videotoolbox",
+   "fps_decoded": 106.5,
+   "frames_decoded": 1618,
+   "frames_sent": 1618,
+   "frames_traced": 1618,
+   "label": "before",
+   "path": "Lan",
+   "quality": "Balanced",
+   "rtt_ms_median": 0.14000000059604645,
+   "source": "screen (ScreenCaptureKit on macOS)",
+   "span_s": 15.2,
+   "stages": {
+    "decode": {
+     "mean_ms": 1.71,
+     "median_ms": 1.7,
+     "min_ms": 1.41,
+     "p95_ms": 1.87,
+     "p99_ms": 1.99
+    },
+    "encode": {
+     "mean_ms": 6.16,
+     "median_ms": 6.15,
+     "min_ms": 5.94,
+     "p95_ms": 6.3,
+     "p99_ms": 6.38
+    },
+    "frame_age_when_asked": {
+     "mean_ms": 0.41,
+     "median_ms": 0.32,
+     "min_ms": 0.0,
+     "p95_ms": 0.95,
+     "p99_ms": 0.98
+    },
+    "glass_to_captured": {
+     "mean_ms": 1.18,
+     "median_ms": 1.13,
+     "min_ms": 0.02,
+     "p95_ms": 2.65,
+     "p99_ms": 3.2
+    },
+    "network": {
+     "mean_ms": 0.09,
+     "median_ms": 0.09,
+     "min_ms": 0.06,
+     "p95_ms": 0.11,
+     "p99_ms": 0.13
+    },
+    "send_queue": {
+     "mean_ms": 0.02,
+     "median_ms": 0.02,
+     "min_ms": 0.01,
+     "p95_ms": 0.02,
+     "p99_ms": 0.04
+    },
+    "total": {
+     "mean_ms": 9.17,
+     "median_ms": 9.1,
+     "min_ms": 7.86,
+     "p95_ms": 10.7,
+     "p99_ms": 11.19
+    }
+   },
+   "video": "1920x1246",
+   "round": 2,
+   "load_avg_1m": 5.61
+  },
+  {
+   "asked_before_glass_share": 0.962,
+   "decoder": "openh264 (native)",
+   "encoder": "videotoolbox",
+   "fps_decoded": 106.3,
+   "frames_decoded": 1616,
+   "frames_sent": 1617,
+   "frames_traced": 1616,
+   "label": "before",
+   "path": "Lan",
+   "quality": "Balanced",
+   "rtt_ms_median": 0.10000000149011612,
+   "source": "screen (ScreenCaptureKit on macOS)",
+   "span_s": 15.2,
+   "stages": {
+    "decode": {
+     "mean_ms": 1.7,
+     "median_ms": 1.68,
+     "min_ms": 1.47,
+     "p95_ms": 1.85,
+     "p99_ms": 1.99
+    },
+    "encode": {
+     "mean_ms": 6.14,
+     "median_ms": 6.13,
+     "min_ms": 5.98,
+     "p95_ms": 6.27,
+     "p99_ms": 6.4
+    },
+    "frame_age_when_asked": {
+     "mean_ms": 0.55,
+     "median_ms": 0.49,
+     "min_ms": 0.01,
+     "p95_ms": 1.08,
+     "p99_ms": 1.88
+    },
+    "glass_to_captured": {
+     "mean_ms": 1.17,
+     "median_ms": 1.06,
+     "min_ms": 0.19,
+     "p95_ms": 2.82,
+     "p99_ms": 3.21
+    },
+    "network": {
+     "mean_ms": 0.09,
+     "median_ms": 0.09,
+     "min_ms": 0.05,
+     "p95_ms": 0.11,
+     "p99_ms": 0.12
+    },
+    "send_queue": {
+     "mean_ms": 0.02,
+     "median_ms": 0.02,
+     "min_ms": 0.01,
+     "p95_ms": 0.02,
+     "p99_ms": 0.04
+    },
+    "total": {
+     "mean_ms": 9.11,
+     "median_ms": 9.02,
+     "min_ms": 7.91,
+     "p95_ms": 10.8,
+     "p99_ms": 11.19
+    }
+   },
+   "video": "1920x1246",
+   "round": 3,
+   "load_avg_1m": 5.25
+  },
+  {
+   "asked_before_glass_share": 0.961,
+   "decoder": "openh264 (native)",
+   "encoder": "videotoolbox",
+   "fps_decoded": 107.5,
+   "frames_decoded": 1634,
+   "frames_sent": 1634,
+   "frames_traced": 1634,
+   "label": "before",
+   "path": "Lan",
+   "quality": "Balanced",
+   "rtt_ms_median": 0.10999999940395355,
+   "source": "screen (ScreenCaptureKit on macOS)",
+   "span_s": 15.2,
+   "stages": {
+    "decode": {
+     "mean_ms": 1.71,
+     "median_ms": 1.69,
+     "min_ms": 1.49,
+     "p95_ms": 1.88,
+     "p99_ms": 2.04
+    },
+    "encode": {
+     "mean_ms": 6.13,
+     "median_ms": 6.12,
+     "min_ms": 5.95,
+     "p95_ms": 6.28,
+     "p99_ms": 6.37
+    },
+    "frame_age_when_asked": {
+     "mean_ms": 0.56,
+     "median_ms": 0.54,
+     "min_ms": 0.0,
+     "p95_ms": 1.11,
+     "p99_ms": 1.21
+    },
+    "glass_to_captured": {
+     "mean_ms": 1.19,
+     "median_ms": 1.13,
+     "min_ms": 0.11,
+     "p95_ms": 2.86,
+     "p99_ms": 3.29
+    },
+    "network": {
+     "mean_ms": 0.09,
+     "median_ms": 0.09,
+     "min_ms": 0.05,
+     "p95_ms": 0.11,
+     "p99_ms": 0.13
+    },
+    "send_queue": {
+     "mean_ms": 0.02,
+     "median_ms": 0.02,
+     "min_ms": 0.01,
+     "p95_ms": 0.02,
+     "p99_ms": 0.03
+    },
+    "total": {
+     "mean_ms": 9.14,
+     "median_ms": 9.07,
+     "min_ms": 7.84,
+     "p95_ms": 10.77,
+     "p99_ms": 11.27
+    }
+   },
+   "video": "1920x1246",
+   "round": 4,
+   "load_avg_1m": 6.63
+  },
+  {
+   "asked_before_glass_share": 0.925,
+   "decoder": "openh264 (native)",
+   "encoder": "videotoolbox",
+   "fps_decoded": 102.4,
+   "frames_decoded": 1556,
+   "frames_sent": 1555,
+   "frames_traced": 1555,
+   "label": "before",
+   "path": "Lan",
+   "quality": "Balanced",
+   "rtt_ms_median": 0.12999999523162842,
+   "source": "screen (ScreenCaptureKit on macOS)",
+   "span_s": 15.2,
+   "stages": {
+    "decode": {
+     "mean_ms": 1.77,
+     "median_ms": 1.7,
+     "min_ms": 1.51,
+     "p95_ms": 2.05,
+     "p99_ms": 3.3
+    },
+    "encode": {
+     "mean_ms": 6.23,
+     "median_ms": 6.17,
+     "min_ms": 5.97,
+     "p95_ms": 6.47,
+     "p99_ms": 7.47
+    },
+    "frame_age_when_asked": {
+     "mean_ms": 0.82,
+     "median_ms": 0.44,
+     "min_ms": 0.01,
+     "p95_ms": 2.32,
+     "p99_ms": 9.84
+    },
+    "glass_to_captured": {
+     "mean_ms": 1.27,
+     "median_ms": 1.17,
+     "min_ms": 0.01,
+     "p95_ms": 2.85,
+     "p99_ms": 3.67
+    },
+    "network": {
+     "mean_ms": 0.1,
+     "median_ms": 0.09,
+     "min_ms": 0.05,
+     "p95_ms": 0.13,
+     "p99_ms": 0.18
+    },
+    "send_queue": {
+     "mean_ms": 0.02,
+     "median_ms": 0.02,
+     "min_ms": 0.01,
+     "p95_ms": 0.03,
+     "p99_ms": 0.07
+    },
+    "total": {
+     "mean_ms": 9.38,
+     "median_ms": 9.17,
+     "min_ms": 7.8,
+     "p95_ms": 10.93,
+     "p99_ms": 12.85
+    }
+   },
+   "video": "1920x1246",
+   "round": 5,
+   "load_avg_1m": 5.33
+  }
+ ],
+ "setup": "MacBook Pro Mac16,8 (Apple M4 Pro, 14 cores, 24 GB), macOS 27.2.1, built-in display 3024x1964 at 120 Hz; host and viewer in one process, local rc-relay, direct link over 127.0.0.1, Balanced, frame rate Max; VideoToolbox encoder, OpenH264 decoder (native decode mode); other builds were running on the machine (1 minute load average per run in load_avg_1m).",
+ "source": "Real screen: ScreenCaptureKit, 1920x1246 at 120 Hz; scripts/bench/motion.swift 240x160 window changes every refresh; glass = SCStreamFrameInfoDisplayTime."
+}

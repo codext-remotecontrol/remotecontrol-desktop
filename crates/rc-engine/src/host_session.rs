@@ -429,6 +429,9 @@ pub(crate) async fn run(
                 let (sent, blocked) = pipeline.take_interval();
                 let rate = aimd.tick(pipeline.bitrate(), pipeline.max_bitrate(), sent, blocked);
                 pipeline.set_bitrate(rate);
+                let st = pipeline.stats();
+                tracing::debug!(rate, fps = st.fps, paced = st.paced, frames = st.window_frames, bytes = st.window_bytes,
+                    blocked_ms = blocked.as_millis() as u64, sent, "video flow");
             }
         }
     };

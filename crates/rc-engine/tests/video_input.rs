@@ -487,3 +487,62 @@ async fn encoder_handover_keeps_the_session() {
     .await;
     host.service.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn frame_rate_follows_the_display_refresh_rate_and_the_viewer() {
+    let relay = TestRelay::start().await;
+    let host = start_host(&relay, |_, s| s.refresh_rate = Some(120)).await;
+    let mut v = connect(&relay, &host.id, |o| o.password = Some("secret!".into()));
+    wait_status(&mut v, SessionStatus::Connected).await;
+    let h = host.handles.clone();
+    wait_until(T, move || {
+        h.capturers_opened.lock().iter().any(|o| o.fps == 120)
+    })
+    .await;
+    // frames keep coming at the higher rate (the synthetic capture paces itself at o.fps)
+    let start = Instant::now();
+    let mut frames = 0;
+    while start.elapsed() < Duration::from_secs(1) {
+        next_frame(&mut v).await;
+        frames += 1;
+    }
+    assert!(frames > 70, "{frames} frames in a second");
+
+    v.session.command(SessionCommand::Quality {
+        quality: Quality::Balanced,
+        max_fps: 60,
+    });
+    let h = host.handles.clone();
+    wait_until(T, move || {
+        h.capturers_opened
+            .lock()
+            .last()
+            .is_some_and(|o| o.fps == 60)
+    })
+    .await;
+    v.session.command(SessionCommand::Quality {
+        quality: Quality::Quality,
+        max_fps: 0,
+    });
+    let h = host.handles.clone();
+    wait_until(T, move || {
+        h.capturers_opened
+            .lock()
+            .last()
+            .is_some_and(|o| o.fps == 30)
+    })
+    .await;
+    host.service.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unknown_refresh_rate_streams_at_60() {
+    let relay = TestRelay::start().await;
+    let host = start_host(&relay, |_, _| {}).await;
+    let mut v = connect(&relay, &host.id, |o| o.password = Some("secret!".into()));
+    wait_status(&mut v, SessionStatus::Connected).await;
+    next_frame(&mut v).await;
+    let opened = host.handles.capturers_opened.lock().clone();
+    assert!(opened.iter().all(|o| o.fps == 60), "{opened:?}");
+    host.service.shutdown().await;
+}

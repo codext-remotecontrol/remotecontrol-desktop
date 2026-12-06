@@ -358,7 +358,10 @@ impl VtEncoder {
         let (jobs, rx) = mpsc::channel::<Job>();
         std::thread::Builder::new()
             .name("rc-videotoolbox".into())
-            .spawn(move || rx.into_iter().for_each(|job| job()))
+            .spawn(move || {
+                crate::prioritize_current_thread();
+                rx.into_iter().for_each(|job| job())
+            })
             .map_err(|e| MediaError::Other(e.into()))?;
         let core = Core {
             shared: Arc::default(),
@@ -530,7 +533,7 @@ impl Core {
         unsafe {
             s.set(
                 kVTCompressionPropertyKey_ExpectedFrameRate,
-                &number(self.fps as i64),
+                &number(h264::level_fps(w, h, self.fps) as i64),
             );
             s.set(
                 kVTCompressionPropertyKey_MaxKeyFrameInterval,

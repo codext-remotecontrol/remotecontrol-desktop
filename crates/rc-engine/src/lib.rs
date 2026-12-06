@@ -20,6 +20,7 @@ mod recorder;
 pub mod relay;
 pub mod screenshot;
 pub mod totp;
+pub mod trace;
 pub mod video;
 pub mod viewer;
 pub mod wake;

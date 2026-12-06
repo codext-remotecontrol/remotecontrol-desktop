@@ -25,6 +25,8 @@ pub struct Monitor {
     pub info: DisplayInfo,
     /// GDI device name, e.g. `\\.\DISPLAY1`; matches `DXGI_OUTPUT_DESC::DeviceName`.
     pub gdi_name: String,
+    /// Refresh rate of the current mode in Hz.
+    pub refresh: Option<u32>,
 }
 
 struct Target {
@@ -134,6 +136,7 @@ pub fn monitors() -> Result<Vec<Monitor>> {
             dmSize: size_of::<DEVMODEW>() as u16,
             ..Default::default()
         };
+        let mut refresh = None;
         if unsafe {
             EnumDisplaySettingsW(PCWSTR(mi.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm)
         }
@@ -146,6 +149,8 @@ pub fn monitors() -> Result<Vec<Monitor>> {
             let pos = unsafe { dm.Anonymous1.Anonymous2.dmPosition };
             x = pos.x;
             y = pos.y;
+            // 0 and 1 stand for the hardware's default rate.
+            refresh = (dm.dmDisplayFrequency > 1).then_some(dm.dmDisplayFrequency);
         }
         let (mut dx, mut dy) = (0u32, 0u32);
         let scale = match unsafe { GetDpiForMonitor(h, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) } {
@@ -182,6 +187,7 @@ pub fn monitors() -> Result<Vec<Monitor>> {
                 primary: mi.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
             },
             gdi_name,
+            refresh,
         });
     }
     out.sort_by_key(|m| (!m.info.primary, m.info.x, m.info.y));

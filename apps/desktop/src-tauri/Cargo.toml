@@ -19,6 +19,10 @@ path = "src/lib.rs"
 name = "remotecontrol"
 path = "src/main.rs"
 
+[features]
+# A second copy of the app for the latency bench (src/bench.rs).
+bench = []
+
 [build-dependencies]
 tauri-build = { version = "2.8.0", features = [] }
 
@@ -53,3 +57,8 @@ dirs = "6"
 keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKPreferences", "WKWebViewConfiguration"] }

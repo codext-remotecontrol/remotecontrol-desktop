@@ -1054,9 +1054,11 @@ impl Decoder {
         std::thread::Builder::new()
             .name("rc-decoder".into())
             .spawn(move || {
+                rc_media::prioritize_current_thread();
                 for (seq, key, ts, data) in rx {
                     match dec.decode(&data) {
                         Ok(Some(f)) => {
+                            crate::trace::mark(seq, crate::trace::Stage::Decoded, Instant::now());
                             let Some(me) = weak.upgrade() else { return };
                             if let Some(sink) = me.video_sink() {
                                 sink(video::native_packet(
@@ -1330,6 +1332,7 @@ impl Live {
     }
 
     async fn on_video(&mut self, seq: u32, key: bool, ts_us: u64, data: Vec<u8>) {
+        crate::trace::mark(seq, crate::trace::Stage::Received, Instant::now());
         if self.me.record_frame(seq, key, ts_us, &data) {
             self.outbox.send(Msg::RequestKeyframe).await;
         }

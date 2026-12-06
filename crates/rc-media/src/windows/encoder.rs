@@ -508,7 +508,7 @@ impl MfEncoder {
                 "{width}x{height} is not an even size of at least 16x16"
             )));
         }
-        let fps = cfg.fps.clamp(1, 240);
+        let fps = crate::h264::level_fps(width, height, cfg.fps.clamp(1, 240));
         unsafe {
             let mut events = None;
             if let Ok(attrs) = mft.GetAttributes() {

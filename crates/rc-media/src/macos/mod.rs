@@ -173,6 +173,14 @@ pub fn open_capturer(opts: &CaptureOptions) -> Result<Box<dyn Capturer>> {
     Ok(Box::new(SckCapturer::new(opts)?))
 }
 
+/// The current mode's refresh rate (120 on ProMotion displays, which adapt below that).
+pub fn refresh_rate(display: u32) -> Option<u32> {
+    let id = if display == 0 { CGMainDisplayID() } else { display };
+    let mode = CGDisplayCopyDisplayMode(id)?;
+    let hz = CGDisplayMode::refresh_rate(Some(&mode));
+    (hz >= 1.0).then(|| hz.round() as u32)
+}
+
 pub fn open_encoder(cfg: &EncoderConfig) -> Result<Box<dyn VideoEncoder>> {
     if cfg.hardware && vt::resting() {
         tracing::debug!("VideoToolbox stalled recently, using OpenH264");

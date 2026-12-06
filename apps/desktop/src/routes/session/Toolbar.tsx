@@ -284,9 +284,10 @@ function ToolbarContent({
             value={String(maxFps)}
             onChange={(v) => actions.setQuality(quality, Number(v))}
             options={[
-              { value: '15', label: '15 fps' },
-              { value: '30', label: '30 fps' },
-              { value: '60', label: '60 fps' },
+              { value: '15', label: '15' },
+              { value: '30', label: '30' },
+              { value: '60', label: '60' },
+              { value: '0', label: t('fps.max') },
             ]}
           />
         </PopoverContent>

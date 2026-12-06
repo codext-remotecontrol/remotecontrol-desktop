@@ -124,6 +124,10 @@ pub fn open_capturer(opts: &CaptureOptions) -> Result<Box<dyn Capturer>> {
     Ok(Box::new(capture::DxgiCapturer::new(opts)?))
 }
 
+pub fn refresh_rate(display: u32) -> Option<u32> {
+    display::find(display).ok()?.refresh
+}
+
 pub fn open_encoder(cfg: &EncoderConfig) -> Result<Box<dyn VideoEncoder>> {
     encoder::open(cfg)
 }

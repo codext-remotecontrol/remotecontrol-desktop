@@ -1,0 +1,19 @@
+{
+ "frames": 1519,
+ "captured": 3483,
+ "median_ms": 46.5,
+ "p95_ms": 80.5,
+ "p99_ms": 113.5,
+ "min_ms": 29.8,
+ "mean_ms": 47.4,
+ "fps_shown": 50.7,
+ "gap_p95_ms": 33.3,
+ "span_s": 30.0,
+ "label": "RemoteControl 2.0.1 LAN direct, Balanced",
+ "mbps": 0.29,
+ "offset_ms": 4.53,
+ "offset_drift_ms": 0.43,
+ "ssh_rtt_ms": 5.47,
+ "note": "",
+ "at": "2026-12-06 08:11"
+}

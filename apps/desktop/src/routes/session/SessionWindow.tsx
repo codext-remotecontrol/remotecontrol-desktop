@@ -223,8 +223,12 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
   useEffect(() => {
     if (status !== 'connected' || appliedDefaults.current || !settings) return
     appliedDefaults.current = true
-    useSession.setState({ quality: settings.defaultQuality, clipboardSync: settings.syncClipboard })
-    command({ t: 'quality', quality: settings.defaultQuality, maxFps: useSession.getState().maxFps })
+    useSession.setState({
+      quality: settings.defaultQuality,
+      maxFps: settings.maxFps,
+      clipboardSync: settings.syncClipboard,
+    })
+    command({ t: 'quality', quality: settings.defaultQuality, maxFps: settings.maxFps })
     command({ t: 'clipboard-sync', enabled: settings.syncClipboard })
     if (useSession.getState().lockOnDisconnect) command({ t: 'lock-on-disconnect', enabled: true })
   }, [status, settings, command])

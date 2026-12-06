@@ -195,16 +195,22 @@ fragments (first plaintext byte: 1 = more, 0 = last).
 1. Host: `AuthOk` (or `AwaitingApproval`, then `AuthOk` / `Bye`), then `HostInfo`, `VideoConfig`, key frame.
 2. Video: `VideoFrame` (H.264 Annex B). The viewer answers every frame (cumulatively) with `VideoAck { seq }`. The
    host limits what is unacknowledged and skips capturing (never drops encoded frames) while the window is full:
-   * frames: `clamp(ceil(srtt * fps) + 1, 3, 12)` (srtt from `Ping`/`Pong`, fps = current target), so long paths
-     still get the full frame rate;
+   * frames: `clamp(ceil(srtt * fps) + 1, 3, max(12, fps / 5))` (srtt from `Ping`/`Pong`, fps = current target),
+     so long paths still get the full frame rate;
    * bytes: at most `1.5 * delivery_rate * base_delay`, where the delivery rate is the 2 s windowed maximum of
      per-ack samples (bytes acknowledged while the frame was in flight / its ack delay) and the base delay is the
      ack delay of a frame sent while nothing else was in flight (no queueing in it). Two frames may always be in
      flight. A base delay older than 10 s is re-measured by letting the window drain once. This keeps a slow
      uplink from building a queue: delay stays near RTT plus a few frame transmission times.
 
-   The bitrate adapts (AIMD) to frame-ack delay above the base delay, window stalls and measured throughput.
+   The bitrate adapts (AIMD) to frame-ack delay above the base delay, stalls on the byte limit and measured
+   throughput. Waiting on the frame limit (a round trip already holds its frames) is no reason to back off.
    Unchanged screens send nothing.
+
+   Frame rate: `SetQuality { max_fps }` caps it (0 = no cap; viewers before 2.1 send 60). The host streams at
+   `min(max_fps, preset limit, refresh rate of the shared display)`: Speed and Balanced allow up to 240 fps, Quality
+   30; a display that reports no refresh rate counts as 60 Hz. Above 60 fps only while the link keeps up: after a
+   bitrate back-off the host paces frames at 60 fps for 10 s. The bitrate limit is 1.5 x the preset's above 60 fps.
 3. Cursor: sent separately (`CursorPos`, `CursorShape`/`CursorRef`); the viewer draws it locally for zero-latency
    pointer feel.
 4. Input: viewer sends `MouseMove`/`MouseButton`/`Wheel`/`Key`/`Text`; the host ignores input without the control

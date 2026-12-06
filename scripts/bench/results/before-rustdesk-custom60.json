@@ -1,0 +1,19 @@
+{
+ "frames": 1489,
+ "captured": 3402,
+ "median_ms": 87.2,
+ "p95_ms": 129.2,
+ "p99_ms": 154.2,
+ "min_ms": 70.6,
+ "mean_ms": 88.5,
+ "fps_shown": 49.8,
+ "gap_p95_ms": 25.0,
+ "span_s": 29.9,
+ "label": "RustDesk LAN, custom 50% / 60 fps",
+ "mbps": 0.57,
+ "offset_ms": 2.89,
+ "offset_drift_ms": 0.73,
+ "ssh_rtt_ms": 6.06,
+ "note": "",
+ "at": "2026-12-06 08:04"
+}

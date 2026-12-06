@@ -1,0 +1,16 @@
+{
+ "frames": 800,
+ "captured": 1610,
+ "median_ms": 22.5,
+ "p95_ms": 80.1,
+ "p99_ms": 89.1,
+ "min_ms": 21.8,
+ "mean_ms": 31.9,
+ "fps_shown": 57.9,
+ "gap_p95_ms": 25.0,
+ "span_s": 13.8,
+ "label": "AnyDesk 9.8 LAN, default (14 s, app quit during run)",
+ "offset_ms": 4.53,
+ "ssh_rtt_ms": 5.24,
+ "mbps": null
+}

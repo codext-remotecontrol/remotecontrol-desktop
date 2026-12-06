@@ -1,0 +1,19 @@
+{
+ "frames": 1179,
+ "captured": 1179,
+ "median_ms": 8.9,
+ "p95_ms": 9.2,
+ "p99_ms": 9.2,
+ "min_ms": 0.2,
+ "mean_ms": 8.7,
+ "fps_shown": 118.4,
+ "gap_p95_ms": 8.3,
+ "span_s": 10.0,
+ "label": "Floor: clock read directly on the same Mac (560x260 window)",
+ "mbps": null,
+ "offset_ms": 0.0,
+ "offset_drift_ms": 0.0,
+ "ssh_rtt_ms": 0.0,
+ "note": "",
+ "at": "2026-12-06 17:02"
+}

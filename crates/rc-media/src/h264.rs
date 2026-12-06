@@ -2,6 +2,15 @@
 
 const START: [u8; 4] = [0, 0, 0, 1];
 
+/// The frame rate to tell an encoder for a `width` x `height` picture: at most `fps`, and low enough that the level
+/// it derives stays at 5.2 or below (2,073,600 macroblocks per second). OpenH264 and many hardware decoders refuse
+/// level 6 streams, which encoders signal for 1920 x 1246 at 240 fps; the real frame rate may still be higher.
+pub fn level_fps(width: u32, height: u32, fps: u32) -> u32 {
+    const MAX_MBPS: u64 = 2_073_600;
+    let mbs = (width.div_ceil(16) as u64 * height.div_ceil(16) as u64).max(1);
+    (MAX_MBPS / mbs).clamp(1, fps.max(1) as u64) as u32
+}
+
 /// NAL units of an Annex B buffer (without start codes).
 pub fn nal_units(annex_b: &[u8]) -> impl Iterator<Item = &[u8]> {
     let mut starts = Vec::new();
@@ -282,6 +291,15 @@ pub fn parse_sps(nal: &[u8]) -> Option<SpsInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn level_fps_stays_within_level_5_2() {
+        assert_eq!(level_fps(1920, 1246, 120), 120);
+        assert_eq!(level_fps(1920, 1080, 240), 240);
+        assert_eq!(level_fps(1920, 1246, 240), 221);
+        assert_eq!(level_fps(3840, 2160, 120), 64);
+        assert_eq!(level_fps(16, 16, 0), 1);
+    }
 
     #[test]
     fn split_and_convert() {

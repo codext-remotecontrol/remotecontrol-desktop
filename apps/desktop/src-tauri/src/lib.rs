@@ -1,4 +1,6 @@
 pub mod backend;
+#[cfg(feature = "bench")]
+mod bench;
 pub mod commands;
 pub mod engine_backend;
 pub mod h264;
@@ -10,6 +12,8 @@ pub mod shell;
 pub mod tray;
 pub mod types;
 pub mod video;
+#[cfg(target_os = "macos")]
+mod webkit;
 pub mod windows;
 
 use std::sync::Arc;
@@ -58,6 +62,7 @@ fn window_state_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
         .build()
 }
 
+#[cfg_attr(feature = "bench", allow(dead_code))]
 fn sync_launch_at_login(app: &tauri::AppHandle, backend: BackendState) {
     let enabled = match app.autolaunch().is_enabled() {
         Ok(enabled) => enabled,
@@ -115,6 +120,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         language,
         simulated_backend && cfg!(debug_assertions),
     )?;
+    // A bench build shares the installed app's login item; it leaves it alone.
+    #[cfg(feature = "bench")]
+    bench::start(&handle, backend);
+    #[cfg(not(feature = "bench"))]
     sync_launch_at_login(&handle, backend);
 
     if !launched_in_background() {

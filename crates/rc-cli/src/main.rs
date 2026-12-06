@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! rc-cli host [--synthetic] [--relay URL] [--password PW] [--data DIR]
-//! rc-cli connect <id> [--password PW] [--relay URL] [--frames N] [--synthetic] [--json]
+//! rc-cli connect <id> [--password PW] [--relay URL] [--frames N] [--fps N] [--synthetic] [--json]
 //!                     [--click X,Y] [--type TEXT] [--send-file F] [--fetch-file F] [--clipboard TEXT] ...
 //! rc-cli relay-check [--relay URL]
 //! ```
@@ -114,6 +114,9 @@ enum Cmd {
         /// Print the result as one JSON line (also when something failed).
         #[arg(long)]
         json: bool,
+        /// Highest frame rate to ask for (0 = up to the host display's refresh rate).
+        #[arg(long, default_value_t = 0)]
+        fps: u32,
     },
     /// Check that a relay answers.
     RelayCheck {
@@ -166,6 +169,7 @@ async fn main() -> ExitCode {
             expect_clipboard,
             screenshot,
             json,
+            fps,
         } => {
             let quality = match quality.as_str() {
                 "speed" => Quality::Speed,
@@ -193,6 +197,7 @@ async fn main() -> ExitCode {
                 expect_clipboard,
                 screenshot,
                 json,
+                fps,
             };
             connect::connect(opts).await
         }

@@ -26,7 +26,8 @@ impl Secrets {
     pub fn new(data_dir: &Path) -> Self {
         Self {
             fallback_path: data_dir.join("secrets.json"),
-            use_fallback: AtomicBool::new(false),
+            // A bench build runs next to the installed app and must not touch its keychain items.
+            use_fallback: AtomicBool::new(cfg!(feature = "bench")),
             lock: Mutex::new(()),
         }
     }
