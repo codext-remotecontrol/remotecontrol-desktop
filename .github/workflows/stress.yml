@@ -112,9 +112,10 @@ jobs:
         run: |
           p=target/debug/examples/vt_crash_probe
           dir=~/Library/Logs/DiagnosticReports
+          to() { if command -v timeout > /dev/null; then timeout "$@"; elif command -v gtimeout > /dev/null; then gtimeout "$@"; else shift; "$@"; fi; }
           probe() {
             touch marker
-            for k in 1 2 3 4 5; do timeout 60 env $1 "$p" $2 > out.txt 2>&1 || echo "  exit $?"; tail -1 out.txt; done
+            for k in 1 2 3 4 5; do to 60 env $1 "$p" $2 > out.txt 2>&1 || echo "  exit $?"; tail -1 out.txt; done
             sleep 3
             echo "== [$1] $2: $(find $dir -name 'VTEncoderXPCService*' -newer marker | wc -l | tr -d ' ') service crashes in 5 runs"
           }
