@@ -65,6 +65,11 @@ RemoteControl switches to a direct connection by itself. You can run your own re
 
 How it compares with TeamViewer, AnyDesk and RustDesk, feature by feature: [docs/COMPARISON.md](docs/COMPARISON.md).
 
+<p align="center">
+  <img src="docs/screenshots/session-actions.png" width="360" alt="Session toolbar with the menu to lock or restart the remote computer">
+  <img src="docs/screenshots/settings-two-factor.png" width="360" alt="Security settings with the code from an authenticator app turned on">
+</p>
+
 ## Fast
 
 - Hardware H.264 encoding (VideoToolbox on macOS, Media Foundation on Windows, OpenH264 fallback) and hardware

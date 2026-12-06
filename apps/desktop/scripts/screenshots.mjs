@@ -51,16 +51,16 @@ await shot('main-update', { url: '?mock=instant,light,update', wait: 1500, run: 
 await shot('main-german', { url: '?mock=instant,light&lang=de', run: revealOtp })
 await shot('main-empty', { url: '?mock=instant,light,empty', run: revealOtp })
 await shot('main-history', { url: '?mock=instant,light&view=history', run: revealOtp })
-await shot('main-groups', {
+await shot('main-groups', { url: '?mock=instant,light', run: revealOtp })
+await shot('device-move-to-group', {
   url: '?mock=instant,light',
   run: async (page) => {
     await revealOtp(page)
-    await page.getByRole('button', { name: /^Family/ }).click()
     await page
       .locator('[data-device-row]', { hasText: 'Design MacBook' })
       .click({ button: 'right', position: { x: 260, y: 30 } })
-    await page.getByRole('menuitem', { name: 'Move to group…' }).hover()
-    await page.waitForTimeout(300)
+    await page.getByRole('menuitem', { name: 'Move to group…' }).click()
+    await page.waitForTimeout(500)
   },
 })
 await shot('connect-error', {
@@ -97,7 +97,7 @@ await shot('settings-approved-devices', {
   wait: 1000,
   run: async (page) => {
     await page.mouse.move(540, 500)
-    await page.mouse.wheel(0, 540)
+    await page.mouse.wheel(0, 480)
     await page.waitForTimeout(500)
   },
 })
