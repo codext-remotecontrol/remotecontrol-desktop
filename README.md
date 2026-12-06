@@ -76,7 +76,13 @@ How it compares with TeamViewer, AnyDesk and RustDesk, feature by feature: [docs
   decoding with WebCodecs.
 - Latency-first flow control: the sender keeps only as many frames in flight as the link carries and skips captures
   instead of queueing; an unchanged screen sends nothing.
-- Direct LAN and Tailscale paths are found automatically; the relay stays as a fallback.
+- Streams up to the host display's refresh rate (120 Hz ProMotion, 144 and 240 Hz displays) while the link keeps up;
+  the frame rate is a setting (30, 60 or Max).
+- The viewer draws each frame with WebGL2 the moment it is decoded. Measured glass-to-glass latency and how it was
+  measured: [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+- Direct LAN and Tailscale paths are found automatically; the relay stays as a fallback. In a load test the Cloudflare
+  relay held more than 150,000 idle hosts and 2,000 active sessions for over two hours (peak 160,200 hosts):
+  [docs/SCALING.md](docs/SCALING.md).
 - Rust core and a small native Tauri 2 shell instead of Electron.
 
 ## Secure
