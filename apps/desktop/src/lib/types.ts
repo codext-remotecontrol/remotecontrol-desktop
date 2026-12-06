@@ -64,6 +64,31 @@ export type SavedDevice = {
   hasPassword: boolean
   fingerprint: string | null
   pinned: boolean
+  /** Address book group; null = not in a group. */
+  group: string | null
+}
+
+export type HistoryDirection = 'incoming' | 'outgoing'
+
+/** One session on this computer (incoming) or from it (outgoing), however often it reconnected. */
+export type HistoryEntry = {
+  id: string
+  direction: HistoryDirection
+  /** Outgoing: the remote computer. Incoming: the id the viewer claimed, trusted only when knownDevice. */
+  deviceId: string | null
+  name: string
+  os: Os | null
+  /** Incoming: this viewer (id + key) was approved on this computer before. */
+  knownDevice: boolean
+  /** Incoming: the viewer's key. Outgoing: the remote computer's key. */
+  fingerprint: string | null
+  authMode: AuthMode | null
+  startedAt: number
+  endedAt: number | null
+  /** 'connected', or the close code of an outgoing attempt that never connected; null while connecting. */
+  outcome: 'connected' | CloseCode | null
+  /** Why it ended: the host's reason (incoming), the close code (outgoing) or 'interrupted'; null while open. */
+  endReason: string | null
 }
 
 export type Presence = { online: boolean; lastSeen: number | null }
@@ -120,13 +145,7 @@ export type SessionCommand =
   | { t: 'disconnect' }
 
 export type SessionStatus =
-  | 'connecting'
-  | 'handshaking'
-  | 'awaiting-approval'
-  | 'connected'
-  | 'reconnecting'
-  | 'restarting'
-  | 'closed'
+  'connecting' | 'handshaking' | 'awaiting-approval' | 'connected' | 'reconnecting' | 'restarting' | 'closed'
 
 export type CloseCode =
   | 'offline'
@@ -229,6 +248,7 @@ export type AppEvents = {
   'host-chat': HostChatEvent
   'host-file': HostFileEvent
   'host-error': HostErrorEvent
+  'history-changed': null
 }
 
 export type DebugAction = 'incoming' | 'relay-offline' | 'relay-online' | 'permissions-denied' | 'host-session'
