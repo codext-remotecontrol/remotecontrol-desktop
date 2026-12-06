@@ -76,7 +76,7 @@ export const useSession = create<SessionState>(() => ({
   panel: null,
   scale: 'fit',
   quality: 'balanced',
-  maxFps: 60,
+  maxFps: 0,
   viewOnly: false,
   clipboardSync: true,
   captured: false,

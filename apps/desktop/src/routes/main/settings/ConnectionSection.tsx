@@ -144,6 +144,18 @@ export function ConnectionSection() {
             ]}
           />
         </Row>
+        <Row label={t('conn.fps')} hint={t('conn.fpsHint')}>
+          <Segmented<string>
+            label={t('conn.fps')}
+            value={String(settings.maxFps)}
+            onChange={(v) => void patch({ maxFps: Number(v) })}
+            options={[
+              { value: '30', label: '30' },
+              { value: '60', label: '60' },
+              { value: '0', label: t('fps.max') },
+            ]}
+          />
+        </Row>
         <Row label={t('conn.clipboard')}>
           <Switch
             checked={settings.syncClipboard}

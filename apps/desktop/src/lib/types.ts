@@ -47,6 +47,7 @@ export type Settings = {
   oneTimePassword: boolean
   directConnections: boolean
   defaultQuality: Quality
+  maxFps: number
   defaultPermissions: Permissions
   syncClipboard: boolean
   theme: Theme

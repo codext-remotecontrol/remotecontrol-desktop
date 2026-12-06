@@ -8,6 +8,8 @@ pub mod shell;
 pub mod tray;
 pub mod types;
 pub mod video;
+#[cfg(target_os = "macos")]
+mod webkit;
 pub mod windows;
 
 use std::sync::Arc;

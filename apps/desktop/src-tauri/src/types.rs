@@ -190,6 +190,8 @@ pub struct Settings {
     pub one_time_password: bool,
     pub direct_connections: bool,
     pub default_quality: Quality,
+    /// Highest frame rate to ask hosts for; 0 = up to their display's refresh rate.
+    pub max_fps: u32,
     pub default_permissions: Permissions,
     pub sync_clipboard: bool,
     pub theme: Theme,
@@ -207,6 +209,7 @@ impl Default for Settings {
             one_time_password: true,
             direct_connections: true,
             default_quality: Quality::Balanced,
+            max_fps: 0,
             default_permissions: Permissions::default(),
             sync_clipboard: true,
             theme: Theme::System,
@@ -252,6 +255,9 @@ impl Settings {
         if let Some(v) = patch.default_quality {
             self.default_quality = v;
         }
+        if let Some(v) = patch.max_fps {
+            self.max_fps = v.min(240);
+        }
         if let Some(v) = patch.default_permissions {
             self.default_permissions = v;
         }
@@ -288,6 +294,8 @@ pub struct SettingsPatch {
     pub direct_connections: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_quality: Option<Quality>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_fps: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_permissions: Option<Permissions>,
     #[serde(skip_serializing_if = "Option::is_none")]
