@@ -1,7 +1,8 @@
 # Relay scaling (Cloudflare)
 
 Measured load on the Cloudflare relay (`relay/`), not extrapolated: 100,000+ concurrent host connections plus
-1,000+ active sessions with traffic, on a copy of the production Worker. What was run, what came out, what it costs.
+1,000+ active sessions with traffic, and a soak with 160,200 hosts plus 2,124 sessions held for 2 h 10 min through
+two mass reconnects, on a copy of the production Worker. What was run, what came out, what it costs.
 
 ## Method
 
@@ -71,6 +72,74 @@ The echo RTT passes the host's Durable Object twice (frame to the viewer, ack ba
 Earlier runs: [one generator, 6,000 hosts + 50 sessions](https://github.com/codext-remotecontrol/remotecontrol-desktop/actions/runs/47584557615)
 (100 % success, 98.5 Mbit/s relayed) and a [pipeline check with 1,000 hosts](https://github.com/codext-remotecontrol/remotecontrol-desktop/actions/runs/47583465769).
 
+## Soak run
+
+[Run 47621688640](https://github.com/codext-remotecontrol/remotecontrol-desktop/actions/runs/47621688640),
+2026-12-06: 18 generators x (8,900 idle hosts + 118 sessions), ramp 1,200 s (07:21:05 to 07:41:05 UTC), hold
+7,800 s (to 09:51:05 UTC), presence every 15 s, `waves: 2400:close,4800:silent`, goal 150,000 hosts and 2,000
+sessions. Each wave takes 20 % of every generator's idle hosts offline at the same instant; they reconnect with the
+app's backoff (1 to 2 s). `close`: the old socket is closed (without a close frame) at the reconnect. `silent`: the
+old socket is left open without traffic for 120 s, like a computer that lost its network. Numbers from
+`rc-loadtest aggregate` over the 18 result artifacts (the same as the run's own `loadtest-results` summary, apart
+from the wave fix below).
+
+| | Soak |
+|---|---|
+| Generators (Cloudflare location) | 18 on GitHub: IAD 9, LAX 2, MSP 2, PDX 2, SJC 2, DFW 1; a 19th is missing, see below |
+| Idle hosts, peak concurrent (target 160,200) | **160,200** |
+| Control sockets incl. session hosts, peak | 162,324 |
+| WebSockets open, peak | 166,572 |
+| Active sessions with traffic, peak (target 2,124) | **2,124** |
+| >= 150,000 hosts and >= 2,000 sessions at the same time | **7,975 s** (07:38:10 to 09:51:05 UTC, 5 s samples), minus about 2 s per wave (below) |
+| Hosts on the same socket for the whole 7,800 s hold (wave reconnects not counted as drops) | 159,213 of 160,200 |
+| Sessions on the same sockets for the whole hold | 2,102 of 2,124 |
+| Host connect + auth success per attempt | 99.9996 % (225,480 / 225,481; one HTTP 500) |
+| Session pairing success | 100 % (2,153, incl. 29 re-pairings after drops) |
+| Presence queries / answers checked / wrong answers | 10,494 / 1,046,662 / 68, see below |
+| Connections dropped without a close frame | 1,164 hosts (0.73 % in 2.5 h), 18 session hosts, 29 sessions |
+| Largest drop burst | 36 sockets in one second |
+| Relay output during the hold | 4.18 Gbit/s |
+| Frames host -> viewer sent / not delivered | 539,022,833 / 1,123 |
+| Auth, challenge to `ok`: p50 / p95 / p99 | 26 / 54 / 69 ms |
+| Online (TCP + TLS + upgrade + auth): p50 / p95 / p99 | 225 / 537 / 992 ms |
+| Pairing (viewer connect to both `paired`): p50 / p95 / p99 | 100 / 196 / 225 ms |
+| Echo RTT under load, 539 M samples: p50 / p95 / p99 | 28 / 71 / 85 ms |
+| Ping to pong: p50 / p99 | 12 / 40 ms |
+| Presence, 100 ids: p50 / p95 / p99 | 291 / 798 / 1,362 ms |
+| Production `/v1/health` from generator 0 (every 10 s) | 915 / 915 OK, p99 140 ms, max 318 ms |
+| Production Worker during the run (Cloudflare analytics, 07:10 to 10:10 UTC) | 3,384 requests, 0 errors; its Durable Objects 0 CPU, memory or internal-limit errors |
+| Staging Worker errors (Cloudflare analytics) | 0 |
+| Generator resources per 4 vCPU runner | peak RSS 281 to 290 MiB, CPU mean 0.45 cores, highest 5 s sample 1.14 cores |
+
+| Wave (UTC) | Hosts dropped / back online | Recovery per host: p50 / p95 / p99 / max | Back to 160,200 (5 s samples) | Below 150,000 (derived) |
+|---|---|---|---|---|
+| 1, 08:21:05, `close` | 32,130 / 32,130 | 1.76 / 2.42 / 2.57 / 2.96 s | 5 s | about 1.9 s, lowest about 128,070 |
+| 2, 09:01:05, `silent` | 31,986 / 31,986 | 1.73 / 2.37 / 2.42 / 12.4 s | 15 s | about 2.0 s, lowest about 128,210 |
+
+Recovery is measured from the drop to `ok` on the new socket and includes the app's 1 to 2 s backoff; the
+relay's part is the online time above. All wave hosts are offline together for at least 1 s, shorter than the 5 s
+samples, so the lowest count (hosts before the wave minus hosts dropped) and the time below 150,000 (the recovery
+time by which enough hosts were back) are derived from the per-host recovery times, not sampled.
+
+* **Missing generator.** A 19th generator (`--shard 50`, 2,000 idle hosts, no sessions, same schedule) ran on a Mac
+  outside GitHub, together with the production probe from outside GitHub and a live error tail of the staging
+  Worker. Its result file and both logs did not reach GitHub before that Mac went offline, so none of the numbers
+  here include it; the relay carried about 2,000 more hosts than measured. The 18 GitHub generators were all
+  planned (`generators: 18`) and all delivered results.
+* **Errors.** Three HTTP 500 answers from the staging relay in 2.5 h: one host connect (07:34 UTC) and two presence
+  queries (08:00 and 08:50 UTC); the cause is unknown (the error tail is lost with the Mac).
+* **Wrong presence answers.** All 68 said "online" for a host that was offline on the generator's side, between
+  losing its socket and reconnecting. In a wave the old socket is still open then (`close`: until the reconnect 1
+  to 2 s later; `silent`: 120 s), and after a TCP reset the relay may not have seen the loss yet, so "online" is
+  the expected answer (inferred; the generator does not record when they happened). None said "offline" for an
+  online host.
+* **Drops** were spread over the whole run (no minute with more than 78), all TCP resets without a close frame as in
+  runs 1 and 2; every host reconnected, and all 160,200 hosts and 2,124 sessions were online at the end of the hold.
+* **Aggregator fix.** A wave fires on the 5 s sample grid, so the sample at the wave already missed some of its
+  hosts: the job summary showed "hosts before" 159,433 and 159,669 and "back to before" 5 s for both waves. `aggregate` now
+  takes the sample before the wave and adds the derived lowest count and time below the goal; the minute table
+  lists every minute (it stopped after 60).
+
 ## What limited it
 
 * **Nothing on the relay side.** Every generator that could open TCP connections reached its target, the
@@ -97,8 +166,8 @@ Earlier runs: [one generator, 6,000 hosts + 50 sessions](https://github.com/code
 * **Presence** is the slowest call: one RPC to each of the 100 Durable Objects, most of them hibernated. Answers
   were always correct; p99 was 2.1 to 7.2 s.
 
-Not covered: more than about 109,000 sockets, clients outside the US (all generators ran in US Azure regions),
-hours-long holds, and many hosts reconnecting at once (the ramp opened about 196 sockets per second).
+Not covered: more than about 167,000 sockets, holds longer than 2 h 10 min, and clients outside the US (all
+GitHub generators ran in US Azure regions; the one outside GitHub in the soak left no results).
 
 ## Cost
 
@@ -118,6 +187,27 @@ at Workers Paid list prices before the monthly included usage:
 Estimated before the big runs, from a 6,000-host run: $1 per full run, at most $8 if WebSocket messages were
 billed 1:1. All load-test runs together came to about $1.6 at list price, most of it inside the plan's included
 usage (1 M Durable Object requests, 400,000 GB-s, 50 M rows written, 10 M Worker requests per month).
+
+**Soak run: estimated, not measured.** The staging Worker was deleted before its usage was read, and Cloudflare's
+analytics return no Durable Object rows for a deleted Worker (checked on 2026-12-06 for the whole day, which also
+covers runs 1 and 2). So the soak's cost is estimated from the generators' exact counts and the per-message numbers
+of runs 1 and 2, at the list prices of 2026-12-06 (Durable Objects: $0.15 per million requests, incoming WebSocket
+messages 20:1, $12.50 per million GB-s, $1.00 per million rows written; Workers: $0.30 per million requests, $0.02
+per million CPU ms, no egress charge):
+
+| Soak (estimate) | |
+|---|---|
+| Worker requests (generators' count; the sampled analytics show 169,000 to 183,000) | 242,423 |
+| Incoming WebSocket messages (frames, acks and auth messages; pings are free) | 1,078 M |
+| Billed Durable Object requests (messages 20:1, 0.23 M upgrades, 0.24 M `Limiter` RPCs, 0.23 M alarms, 1.05 M presence RPCs) | 55.7 M |
+| Durable Object duration (runs 1 and 2: 99 to 117 GB-s per million messages) | 107,000 to 126,000 GB-s |
+| SQLite rows written (about 2 per new id, as in runs 1 and 2) | about 0.35 M |
+| Worker CPU (analytics) | 259 s |
+| Cost at list price | **about $10.2** ($8.35 requests, $1.3 to 1.6 duration, $0.35 rows, $0.08 Worker) |
+
+Duration, rows and Worker requests stay inside the plan's monthly included usage; the included 1 M Durable Object
+requests were already used by the earlier runs, so the soak adds about $8.4 to the bill (estimate). Not included:
+the missing generator outside GitHub (2,000 idle hosts, no sessions; well under $0.10 by the unit costs below).
 
 Unit costs from these numbers:
 

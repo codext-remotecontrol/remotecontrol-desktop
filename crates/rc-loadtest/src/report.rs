@@ -22,6 +22,11 @@ pub struct Sample {
     pub sessions: i64,
     pub bytes_sent: u64,
     pub bytes_recv: u64,
+    /// Resident memory (MiB) and CPU time used so far (s) of the generator process (Linux).
+    #[serde(default)]
+    pub rss_mb: f64,
+    #[serde(default)]
+    pub cpu_s: f64,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -46,12 +51,15 @@ pub struct Report {
     pub counts: BTreeMap<String, u64>,
     pub hists: BTreeMap<String, Hist>,
     pub timeline: Vec<Sample>,
-    /// (unix ms, kind) of every dropped connection (at most `MAX_DROPS`).
+    /// (unix ms, kind) of every failed attempt and dropped connection (at most `MAX_EVENTS`).
+    #[serde(default, alias = "drops")]
+    pub events: Vec<(u64, String)>,
+    /// (unix ms, kind) of the mass reconnects.
     #[serde(default)]
-    pub drops: Vec<(u64, String)>,
+    pub waves: Vec<(u64, String)>,
 }
 
-const MAX_DROPS: usize = 50_000;
+const MAX_EVENTS: usize = 300_000;
 
 #[derive(Default)]
 pub struct Metrics {
@@ -65,7 +73,7 @@ pub struct Metrics {
     pub frames_sent: AtomicU64,
     pub frames_recv: AtomicU64,
     pub acks_recv: AtomicU64,
-    drops: Mutex<Vec<(u64, String)>>,
+    events: Mutex<Vec<(u64, String)>>,
 }
 
 impl Metrics {
@@ -95,6 +103,8 @@ impl Metrics {
             sessions: self.sessions.load(Ordering::Relaxed),
             bytes_sent: self.bytes_sent.load(Ordering::Relaxed),
             bytes_recv: self.bytes_recv.load(Ordering::Relaxed),
+            rss_mb: 0.0,
+            cpu_s: 0.0,
         }
     }
 
@@ -112,17 +122,17 @@ impl Metrics {
         c
     }
 
-    /// Counts a dropped connection and keeps when it happened.
-    pub fn dropped(&self, key: &str) {
+    /// Counts a failure or drop and keeps when it happened.
+    pub fn event(&self, key: &str) {
         self.count(key);
-        let mut d = self.drops.lock();
-        if d.len() < MAX_DROPS {
+        let mut d = self.events.lock();
+        if d.len() < MAX_EVENTS {
             d.push((crate::run::now_ms(), key.to_owned()));
         }
     }
 
-    pub fn drops(&self) -> Vec<(u64, String)> {
-        self.drops.lock().clone()
+    pub fn events(&self) -> Vec<(u64, String)> {
+        self.events.lock().clone()
     }
 
     pub fn count_of(&self, key: &str) -> u64 {
@@ -189,7 +199,95 @@ pub struct Summary {
     pub latency_ms: BTreeMap<String, HistSummary>,
     /// Seconds (unix) with dropped connections and how many, over all generators.
     pub drops_per_second: Vec<(u64, u64)>,
+    /// Failures and drops per minute (unix ms of the minute) and kind.
+    pub events_per_minute: Vec<(u64, BTreeMap<String, u64>)>,
+    /// Stretches (unix ms) with hosts and sessions at or above the goal.
+    pub goal_stretches: Vec<(u64, u64)>,
+    pub waves: Vec<WaveSummary>,
+    pub resources: Vec<Resources>,
     pub timeline: Vec<Sample>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WaveSummary {
+    pub n: usize,
+    pub at_ms: u64,
+    pub kind: String,
+    pub dropped: u64,
+    pub recovered: u64,
+    /// Per host, from the drop to online again.
+    pub recover_ms: HistSummary,
+    /// Last sample before the wave (the sample at the wave's own instant may already miss some hosts).
+    pub hosts_before: i64,
+    pub hosts_min: i64,
+    /// From the wave until the idle hosts are back to the count before it (5 s samples).
+    pub back_after_s: Option<u64>,
+    /// All wave hosts are offline at once for at least the first backoff (1 s), shorter than a sample, so the
+    /// lowest count and the time below the goal come from the per-host recovery times, not from the samples.
+    pub hosts_lowest: i64,
+    /// `None`: the recovered wave hosts alone never brought the count back to the goal.
+    pub below_goal_ms: Option<f64>,
+}
+
+fn wave_summary(
+    n: usize,
+    at: u64,
+    kind: &str,
+    timeline: &[Sample],
+    counts: &BTreeMap<String, u64>,
+    hists: &BTreeMap<String, Hist>,
+    goal_hosts: u64,
+) -> WaveSummary {
+    let before = timeline.iter().rfind(|s| s.t < at).map_or(0, |s| s.hosts);
+    let after: Vec<&Sample> = timeline
+        .iter()
+        .filter(|s| s.t >= at && s.t <= at + 600_000)
+        .collect();
+    let dropped = counts
+        .get(&format!("wave{n}.dropped"))
+        .copied()
+        .unwrap_or(0);
+    let recover = hists
+        .get(&format!("wave{n}.recover_ms"))
+        .cloned()
+        .unwrap_or_default();
+    let lowest = before - dropped as i64;
+    let short = goal_hosts as i64 - lowest;
+    let below_goal_ms = if short <= 0 || dropped == 0 {
+        Some(0.0)
+    } else if short as u64 > recover.n {
+        None
+    } else {
+        Some((recover.quantile(short as f64 / dropped as f64) * 10.0).round() / 10.0)
+    };
+    WaveSummary {
+        n,
+        at_ms: at,
+        kind: kind.to_owned(),
+        dropped,
+        recovered: counts
+            .get(&format!("wave{n}.recovered"))
+            .copied()
+            .unwrap_or(0),
+        recover_ms: HistSummary::from(&recover),
+        hosts_before: before,
+        hosts_min: after.iter().map(|s| s.hosts).min().unwrap_or(before),
+        back_after_s: after
+            .iter()
+            .find(|s| s.hosts >= before)
+            .map(|s| (s.t - at) / 1000),
+        hosts_lowest: lowest,
+        below_goal_ms,
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Resources {
+    pub shard: u32,
+    pub max_rss_mb: f64,
+    /// CPU cores used, highest 5 s sample and mean over the run.
+    pub max_cpu: f64,
+    pub mean_cpu: f64,
 }
 
 fn collect(path: &Path, out: &mut Vec<PathBuf>) -> anyhow::Result<()> {
@@ -264,11 +362,62 @@ pub fn aggregate(
         .map(|(ip, _)| ip)
         .collect();
     let mut per_second = BTreeMap::<u64, u64>::new();
+    let mut per_minute = BTreeMap::<u64, BTreeMap<String, u64>>::new();
     for r in &reports {
-        for (t, _) in &r.drops {
-            *per_second.entry(t / 1000).or_default() += 1;
+        for (t, kind) in &r.events {
+            if kind.contains(".drop.") {
+                *per_second.entry(t / 1000).or_default() += 1;
+            }
+            *per_minute
+                .entry(t / 60_000 * 60_000)
+                .or_default()
+                .entry(kind.clone())
+                .or_default() += 1;
         }
     }
+    let mut goal_stretches: Vec<(u64, u64)> = Vec::new();
+    for s in &timeline {
+        if s.hosts as u64 >= goal_hosts && s.sessions as u64 >= goal_sessions {
+            match goal_stretches.last_mut() {
+                Some(last) if last.1 + SAMPLE_MS == s.t => last.1 = s.t,
+                _ => goal_stretches.push((s.t, s.t)),
+            }
+        }
+    }
+    let waves = reports
+        .iter()
+        .find(|r| !r.waves.is_empty())
+        .map(|r| {
+            r.waves
+                .iter()
+                .enumerate()
+                .map(|(i, (at, kind))| {
+                    wave_summary(i + 1, *at, kind, &timeline, &counts, &hists, goal_hosts)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let resources = reports
+        .iter()
+        .map(|r| {
+            let cpu: Vec<f64> = r
+                .timeline
+                .windows(2)
+                .filter(|w| w[1].t > w[0].t && w[1].cpu_s >= w[0].cpu_s)
+                .map(|w| (w[1].cpu_s - w[0].cpu_s) / ((w[1].t - w[0].t) as f64 / 1000.0))
+                .collect();
+            Resources {
+                shard: r.shard,
+                max_rss_mb: r.timeline.iter().map(|s| s.rss_mb).fold(0.0, f64::max),
+                max_cpu: (cpu.iter().copied().fold(0.0, f64::max) * 100.0).round() / 100.0,
+                mean_cpu: if cpu.is_empty() {
+                    0.0
+                } else {
+                    (cpu.iter().sum::<f64>() / cpu.len() as f64 * 100.0).round() / 100.0
+                },
+            }
+        })
+        .collect();
 
     let mut goal_held = 0u64;
     let mut run_start: Option<u64> = None;
@@ -353,6 +502,10 @@ pub fn aggregate(
             .map(|(k, h)| (k.clone(), HistSummary::from(h)))
             .collect(),
         drops_per_second: per_second.into_iter().collect(),
+        events_per_minute: per_minute.into_iter().collect(),
+        goal_stretches,
+        waves,
+        resources,
         timeline,
     })
 }
@@ -422,6 +575,62 @@ pub fn markdown(s: &Summary) -> String {
         "| Traffic out of the relay during hold | {} Mbit/s |",
         s.hold_relayed_mbit_per_s
     );
+    let utc = |ms: u64| {
+        let s = ms / 1000;
+        format!("{:02}:{:02}:{:02}", s / 3600 % 24, s / 60 % 60, s % 60)
+    };
+    let stretches: Vec<String> = s
+        .goal_stretches
+        .iter()
+        .filter(|(a, b)| b > a)
+        .map(|(a, b)| format!("{}-{} ({} s)", utc(*a), utc(*b), (b - a) / 1000))
+        .collect();
+    let _ = writeln!(
+        o,
+        "| At or above the goal (UTC, 5 s samples) | {} |",
+        stretches.join(", ")
+    );
+    if !s.waves.is_empty() {
+        let _ = writeln!(
+            o,
+            "\n| Wave | at (UTC) | kind | hosts dropped / back | hosts before / lowest sample / lowest | back to before | below {} hosts | recovery p50 / p95 / p99 / max (ms) |\n|---|---|---|---|---|---|---|---|",
+            s.goal_hosts
+        );
+        for w in &s.waves {
+            let back = w
+                .back_after_s
+                .map_or("no".to_string(), |b| format!("{b} s"));
+            let below = w
+                .below_goal_ms
+                .map_or("not back".to_string(), |b| format!("{b} ms"));
+            let r = &w.recover_ms;
+            let _ = writeln!(
+                o,
+                "| {} | {} | {} | {} / {} | {} / {} / {} | {back} | {below} | {} / {} / {} / {} |",
+                w.n,
+                utc(w.at_ms),
+                w.kind,
+                w.dropped,
+                w.recovered,
+                w.hosts_before,
+                w.hosts_min,
+                w.hosts_lowest,
+                r.p50,
+                r.p95,
+                r.p99,
+                r.max
+            );
+        }
+    }
+    if !s.resources.is_empty() {
+        let rss = s.resources.iter().map(|r| r.max_rss_mb).fold(0.0, f64::max);
+        let cpu = s.resources.iter().map(|r| r.max_cpu).fold(0.0, f64::max);
+        let mean = s.resources.iter().map(|r| r.mean_cpu).sum::<f64>() / s.resources.len() as f64;
+        let _ = writeln!(
+            o,
+            "\nGenerators: highest RSS {rss:.0} MiB, highest CPU {cpu:.2} cores (5 s sample), mean CPU {mean:.2} cores."
+        );
+    }
     let _ = writeln!(
         o,
         "\n| Latency (ms) | n | p50 | p95 | p99 | max |\n|---|---|---|---|---|---|"
@@ -444,9 +653,83 @@ pub fn markdown(s: &Summary) -> String {
             let _ = writeln!(o, "| unix {t} | {n} |");
         }
     }
+    if !s.events_per_minute.is_empty() {
+        let _ = writeln!(o, "\n| Minute (UTC) | failures and drops |\n|---|---|");
+        for (m, kinds) in &s.events_per_minute {
+            let mut k: Vec<(&String, &u64)> = kinds.iter().collect();
+            k.sort_by(|a, b| b.1.cmp(a.1));
+            let list: Vec<String> = k.iter().take(4).map(|(k, v)| format!("{k} {v}")).collect();
+            let _ = writeln!(o, "| {} | {} |", utc(*m), list.join(", "));
+        }
+    }
     let _ = writeln!(o, "\n| Counter | value |\n|---|---|");
     for (k, v) in &s.counts {
         let _ = writeln!(o, "| {k} | {v} |");
     }
     o
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Shaped like soak run 47621688640: the wave fires on the sample grid and recovery takes about 2 s, so the
+    // sample at the wave already misses some hosts and no sample sees the dip.
+    #[test]
+    fn wave_against_the_sample_before_it_and_minutes_past_the_first_hour() {
+        let at = 1_796_545_265_000;
+        let sample = |t: u64, hosts: i64| Sample {
+            t,
+            hosts,
+            sessions: 10,
+            ..Sample::default()
+        };
+        let mut recover = Hist::default();
+        for ms in 1..=200 {
+            recover.record(ms as f64 * 10.0);
+        }
+        let report = Report {
+            waves: vec![(at, "close".into())],
+            hold_start_ms: at - 3_600_000,
+            hold_end_ms: at + 3_600_000,
+            counts: BTreeMap::from([
+                ("wave1.dropped".into(), 200),
+                ("wave1.recovered".into(), 200),
+            ]),
+            hists: BTreeMap::from([("wave1.recover_ms".into(), recover)]),
+            timeline: vec![
+                sample(at - 5000, 1000),
+                sample(at, 990),
+                sample(at + 5000, 1000),
+            ],
+            events: (0..90)
+                .map(|m| (at - 3_600_000 + m * 60_000, "host.drop.x".into()))
+                .collect(),
+            ..Report::default()
+        };
+        let dir = std::env::temp_dir().join(format!("rc-loadtest-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("result-0.json"),
+            serde_json::to_vec(&report).unwrap(),
+        )
+        .unwrap();
+        let summary = |goal| aggregate(std::slice::from_ref(&dir), goal, 1).unwrap();
+
+        let w = summary(900).waves.remove(0);
+        assert_eq!(
+            (w.hosts_before, w.hosts_min, w.hosts_lowest),
+            (1000, 990, 800)
+        );
+        assert_eq!(w.back_after_s, Some(5));
+        let below = w.below_goal_ms.unwrap();
+        assert!((1000.0..=1021.0).contains(&below), "{below}");
+        assert_eq!(summary(800).waves[0].below_goal_ms, Some(0.0));
+        assert_eq!(summary(1100).waves[0].below_goal_ms, None);
+
+        let md = markdown(&summary(900));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(md.matches("host.drop.x 1 |").count(), 90);
+        assert!(md.contains("| 1000 / 990 / 800 | 5 s | "), "{md}");
+    }
 }
