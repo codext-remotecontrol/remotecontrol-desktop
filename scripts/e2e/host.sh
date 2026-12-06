@@ -14,7 +14,10 @@ RC_PASSWORD="$(cat "$SECRETS/password")"
 export RC_PASSWORD
 
 pids=()
-cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done; }
+cleanup() {
+  for p in ${pids[@]+"${pids[@]}"}; do kill "$p" 2>/dev/null || true; done
+  for p in ${pids[@]+"${pids[@]}"}; do wait "$p" 2>/dev/null || true; done
+}
 trap cleanup EXIT
 
 wait_for() { # file pattern seconds

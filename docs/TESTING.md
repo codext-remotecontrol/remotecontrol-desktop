@@ -23,8 +23,11 @@ GitHub-hosted runners (windows-2025, ubuntu-24.04 with Xvfb at 1680x1050, macos-
 `wss://rc-relay.codext.de`, relay only (`--no-direct`; the runners are in different networks anyway).
 
 * **Setup** claims one host id per pair on the relay and creates a session password and two random files (5 and
-  4 MB). They reach the host and viewer jobs through the Actions cache, never through artifacts or logs, and the
-  cache entry is deleted at the end of the run.
+  4 MB). They reach the three machines through the Actions cache, never through artifacts or logs, and the cache
+  entry is deleted at the end of the run.
+* **Machines**: one job per OS (`scripts/e2e/run.sh`) goes through the six pairs in one fixed order, as the host
+  where it shares its screen and as the viewer where it connects, so every pair runs once both of its machines are
+  free and no pair needs a runner of its own.
 * **Host**: a probe window (`scripts/e2e/e2e.py probe`, Tk) fills the screen in a known colour with a bar that moves
   every 16 ms, and logs every key, click and clipboard text that reaches it. `rc-cli host` shares the real screen
   (no `--synthetic`).
@@ -42,10 +45,12 @@ GitHub-hosted runners (windows-2025, ubuntu-24.04 with Xvfb at 1680x1050, macos-
   * clipboard: the probe saw the viewer's text on the host's clipboard (read with Tk) and the viewer got the
     host's answer (read back from the system clipboard; on Windows and macOS also after `rc-cli` exited).
 * **Report**: one table in the run summary and the `e2e-report` artifact (Markdown and JSON); screenshots, probe logs
-  and both sides' logs are in the `e2e-host-<pair>` and `e2e-viewer-<pair>` artifacts.
+  and both sides' logs are in the `e2e-linux`, `e2e-windows` and `e2e-macos` artifacts, one folder per pair and
+  role (`e2e-host-<pair>`, `e2e-viewer-<pair>`).
 
 Run it from Actions, "E2E", "Run workflow" (another relay can be given there). Re-run all jobs of a run, not single
-ones: the setup is part of it. A pair's host and viewer wait up to 45 minutes for each other when runners are busy.
+ones: the setup is part of it. A machine waits up to 45 minutes for its partner in a pair, so a runner that is busy
+elsewhere can join late.
 
 ### Latest run
 

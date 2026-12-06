@@ -5,9 +5,10 @@ name: E2E
 # decodes the picture, clicks and types into a probe window on the host, sends a file each way and swaps clipboard
 # texts. Both sides check what arrived on their own machine; the report job puts the pairs into one table.
 #
-# Jobs can't talk to each other: the setup job claims one host identity per pair on the relay and hands it, the
-# per-run session password and the test files to the host and viewer jobs through the Actions cache (never through
-# artifacts or logs); the report job deletes the entry. Re-run all jobs, not single ones.
+# One job per OS goes through the six pairs one after another, as host or viewer. Jobs can't talk to each other: the
+# setup job claims one host identity per pair on the relay and hands it, the per-run session password and the test
+# files to them through the Actions cache (never through artifacts or logs); the report job deletes the entry.
+# Re-run all jobs, not single ones.
 
 on:
   workflow_dispatch:
@@ -37,7 +38,8 @@ env:
   # x,y as fractions of the host's screen: a click to focus the probe window, then the clicks that are checked.
   FOCUS_CLICK: "0.5,0.5"
   CLICKS: "0.25,0.3 0.7,0.65,right"
-  PAIRS: linux-windows linux-macos windows-linux windows-macos macos-linux macos-windows
+  # host-viewer, in the order all three machines go through them
+  PAIRS: linux-windows windows-macos macos-linux windows-linux linux-macos macos-windows
 
 jobs:
   build:
@@ -93,33 +95,28 @@ jobs:
           key: ${{ steps.key.outputs.key }}
           enableCrossOsArchive: true
 
-  host:
-    name: Host ${{ matrix.pair }}
+  e2e:
+    name: E2E ${{ matrix.me }}
     needs: [build, setup]
     runs-on: ${{ matrix.runner }}
-    # Partner jobs may wait for a free runner: hosts and viewers wait up to 45 minutes for each other.
-    timeout-minutes: 65
+    # The three machines go through the pairs in one order (scripts/e2e/run.sh). Each waits up to 45 minutes for
+    # its partner in a pair, so runners that are busy elsewhere can join late.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { pair: linux-windows, runner: ubuntu-24.04 }
-          - { pair: linux-macos, runner: ubuntu-24.04 }
-          - { pair: windows-linux, runner: windows-2025 }
-          - { pair: windows-macos, runner: windows-2025 }
-          - { pair: macos-linux, runner: macos-15 }
-          - { pair: macos-windows, runner: macos-15 }
-    env: &pair_env
-      PAIR: ${{ matrix.pair }}
-      TYPE_TEXT: "Hello rc-e2e ${{ github.run_id }} ${{ matrix.pair }} äß€"
-      CLIP_TO_HOST: "viewer to host ${{ github.run_id }} ${{ matrix.pair }} ✓"
-      CLIP_TO_VIEWER: "host to viewer ${{ github.run_id }} ${{ matrix.pair }} ✓"
+          - { me: linux, runner: ubuntu-24.04 }
+          - { me: windows, runner: windows-2025 }
+          - { me: macos, runner: macos-15 }
+    env:
+      ME: ${{ matrix.me }}
       RC_CLI: bin/rc-cli
-      PY: ${{ startsWith(matrix.runner, 'ubuntu') && 'python3' || 'python' }}
+      PY: ${{ matrix.me == 'linux' && 'python3' || 'python' }}
     defaults:
       run:
         shell: bash
-    steps: &pair_steps
+    steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -141,39 +138,18 @@ jobs:
           key: ${{ needs.setup.outputs.key }}
           enableCrossOsArchive: true
           fail-on-cache-miss: true
-      - name: Session
-        run: scripts/e2e/${{ github.job }}.sh
+      - name: Pairs
+        run: scripts/e2e/run.sh
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: e2e-${{ github.job }}-${{ matrix.pair }}
+          name: e2e-${{ matrix.me }}
           path: out
           retention-days: 30
 
-  viewer:
-    name: Viewer ${{ matrix.pair }}
-    needs: [build, setup]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 65
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { pair: linux-windows, runner: windows-2025 }
-          - { pair: linux-macos, runner: macos-15 }
-          - { pair: windows-linux, runner: ubuntu-24.04 }
-          - { pair: windows-macos, runner: macos-15 }
-          - { pair: macos-linux, runner: ubuntu-24.04 }
-          - { pair: macos-windows, runner: windows-2025 }
-    env: *pair_env
-    defaults:
-      run:
-        shell: bash
-    steps: *pair_steps
-
   report:
     name: Report
-    needs: [setup, host, viewer]
+    needs: [setup, e2e]
     if: always() && needs.setup.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -188,6 +164,7 @@ jobs:
         with:
           pattern: e2e-*
           path: results
+          merge-multiple: true
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"

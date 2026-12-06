@@ -17,7 +17,7 @@ if [ "$(uname -s)" = Linux ]; then
   # The clipboard needs an X server; it lives only as long as rc-cli, so it is checked through rc-cli there.
   Xvfb :98 -screen 0 1280x720x24 -nolisten tcp >"$OUT/xvfb.log" 2>&1 &
   xvfb=$!
-  trap 'kill $xvfb 2>/dev/null || true' EXIT
+  trap 'kill $xvfb 2>/dev/null || true; wait $xvfb 2>/dev/null || true' EXIT
   export DISPLAY=:98
   for _ in $(seq 1 50); do xdpyinfo >/dev/null 2>&1 && break; sleep 0.2; done
   os_clip=
