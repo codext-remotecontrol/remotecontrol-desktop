@@ -530,7 +530,7 @@ impl Core {
         unsafe {
             s.set(
                 kVTCompressionPropertyKey_ExpectedFrameRate,
-                &number(self.fps as i64),
+                &number(h264::level_fps(w, h, self.fps) as i64),
             );
             s.set(
                 kVTCompressionPropertyKey_MaxKeyFrameInterval,
