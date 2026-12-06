@@ -457,6 +457,48 @@ impl TrustedViewers {
     }
 }
 
+const LAST_CODE_FILE: &str = "last_code_step";
+
+/// Time step of the last accepted authenticator code. Kept on disk, so a code seen before a restart of the app or
+/// the computer can't be used again within its window.
+#[derive(Default)]
+pub struct UsedCodes {
+    last: Mutex<u64>,
+    path: Option<PathBuf>,
+}
+
+impl UsedCodes {
+    pub fn load(data_dir: &Path) -> Self {
+        let path = data_dir.join(LAST_CODE_FILE);
+        let last = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0);
+        Self {
+            last: Mutex::new(last),
+            path: Some(path),
+        }
+    }
+
+    /// Accepts a code's time step once: false when this step or a later one was accepted before.
+    pub fn take(&self, step: u64) -> bool {
+        let mut last = self.last.lock();
+        if step <= *last {
+            return false;
+        }
+        *last = step;
+        if let Some(path) = &self.path {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(e) = write_private(path, step.to_string().as_bytes()) {
+                tracing::warn!("saving the last authenticator code step failed: {e}");
+            }
+        }
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -149,6 +149,37 @@ async fn a_code_works_once() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_used_code_stays_used_after_a_restart() {
+    let relay = TestRelay::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let identity = Identity::load_or_create(dir.path()).unwrap();
+    let host = start_host_as(&relay, identity.clone(), with_code, |_| {}).await;
+    let code = code_now();
+    let me = Identity::ephemeral();
+    let mut v = connect(&relay, &host.id, permanent(&me));
+    wait_code_prompt(&mut v).await;
+    v.session.command(SessionCommand::SecondFactor {
+        code: code.clone(),
+        trust: false,
+    });
+    wait_status(&mut v, SessionStatus::Connected).await;
+    v.session.disconnect();
+    v.session.wait_ended().await;
+    host.service.shutdown().await;
+
+    let again = start_host_as(&relay, identity, with_code, |_| {}).await;
+    let mut v = connect(&relay, &again.id, permanent(&me));
+    wait_code_prompt(&mut v).await;
+    v.session
+        .command(SessionCommand::SecondFactor { code, trust: false });
+    assert_eq!(
+        wait_code_prompt(&mut v).await.as_deref(),
+        Some("wrong-code")
+    );
+    assert!(again.service.sessions().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wrong_codes_count_like_wrong_passwords() {
     let relay = TestRelay::start().await;
     let host = start_host(&relay, with_code).await;

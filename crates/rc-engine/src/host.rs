@@ -29,7 +29,7 @@ use crate::api::{
 use crate::channel::{self, ChannelEvent, ChannelEvents, ChannelHandle};
 use crate::direct::DirectListener;
 use crate::host_session::{self, SessionCmd};
-use crate::identity::{Identity, KnownViewers, TrustedViewers, display_name};
+use crate::identity::{Identity, KnownViewers, TrustedViewers, UsedCodes, display_name};
 use crate::link::Link;
 use crate::platform::Platform;
 use crate::relay::{self, RelayIn};
@@ -290,8 +290,8 @@ pub(crate) struct HostInner {
     declined: Mutex<HashMap<[u8; 32], Instant>>,
     known_viewers: KnownViewers,
     trusted_viewers: TrustedViewers,
-    /// Time step of the last accepted authenticator code; a code works once.
-    last_code_step: Mutex<u64>,
+    /// A code works once.
+    used_codes: UsedCodes,
     lockout: Mutex<Lockout>,
     /// Held by the sessions; gone (all sockets closed) when none is left.
     listener: Mutex<std::sync::Weak<DirectListener>>,
@@ -400,6 +400,7 @@ impl HostService {
             .data_dir()
             .map(TrustedViewers::load)
             .unwrap_or_default();
+        let used_codes = identity.data_dir().map(UsedCodes::load).unwrap_or_default();
         let inner = Arc::new(HostInner {
             identity,
             platform,
@@ -417,7 +418,7 @@ impl HostService {
             declined: Mutex::default(),
             known_viewers,
             trusted_viewers,
-            last_code_step: Mutex::new(0),
+            used_codes,
             lockout: Mutex::default(),
             listener: Mutex::default(),
             reconnect: Notify::new(),
@@ -1268,14 +1269,8 @@ async fn second_factor(
                     inner: inner.clone(),
                     open: true,
                 };
-                let fresh = totp::verify(secret, &code, totp::unix_now()).is_some_and(|step| {
-                    let mut last = inner.last_code_step.lock();
-                    let fresh = step > *last;
-                    if fresh {
-                        *last = step;
-                    }
-                    fresh
-                });
+                let fresh = totp::verify(secret, &code, totp::unix_now())
+                    .is_some_and(|step| inner.used_codes.take(step));
                 if fresh {
                     drop(attempt);
                     if trust {
