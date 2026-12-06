@@ -3,7 +3,10 @@
 // Browsers stamp the time when they start a frame, ~2-3 refreshes before it is shown; this one does not.
 //
 //   swiftc -O scripts/bench/clock.swift -o /tmp/clock
-//   /tmp/clock [--motion] [--low] [--window WxH]     (Esc or Ctrl+C quits)
+//   /tmp/clock [--motion] [--low] [--window WxH [--origin X,Y]]     (Esc or Ctrl+C quits)
+//
+// --window shows the clock in a window of W x H points (top left corner at X,Y from the screen's top left, default
+// 100,100) that floats above other windows and does not take the focus (one-Mac bench: clock and viewer side by side).
 //
 // --low draws the barcode in the lower half (y 0.62..0.86) and the motion band at the top, for hosts where a
 // system alert covers the middle of the screen.
@@ -148,17 +151,29 @@ final class Delegate: NSObject, NSApplicationDelegate {
     var frame = screen.frame
     if let i = args.firstIndex(of: "--window"), i + 1 < args.count {
       let wh = args[i + 1].split(separator: "x").compactMap { Double($0) }
-      if wh.count == 2 { frame = NSRect(x: frame.minX + 100, y: frame.maxY - 100 - wh[1], width: wh[0], height: wh[1]) }
+      var at = (100.0, 100.0)
+      if let j = args.firstIndex(of: "--origin"), j + 1 < args.count {
+        let xy = args[j + 1].split(separator: ",").compactMap { Double($0) }
+        if xy.count == 2 { at = (xy[0], xy[1]) }
+      }
+      if wh.count == 2 { frame = NSRect(x: frame.minX + at.0, y: frame.maxY - at.1 - wh[1], width: wh[0], height: wh[1]) }
     }
     let full = frame == screen.frame
-    window = NSWindow(contentRect: frame, styleMask: full ? [.borderless] : [.titled], backing: .buffered, defer: false)
-    window.title = "Latency clock"
-    if full { window.level = .mainMenu + 1 }
     let view = ClockView(frame: NSRect(origin: .zero, size: frame.size), motion: args.contains("--motion"))
-    window.contentView = view
-    window.makeKeyAndOrderFront(nil)
-    window.makeFirstResponder(view)
-    NSApp.activate(ignoringOtherApps: true)
+    if full {
+      window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+      window.level = .mainMenu + 1
+      window.contentView = view
+      window.makeKeyAndOrderFront(nil)
+      window.makeFirstResponder(view)
+      NSApp.activate(ignoringOtherApps: true)
+    } else {
+      window = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+      window.level = .floating
+      window.ignoresMouseEvents = true
+      window.contentView = view
+      window.orderFrontRegardless()
+    }
     view.start()
   }
 }

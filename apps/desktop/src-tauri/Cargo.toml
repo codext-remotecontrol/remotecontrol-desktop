@@ -19,6 +19,10 @@ path = "src/lib.rs"
 name = "remotecontrol"
 path = "src/main.rs"
 
+[features]
+# A second copy of the app for the latency bench (src/bench.rs).
+bench = []
+
 [build-dependencies]
 tauri-build = { version = "2.8.0", features = [] }
 

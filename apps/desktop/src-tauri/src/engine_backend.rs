@@ -761,6 +761,8 @@ impl Backend for EngineBackend {
         opts.own_device_id = Some(own);
         opts.known_hosts = self.inner.known_hosts.clone();
         opts.direct = settings.direct_connections;
+        // The bench's host runs on this Mac and offers 127.0.0.1 (no local network permission needed).
+        opts.allow_loopback = cfg!(feature = "bench");
         opts.clipboard_sync = settings.sync_clipboard;
         opts.quality = convert(&settings.default_quality)?;
         opts.max_fps = settings.max_fps;

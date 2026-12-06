@@ -4,6 +4,7 @@
 //! ```text
 //! cargo run --release -p rc-engine --example loopback -- [--seconds 20] [--warmup 3] [--quality balanced]
 //!     [--fps 0] [--synthetic] [--label TEXT] [--out FILE]
+//! cargo run --release -p rc-engine --example loopback -- --serve 47800 [--seconds 600]
 //! ```
 //!
 //! The screen must change for frames to flow (SCK sends nothing for a static screen): run something that animates,
@@ -14,6 +15,10 @@
 //!   thread has it (capture delivery, waiting for the window, pacing).
 //! * `encode`, `send_queue` (encoded until sealed for the link), `network` (until the viewer session has it),
 //!   `decode` (queue to the decoder thread and decoding), `total` (capture timestamp until decoded).
+//!
+//! `--serve PORT` only runs the relay (on 127.0.0.1:PORT) and the host, for an app on this Mac to connect to (the
+//! app bench in docs/PERFORMANCE.md): it prints `serving <id> <password> <relay url>`, ignores input and clipboard
+//! from the viewer (it would move this Mac's own pointer) and offers 127.0.0.1 for the direct link.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -32,6 +37,7 @@ struct Args {
     synthetic: bool,
     label: String,
     out: Option<String>,
+    serve: Option<u16>,
 }
 
 fn args() -> Args {
@@ -43,6 +49,7 @@ fn args() -> Args {
         synthetic: false,
         label: String::new(),
         out: None,
+        serve: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
@@ -61,6 +68,7 @@ fn args() -> Args {
             "--synthetic" => a.synthetic = true,
             "--label" => a.label = v(),
             "--out" => a.out = Some(v()),
+            "--serve" => a.serve = Some(v().parse().expect("--serve")),
             other => panic!("unknown argument {other}"),
         }
     }
@@ -114,9 +122,11 @@ async fn main() {
         .with_writer(std::io::stderr)
         .try_init();
     let a = args();
-    let relay = rc_relay::start(rc_relay::Config::ephemeral())
-        .await
-        .expect("local relay");
+    let mut relay_cfg = rc_relay::Config::ephemeral();
+    if let Some(port) = a.serve {
+        relay_cfg.bind = ([127, 0, 0, 1], port).into();
+    }
+    let relay = rc_relay::start(relay_cfg).await.expect("local relay");
     let downloads = std::env::temp_dir().join("rc-loopback-bench");
     let cfg = HostConfig {
         relay_url: relay.url(),
@@ -134,16 +144,27 @@ async fn main() {
         },
         ..HostConfig::default()
     };
-    let host = HostService::start(
-        Identity::ephemeral(),
-        platform(a.synthetic),
-        cfg,
-        Arc::new(|_| {}),
-    );
+    let mut host_platform = platform(a.synthetic);
+    if a.serve.is_some() {
+        let (synthetic, _) = Platform::synthetic_with(SyntheticOptions::default());
+        host_platform.open_injector = synthetic.open_injector;
+        host_platform.clipboard = synthetic.clipboard;
+    }
+    let host = HostService::start(Identity::ephemeral(), host_platform, cfg, Arc::new(|_| {}));
     let online = Instant::now();
     while host.relay_status().status != RelayState::Online {
         assert!(online.elapsed() < Duration::from_secs(10), "host not online");
         tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    if a.serve.is_some() {
+        println!("serving {} loopback-bench {}", host.device_id(), relay.url());
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(a.seconds)) => {}
+            _ = tokio::signal::ctrl_c() => {}
+        }
+        host.shutdown().await;
+        relay.shutdown().await;
+        return;
     }
 
     let mut o = ViewerOptions::new(&relay.url(), &host.device_id());
