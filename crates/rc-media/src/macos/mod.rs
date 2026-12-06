@@ -174,7 +174,9 @@ pub fn open_capturer(opts: &CaptureOptions) -> Result<Box<dyn Capturer>> {
 }
 
 pub fn open_encoder(cfg: &EncoderConfig) -> Result<Box<dyn VideoEncoder>> {
-    if cfg.hardware {
+    if cfg.hardware && vt::resting() {
+        tracing::debug!("VideoToolbox stalled recently, using OpenH264");
+    } else if cfg.hardware {
         match VtEncoder::new(cfg) {
             Ok(e) => return Ok(Box::new(e)),
             Err(e) => tracing::warn!("VideoToolbox encoder unavailable, using OpenH264: {e}"),
