@@ -52,6 +52,8 @@ export type Settings = {
   theme: Theme
   language: Language
   autoUpdate: boolean
+  /** Lock this computer when the last remote session ends. */
+  lockOnSessionEnd: boolean
 }
 
 export type SavedDevice = {
@@ -113,9 +115,18 @@ export type SessionCommand =
   | { t: 'fetch-file'; path: string; saveDir?: string }
   | { t: 'send-files'; paths: string[]; destDir?: string }
   | { t: 'cancel-file'; id: number }
+  | { t: 'restart' }
+  | { t: 'lock-screen' }
   | { t: 'disconnect' }
 
-export type SessionStatus = 'connecting' | 'handshaking' | 'awaiting-approval' | 'connected' | 'reconnecting' | 'closed'
+export type SessionStatus =
+  | 'connecting'
+  | 'handshaking'
+  | 'awaiting-approval'
+  | 'connected'
+  | 'reconnecting'
+  | 'restarting'
+  | 'closed'
 
 export type CloseCode =
   | 'offline'
@@ -141,6 +152,8 @@ export type HostEvent = {
   permissions: Permissions
   authMode: AuthMode
   fingerprint: string
+  /** Optional host features: 'restart', 'lock', 'autostart', ... (empty for hosts before 2.1). */
+  features: string[]
 }
 
 export type AudioConfigEvent = { type: 'audio-config'; sampleRate: number; channels: number; codec: 'opus' }
@@ -179,6 +192,7 @@ export type SessionEvent =
   | { type: 'file'; transfer: FileTransfer }
   | { type: 'dir-listing'; req: number; path: string; entries: DirEntry[]; error: string | null }
   | { type: 'error'; message: string }
+  | { type: 'action'; action: 'restart' | 'lock'; error: string | null }
 
 export type SessionSnapshot = {
   sessionId: string

@@ -422,6 +422,7 @@ impl Session {
                 permissions: st.permissions,
                 auth_mode,
                 fingerprint: fingerprint.clone(),
+                features: vec!["restart".into(), "lock".into(), "autostart".into()],
             });
             st.video = Some(VideoConfig {
                 display: display.id,
@@ -703,6 +704,18 @@ impl Session {
             }
             SessionCommand::CancelFile { id } => {
                 self.cancel_file(id);
+                Ok(())
+            }
+            SessionCommand::Restart | SessionCommand::LockScreen => {
+                let action = if matches!(command, SessionCommand::Restart) {
+                    "restart"
+                } else {
+                    "lock"
+                };
+                self.shared.emit(SessionEvent::Action {
+                    action: action.into(),
+                    error: None,
+                });
                 Ok(())
             }
             SessionCommand::Disconnect => Ok(()),

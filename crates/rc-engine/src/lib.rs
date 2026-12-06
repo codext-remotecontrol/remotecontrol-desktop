@@ -23,7 +23,7 @@ pub use host::{DirectConfig, HostConfig, HostEventFn, HostService, HostState};
 pub use identity::{Identity, KnownHosts};
 pub use pipeline::PipelineStats;
 pub use platform::{
-    ClipboardAccess, MemoryClipboard, Platform, SyntheticFrameInfo, SyntheticHandles,
+    ClipboardAccess, MemoryClipboard, Platform, PowerAction, SyntheticFrameInfo, SyntheticHandles,
     SyntheticOptions, synthetic_frame_info,
 };
 pub use relay::{PresenceInfo, RelayCheck};

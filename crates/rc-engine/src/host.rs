@@ -81,6 +81,10 @@ pub struct HostConfig {
     pub downloads_dir: Option<PathBuf>,
     pub approval_timeout: Duration,
     pub app_version: String,
+    /// Lock the screen when the last session ends.
+    pub lock_on_session_end: bool,
+    /// The app starts with the user's login session, so viewers can reconnect after a restart.
+    pub autostart: bool,
 }
 
 impl Default for HostConfig {
@@ -96,6 +100,8 @@ impl Default for HostConfig {
             downloads_dir: None,
             approval_timeout: Duration::from_secs(60),
             app_version: env!("CARGO_PKG_VERSION").into(),
+            lock_on_session_end: false,
+            autostart: false,
         }
     }
 }
@@ -116,6 +122,8 @@ impl std::fmt::Debug for HostConfig {
             .field("downloads_dir", &self.downloads_dir)
             .field("approval_timeout", &self.approval_timeout)
             .field("app_version", &self.app_version)
+            .field("lock_on_session_end", &self.lock_on_session_end)
+            .field("autostart", &self.autostart)
             .finish()
     }
 }

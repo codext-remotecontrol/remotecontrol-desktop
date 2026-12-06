@@ -211,6 +211,7 @@ pub mod openh264_codec;
 pub mod clipboard;
 pub mod color;
 pub mod h264;
+pub mod power;
 
 /// Displays of this computer, primary first.
 pub fn displays() -> Result<Vec<DisplayInfo>> {

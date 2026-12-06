@@ -218,6 +218,8 @@ fn host_config(settings: &Settings, permanent_password: Option<String>) -> engin
             ..Default::default()
         },
         app_version: env!("CARGO_PKG_VERSION").to_string(),
+        lock_on_session_end: settings.lock_on_session_end,
+        autostart: settings.launch_at_login,
         ..Default::default()
     }
 }

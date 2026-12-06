@@ -393,6 +393,7 @@ class MockSession {
       permissions: this.permissions,
       authMode,
       fingerprint: this.backend.devices.find((d) => d.id === this.deviceId)?.fingerprint ?? '4C1E 8A02 F7B3 61D9',
+      features: ['restart', 'lock', 'autostart'],
     }
     const d = this.displays().find((x) => x.id === this.display)!
     this.video = { type: 'video-config', display: d.id, width: d.width, height: d.height, codec: 'h264' }
@@ -579,6 +580,19 @@ class MockSession {
         this.stop()
         this.setStatus('closed', { code: 'closed-by-me' })
         break
+      case 'lock-screen':
+        this.later(200, () => this.emit({ type: 'action', action: 'lock', error: null }))
+        break
+      case 'restart': {
+        const mode = this.host?.authMode ?? 'permanent-password'
+        this.emit({ type: 'action', action: 'restart', error: null })
+        this.later(800, () => {
+          this.stop()
+          this.setStatus('restarting')
+          this.later(flags.has('instant') ? 4000 : 9000, () => this.connected(mode))
+        })
+        break
+      }
       case 'audio':
         if (c.enabled) void this.startAudio()
         else this.stopAudio()
@@ -741,6 +755,7 @@ export class MockBackend {
       theme: flags.has('dark') ? 'dark' : flags.has('light') ? 'light' : 'system',
       language: lang === 'de' || lang === 'en' ? lang : 'system',
       autoUpdate: !flags.has('update'),
+      lockOnSessionEnd: false,
     }
     this.devices = flags.has('empty') ? [] : SEED_DEVICES.map((d) => ({ ...d }))
     const os = (flags.get('os') as Os | null) ?? 'macos'

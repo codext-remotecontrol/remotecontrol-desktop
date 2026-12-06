@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 use rc_media::DisplayInfo;
 use rc_proto::cipher::SessionKeys;
-use rc_proto::msg::{Codec, DirEntry, FileDest, Msg, Permissions};
+use rc_proto::msg::{Codec, DirEntry, FileDest, Msg, Permissions, feature};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::api::{ChatFrom, HostEvent, HostSession, Quality};
@@ -273,6 +273,11 @@ pub(crate) async fn run(
             audio: false,
         })
         .await;
+    outbox
+        .send(Msg::Features {
+            list: host_features(&cfg),
+        })
+        .await;
     tracing::info!(session = %sid, viewer = %info.viewer_name, auth = ?info.auth_mode, host_info_ms = started.elapsed().as_millis() as u64, "host session started");
     inner.emit(HostEvent::SessionStarted(info.clone()));
     inner.emit(HostEvent::StateChanged);
@@ -439,13 +444,70 @@ pub(crate) async fn run(
     files.cancel_all();
     drop(files);
     channel.close(close_with).await;
-    inner.sessions.lock().remove(&sid);
+    let last = {
+        let mut sessions = inner.sessions.lock();
+        sessions.remove(&sid);
+        sessions.is_empty()
+    };
     tracing::info!(session = %sid, %reason, "host session ended");
+    if last && inner.cfg.lock().lock_on_session_end {
+        let lock = platform.lock_screen.clone();
+        match tokio::task::spawn_blocking(move || lock()).await {
+            Ok(Ok(())) => tracing::info!("screen locked after the session"),
+            Ok(Err(e)) => tracing::warn!("locking the screen after the session failed: {e}"),
+            Err(e) => tracing::warn!("locking the screen after the session failed: {e}"),
+        }
+    }
     inner.emit(HostEvent::SessionEnded {
         session_id: sid,
         reason,
     });
     inner.emit(HostEvent::StateChanged);
+}
+
+/// Optional features this host offers ([`Msg::Features`]).
+fn host_features(cfg: &crate::host::HostConfig) -> Vec<String> {
+    let mut list = vec![feature::RESTART.to_string(), feature::LOCK.to_string()];
+    if cfg.autostart {
+        list.push(feature::AUTOSTART.to_string());
+    }
+    list
+}
+
+/// Runs a restart or lock off the session task and reports the outcome to the viewer. A restart is confirmed
+/// before it starts, since the connection may not outlive it.
+fn power_action(
+    action: &'static str,
+    run: Arc<dyn Fn() -> rc_media::Result<()> + Send + Sync>,
+    outbox: Outbox,
+) {
+    tokio::spawn(async move {
+        if action == "restart" {
+            outbox
+                .send(Msg::ActionResult {
+                    action: action.into(),
+                    error: None,
+                })
+                .await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        let result = tokio::task::spawn_blocking(move || run())
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.map_err(|e| e.to_string()));
+        match &result {
+            Ok(()) => tracing::info!(action, "done for the viewer"),
+            Err(e) => tracing::warn!(action, "failed: {e}"),
+        }
+        if action != "restart" || result.is_err() {
+            outbox
+                .send(Msg::ActionResult {
+                    action: action.into(),
+                    error: result.err(),
+                })
+                .await;
+        }
+    });
 }
 
 /// Handles one message from the viewer. Returns the end reason when the session should end.
@@ -514,6 +576,25 @@ async fn handle_msg(
         }
         Msg::ReleaseAll => input.send(InputCmd::ReleaseAll),
         Msg::SecureAttention if perms.control => input.send(InputCmd::SecureAttention),
+        Msg::Restart | Msg::LockScreen if !perms.control => {
+            let action = if matches!(m, Msg::Restart) {
+                "restart"
+            } else {
+                "lock"
+            };
+            outbox
+                .send(Msg::ActionResult {
+                    action: action.into(),
+                    error: Some("permission denied".into()),
+                })
+                .await;
+        }
+        Msg::Restart => {
+            tracing::info!(session = %info.session_id, "the viewer restarts this computer");
+            power_action("restart", platform.restart.clone(), outbox.clone());
+        }
+        Msg::LockScreen => power_action("lock", platform.lock_screen.clone(), outbox.clone()),
+        Msg::Features { list } => tracing::debug!(?list, "viewer features"),
         Msg::MouseMove { .. }
         | Msg::MouseButton { .. }
         | Msg::Wheel { .. }

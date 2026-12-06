@@ -195,6 +195,8 @@ pub struct Settings {
     pub theme: Theme,
     pub language: Language,
     pub auto_update: bool,
+    /// Lock this computer when the last remote session ends.
+    pub lock_on_session_end: bool,
 }
 
 impl Default for Settings {
@@ -212,6 +214,7 @@ impl Default for Settings {
             theme: Theme::System,
             language: Language::System,
             auto_update: true,
+            lock_on_session_end: false,
         }
     }
 }
@@ -226,6 +229,7 @@ impl SettingsPatch {
             || self.direct_connections.is_some()
             || self.launch_at_login.is_some()
             || self.auto_update.is_some()
+            || self.lock_on_session_end.is_some()
     }
 }
 
@@ -267,6 +271,9 @@ impl Settings {
         if let Some(v) = patch.auto_update {
             self.auto_update = v;
         }
+        if let Some(v) = patch.lock_on_session_end {
+            self.lock_on_session_end = v;
+        }
     }
 }
 
@@ -298,6 +305,8 @@ pub struct SettingsPatch {
     pub language: Option<Language>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_update: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lock_on_session_end: Option<bool>,
 }
 
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
@@ -473,6 +482,8 @@ pub enum SessionCommand {
     CancelFile {
         id: u32,
     },
+    Restart,
+    LockScreen,
     Disconnect,
 }
 
@@ -484,6 +495,7 @@ pub enum SessionStatus {
     AwaitingApproval,
     Connected,
     Reconnecting,
+    Restarting,
     Closed,
 }
 
@@ -549,6 +561,8 @@ pub struct HostEvent {
     pub permissions: Permissions,
     pub auth_mode: AuthMode,
     pub fingerprint: String,
+    #[serde(default)]
+    pub features: Vec<String>,
 }
 
 /// Payload of the `video-config` session event (without its `type` tag).
@@ -625,6 +639,10 @@ pub enum SessionEvent {
     },
     Error {
         message: String,
+    },
+    Action {
+        action: String,
+        error: Option<String>,
     },
 }
 
@@ -892,6 +910,7 @@ mod tests {
             permissions: Permissions::default(),
             auth_mode: AuthMode::Approved,
             fingerprint: "AB12 CD34 EF56 7890".into(),
+            features: vec!["restart".into()],
         };
         let video = VideoConfig {
             display: 1,

@@ -329,6 +329,10 @@ pub enum SessionCommand {
     CancelFile {
         id: u32,
     },
+    /// Restart the remote computer; the session waits for it and reconnects (host feature "restart").
+    Restart,
+    /// Lock the remote computer's screen (host feature "lock").
+    LockScreen,
     Disconnect,
 }
 
@@ -340,6 +344,8 @@ pub enum SessionStatus {
     AwaitingApproval,
     Connected,
     Reconnecting,
+    /// The remote computer restarts at our request; the session reconnects when it is back online.
+    Restarting,
     Closed,
 }
 
@@ -404,6 +410,8 @@ pub struct HostDetails {
     pub permissions: Permissions,
     pub auth_mode: AuthMode,
     pub fingerprint: String,
+    /// Optional features of the host (`rc_proto::msg::feature`); empty for hosts before v2.1.
+    pub features: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -486,6 +494,11 @@ pub enum SessionEvent {
     },
     Error {
         message: String,
+    },
+    /// Outcome of `restart` / `lock-screen`; `error` is null when the host did it.
+    Action {
+        action: String,
+        error: Option<String>,
     },
 }
 
