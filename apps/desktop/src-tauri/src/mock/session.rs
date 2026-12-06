@@ -270,6 +270,9 @@ impl Session {
             reason: reason.map(str::to_string),
             code,
         });
+        if let Some(inner) = self.inner.upgrade() {
+            inner.history(|h| h.outgoing_status(&self.id, status, code, now_ms()));
+        }
         self.notify_app();
     }
 
@@ -434,6 +437,17 @@ impl Session {
         };
 
         self.send_host_events();
+        if let Some(inner) = self.inner.upgrade() {
+            inner.history(|h| {
+                h.outgoing_details(
+                    &self.id,
+                    None,
+                    Some(self.profile.os),
+                    auth_mode,
+                    &fingerprint,
+                )
+            });
+        }
         self.set_status(SessionStatus::Connected, None, None, None);
         self.send_cursor_events();
         if let Some(inner) = self.inner.upgrade() {

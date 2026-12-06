@@ -325,15 +325,38 @@ pub struct SavedDevice {
     pub has_password: bool,
     pub fingerprint: Option<String>,
     pub pinned: bool,
+    /// Address book group; `None` = not in a group.
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
+pub const MAX_GROUP_CHARS: usize = 40;
+
 /// Arguments of `save_device`. `password`: `None` = unchanged, `Some(None)` = forget, `Some(Some(_))` = store.
+/// `group`: `None` = unchanged, `Some(None)` or an empty name = no group.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SaveDeviceRequest {
     pub id: String,
     pub name: Option<String>,
     pub password: Option<Option<String>>,
     pub pinned: Option<bool>,
+    pub group: Option<Option<String>>,
+}
+
+impl SaveDeviceRequest {
+    /// The group to store: trimmed, empty = none. `Err` when the name is too long.
+    pub fn normalized_group(&self) -> Result<Option<Option<String>>, String> {
+        let Some(group) = &self.group else {
+            return Ok(None);
+        };
+        let group = group.as_deref().map(str::trim).filter(|g| !g.is_empty());
+        if group.is_some_and(|g| g.chars().count() > MAX_GROUP_CHARS) {
+            return Err(format!(
+                "A group name has at most {MAX_GROUP_CHARS} characters"
+            ));
+        }
+        Ok(Some(group.map(str::to_string)))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -944,6 +967,45 @@ mod tests {
         assert_eq!(
             serde_json::to_value(SessionEvent::VideoConfig(video)).unwrap(),
             v["video"]
+        );
+    }
+
+    #[test]
+    fn saved_devices_without_a_group_load() {
+        let old = json!([{ "id": "482913675", "name": "Studio iMac", "os": "macos", "lastConnected": 1,
+                           "hasPassword": false, "fingerprint": null, "pinned": true }]);
+        let devices: Vec<SavedDevice> = serde_json::from_value(old).unwrap();
+        assert_eq!(devices[0].group, None);
+        let mut d = devices[0].clone();
+        d.group = Some("Office".into());
+        let v = serde_json::to_value(&d).unwrap();
+        assert_eq!(v["group"], json!("Office"));
+        assert_eq!(serde_json::from_value::<SavedDevice>(v).unwrap(), d);
+    }
+
+    #[test]
+    fn group_names_are_trimmed_and_limited() {
+        let req = |group: Option<Option<&str>>| SaveDeviceRequest {
+            id: "482913675".into(),
+            group: group.map(|g| g.map(str::to_string)),
+            ..Default::default()
+        };
+        assert_eq!(req(None).normalized_group(), Ok(None));
+        assert_eq!(req(Some(None)).normalized_group(), Ok(Some(None)));
+        assert_eq!(req(Some(Some("   "))).normalized_group(), Ok(Some(None)));
+        assert_eq!(
+            req(Some(Some("  Office  "))).normalized_group(),
+            Ok(Some(Some("Office".into())))
+        );
+        let max = "ä".repeat(MAX_GROUP_CHARS);
+        assert_eq!(
+            req(Some(Some(&max))).normalized_group(),
+            Ok(Some(Some(max.clone())))
+        );
+        assert!(
+            req(Some(Some(&format!("{max}x"))))
+                .normalized_group()
+                .is_err()
         );
     }
 

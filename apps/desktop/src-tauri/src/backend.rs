@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, InvokeResponseBody};
 
+use crate::history::HistoryEntry;
 use crate::types::*;
 
 pub type BackendResult<T> = Result<T, BackendError>;
@@ -83,6 +84,8 @@ pub enum AppEvent {
     /// Something prevented sharing this computer (missing permission, Wayland); shown in the overlay and as a
     /// system notification.
     HostError(HostErrorEvent),
+    /// The connection history changed; windows showing it reload `list_history`.
+    HistoryChanged,
 }
 
 /// Implemented by the desktop shell; handed to the backend at construction.
@@ -143,6 +146,10 @@ pub trait Backend: Send + Sync + 'static {
     async fn save_device(&self, request: SaveDeviceRequest) -> BackendResult<SavedDevice>;
     async fn remove_device(&self, id: String) -> BackendResult<()>;
     async fn presence(&self, ids: Vec<String>) -> BackendResult<HashMap<String, Presence>>;
+
+    /// Sessions on and from this computer, newest first.
+    async fn list_history(&self) -> BackendResult<Vec<HistoryEntry>>;
+    async fn clear_history(&self) -> BackendResult<()>;
 
     /// Starts a viewer session and returns its id; the shell opens the session window.
     async fn connect(
