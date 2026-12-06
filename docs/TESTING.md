@@ -54,8 +54,46 @@ elsewhere can join late.
 
 ### Latest run
 
-RUN_TABLE
+[Run 47670126055](https://github.com/codext-remotecontrol/remotecontrol-desktop/actions/runs/47670126055) (commit
+`728546c`, 6 December 2026), all checks green, relay only through `wss://rc-relay.codext.de`:
+
+| Host | Viewer | Picture (decoded / host screen) | Frames, fps | Clicks (left, right) | Typing | File to host | File to viewer | Clipboard to host | Clipboard to viewer | Encoder |
+|---|---|---|---|---|---|---|---|---|---|---|
+| linux | macos | 1680x1050 / 1680x1050, 99 % probe, bar 120x60 | 300, 50.7 | yes | yes | yes | yes | yes | yes | openh264 |
+| linux | windows | 1680x1050 / 1680x1050, 99 % probe, bar 120x60 | 353, 55.6 | yes | yes | yes | yes | yes | yes | openh264 |
+| macos | linux | 1024x768 / 1024x768, 83 % probe, bar 120x58 | 300, 17.7 | yes | yes | yes | yes | yes | yes | videotoolbox |
+| macos | windows | 1024x768 / 1024x768, 83 % probe, bar 120x58 | 300, 19.5 | yes | yes | yes | yes | yes | yes | videotoolbox |
+| windows | linux | 1024x768 / 1024x768, 93 % probe, bar 120x60 | 300, 23.4 | yes | yes | yes | yes | yes | yes | openh264 |
+| windows | macos | 1024x768 / 1024x768, 93 % probe, bar 120x60 | 300, 24.0 | yes | yes | yes | yes | yes | yes | openh264 |
+
+RTT through the relay was 107 to 154 ms, the first frame arrived 28 to 301 ms after connecting. The macOS runners
+share a 1024x768 screen at about 18 fps (VideoToolbox without a GPU), Windows about 24 fps.
 
 Bugs this test found: a Mac host's picture fell apart on viewers that decode with OpenH264 (VideoToolbox used CABAC,
 now CAVLC; `rc-media` has a regression test), macOS dropped all but the first character of text input in apps that
-read one character per key event (Tk), and `rc-cli` introduced itself to hosts as "rc-cli on Synthetic".
+read one character per key event (Tk), and `rc-cli` introduced itself to hosts as "rc-cli on Synthetic". In the
+harness: the hosts on macOS failed after all their checks passed (bash 3.2 treats an empty array as unset under
+`set -u`), and with one job per host and per viewer, busy runners started two pairs' halves 45 minutes apart so they
+never met (run 47628149006); one job per OS fixed that and needs 3 instead of 12 runners.
+
+### Windows runners: DXGI duplication and partial repaints
+
+On the windows-2025 runners, desktop duplication (DXGI) hands out pictures in which a window that repaints only a
+small area shows that area only partly updated: the probe's moving bar came out 98 or 110 instead of 120 pixels
+wide, cut on its leading edge, on every Windows host in five runs. It is not `rc-media` or the codec:
+
+* GDI screen grabs on the same runner at the same time showed the bar whole (24 of 24);
+* another DXGI client, Python's `dxcam`, saw it cut in 63 of 86 frames (run 47667063408);
+* the same picture sequence encoded and decoded with OpenH264 on a Mac keeps the bar whole in every frame, and
+  releasing the duplicated frame only after the copy was mapped (as Chromium does) did not change it.
+
+The probe on Windows now repaints its whole window on every tick; `dxcam` then saw the bar whole in 177 of 177
+frames (run 47669436680), and so do the viewers.
+
+### Known flaky unit test
+
+`rc-media`'s `long_sequence_decodes_with_openh264` (macOS) failed in 9 of 13 attempts on macos-15 runners, each time
+at a random frame (9 to 32) with a Y PSNR of 22 to 25 dB; CI runs failing tests a second time, so the macOS job
+passed in 4 of 7 runs. It passes every time on a Mac. The runners' VideoToolbox does encode CAVLC (the SPS/PPS test checks it), and comparing with the previous two
+inputs does not raise the PSNR, so it is neither CABAC nor a frame arriving late. Still open; E2E pictures from the
+macOS runners decode cleanly with OpenH264.
