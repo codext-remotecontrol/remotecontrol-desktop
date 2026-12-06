@@ -142,6 +142,7 @@ type SessionCommand =
   | { t: 'fetch-file'; path: string; saveDir?: string }   // default ~/Downloads
   | { t: 'send-files'; paths: string[]; destDir?: string } // default: host's Downloads
   | { t: 'cancel-file'; id: number }
+  | { t: 'record'; enabled: boolean; dir?: string }      // record the session to MP4; default folder see below
   | { t: 'disconnect' }
 
 type SessionStatus = 'connecting' | 'handshaking' | 'awaiting-approval' | 'connected' | 'reconnecting' | 'closed'
@@ -161,6 +162,7 @@ type SessionEvent =
   | { type: 'file'; transfer: FileTransfer }
   | { type: 'dir-listing'; req: number; path: string; entries: DirEntry[]; error: string | null }
   | { type: 'error'; message: string }
+  | { type: 'recording'; active: boolean; path: string | null; startedAt: number /* unix ms */; durationMs: number; bytes: number; error: string | null }
 
 type CloseCode = 'offline' | 'wrong-password' | 'locked-out' | 'denied' | 'password-required' | 'host-key-changed'
   | 'timeout' | 'version' | 'network' | 'peer-left' | 'closed-by-host' | 'closed-by-me'
@@ -181,6 +183,18 @@ The UI decodes Opus with WebCodecs `AudioDecoder` and plays it with ~60 ms of ji
 missing it shows audio as unavailable.
 
 The UI acks nothing itself; Rust acks a frame when it hands it to the channel.
+
+Recording (`{t:'record', enabled}`) saves the session's video as MP4 on this computer: the H.264 frames exactly as
+they arrive, without re-encoding, so it costs almost no CPU. Video only, no sound. It works in any session state,
+starts at the next key frame and goes on through reconnects. Files go to `dir`, by default `Movies/RemoteControl`
+(macOS) or `Videos/RemoteControl` (Windows, Linux; `Downloads/RemoteControl` without a videos folder), named
+`RemoteControl - <host name> - 2026-12-06 14.03.mp4`. When the stream's parameters change (another display, a
+new resolution or encoder after a quality change or a reconnect) the file is completed and recording continues in
+`... (2).mp4`.
+`recording` events come on start (`path: null`), when a file is created, about once a second while frames are
+written and when it ends: `active: false` with the last `path`, after stop, when the session closes or disconnects,
+or with `error` (folder not writable, disk full). A window that attaches during a recording gets the current
+`recording` event.
 
 ### Host (this computer is being controlled)
 | Command | Args | Returns |

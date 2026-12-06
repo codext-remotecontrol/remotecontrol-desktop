@@ -8,6 +8,7 @@ import type {
   Os,
   Permissions,
   Quality,
+  RecordingEvent,
   SessionEvent,
   SessionSnapshot,
   SessionStatus,
@@ -58,6 +59,7 @@ export type SessionState = {
   audioConfig?: { sampleRate: number; channels: number }
   audioOn: boolean
   audioState: AudioPlayerState
+  recording?: RecordingEvent
 }
 
 export const useSession = create<SessionState>(() => ({
@@ -151,6 +153,9 @@ export function applyEvent(e: SessionEvent): void {
       break
     case 'dir-listing':
       set({ listing: { req: e.req, path: e.path, entries: e.entries, error: e.error } })
+      break
+    case 'recording':
+      set({ recording: e })
       break
     default:
       break

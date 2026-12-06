@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowLeftRight,
+  CircleDot,
   ClipboardCopy,
   ClipboardX,
   Eye,
@@ -29,11 +30,12 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Kbd, Segmented } from '@/components/common'
-import { formatBitrate, formatRtt } from '@/lib/format'
+import { formatBitrate, formatDuration, formatRtt } from '@/lib/format'
 import { formatId } from '@/lib/id'
 import { releaseComboLabel } from '@/lib/input/keys'
 import type { ScaleMode } from '@/lib/input/coords'
 import { isMac } from '@/lib/platform'
+import { recordingElapsed } from '@/lib/recording'
 import { useApp, useT, type TFn } from '@/lib/store'
 import type { PathKind, Quality } from '@/lib/types'
 import { cn } from '@/lib/utils'
@@ -50,6 +52,7 @@ export type ToolbarActions = {
   sendCombo: (codes: string[]) => void
   sendSecureAttention: () => void
   togglePanel: (p: 'files' | 'chat') => void
+  toggleRecording: () => void
   toggleFullscreen: () => void
   disconnect: () => void
 }
@@ -60,6 +63,7 @@ const REVEAL_EDGE_PX = 8
 export function Toolbar({ actions, fullscreen }: { actions: ToolbarActions; fullscreen: boolean }) {
   const t = useT()
   const status = useSession((s) => s.status)
+  const recording = useSession((s) => !!s.recording?.active)
   const [visible, setVisible] = useState(true)
   const [menus, setMenus] = useState(0)
   const hovering = useRef(false)
@@ -120,14 +124,16 @@ export function Toolbar({ actions, fullscreen }: { actions: ToolbarActions; full
           <motion.button
             key="handle"
             type="button"
-            aria-label={t('tb.show')}
+            aria-label={recording ? t('tb.showRecording') : t('tb.show')}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onPointerEnter={() => setVisible(true)}
             onFocus={() => setVisible(true)}
-            className="pointer-events-auto mt-0.5 h-[5px] w-10 rounded-full bg-white/25 outline-none hover:bg-white/45 focus-visible:ring-2 focus-visible:ring-white/60"
-          />
+            className="pointer-events-auto relative mt-0.5 h-[5px] w-10 rounded-full bg-white/25 outline-none hover:bg-white/45 focus-visible:ring-2 focus-visible:ring-white/60"
+          >
+            {recording && <RecordingDot className="absolute top-1/2 left-full ml-2 size-1.5 -translate-y-1/2" />}
+          </motion.button>
         )}
       </AnimatePresence>
     </div>
@@ -307,6 +313,7 @@ function ToolbarContent({
           <Badge n={unread} />
         </TbButton>
       </Tip>
+      <RecordButton actions={actions} t={t} />
       <Sep />
       <StatsChip menuProps={menuProps} t={t} />
       <Tip label={fullscreen ? t('tb.exitFullscreen') : t('tb.fullscreen')}>
@@ -357,6 +364,52 @@ function SoundButton({ actions, name, t }: { actions: ToolbarActions; name: stri
         {audioOn && usable ? <Volume2 /> : <VolumeX />}
       </TbButton>
     </Tip>
+  )
+}
+
+function RecordButton({ actions, t }: { actions: ToolbarActions; t: TFn }) {
+  const recording = useSession((s) => s.recording)
+  const connected = useSession((s) => s.status === 'connected')
+  const active = !!recording?.active
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!active) return
+    setNow(Date.now())
+    const id = setInterval(() => setNow(Date.now()), 500)
+    return () => clearInterval(id)
+  }, [active])
+  const label = active ? t('tb.recordStop') : t('tb.record')
+  return (
+    <Tip label={label}>
+      <TbButton
+        aria-label={label}
+        aria-pressed={active}
+        disabled={!active && !connected}
+        onClick={actions.toggleRecording}
+        className={active ? 'gap-1.5 px-2' : undefined}
+      >
+        {active && recording ? (
+          <>
+            <RecordingDot />
+            <span className="text-[12px] font-medium text-white/90 tabular">
+              {formatDuration(recordingElapsed(recording, now))}
+            </span>
+          </>
+        ) : (
+          <CircleDot />
+        )}
+      </TbButton>
+    </Tip>
+  )
+}
+
+function RecordingDot({ className }: { className?: string }) {
+  return (
+    <span
+      aria-hidden
+      className={cn('block size-2 shrink-0 rounded-full bg-[#ff453a]', className)}
+      style={{ animation: 'rc-breathe 2.4s ease-in-out infinite' }}
+    />
   )
 }
 
