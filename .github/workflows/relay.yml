@@ -191,7 +191,8 @@ jobs:
         run: |
           relay=ws://127.0.0.1:8080
           ./target/release/rc-cli host --synthetic --no-direct --relay "$relay" --password smoke-test-pw > host.log 2>&1 &
-          for _ in $(seq 1 30); do grep -q '^ID:' host.log && break; sleep 1; done
+          for _ in $(seq 1 30); do grep -q '^relay: Online' host.log && break; sleep 1; done
+          cat host.log
           id=$(sed -n 's/^ID: //p' host.log | tr -d ' ')
           echo "host id $id"
           ./target/release/rc-cli connect "$id" --password smoke-test-pw --no-direct --relay "$relay" \
