@@ -22,6 +22,11 @@ pub struct Sample {
     pub sessions: i64,
     pub bytes_sent: u64,
     pub bytes_recv: u64,
+    /// Resident memory (MiB) and CPU time used so far (s) of the generator process (Linux).
+    #[serde(default)]
+    pub rss_mb: f64,
+    #[serde(default)]
+    pub cpu_s: f64,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -46,12 +51,15 @@ pub struct Report {
     pub counts: BTreeMap<String, u64>,
     pub hists: BTreeMap<String, Hist>,
     pub timeline: Vec<Sample>,
-    /// (unix ms, kind) of every dropped connection (at most `MAX_DROPS`).
+    /// (unix ms, kind) of every failed attempt and dropped connection (at most `MAX_EVENTS`).
+    #[serde(default, alias = "drops")]
+    pub events: Vec<(u64, String)>,
+    /// (unix ms, kind) of the mass reconnects.
     #[serde(default)]
-    pub drops: Vec<(u64, String)>,
+    pub waves: Vec<(u64, String)>,
 }
 
-const MAX_DROPS: usize = 50_000;
+const MAX_EVENTS: usize = 300_000;
 
 #[derive(Default)]
 pub struct Metrics {
@@ -65,7 +73,7 @@ pub struct Metrics {
     pub frames_sent: AtomicU64,
     pub frames_recv: AtomicU64,
     pub acks_recv: AtomicU64,
-    drops: Mutex<Vec<(u64, String)>>,
+    events: Mutex<Vec<(u64, String)>>,
 }
 
 impl Metrics {
@@ -95,6 +103,8 @@ impl Metrics {
             sessions: self.sessions.load(Ordering::Relaxed),
             bytes_sent: self.bytes_sent.load(Ordering::Relaxed),
             bytes_recv: self.bytes_recv.load(Ordering::Relaxed),
+            rss_mb: 0.0,
+            cpu_s: 0.0,
         }
     }
 
@@ -112,17 +122,17 @@ impl Metrics {
         c
     }
 
-    /// Counts a dropped connection and keeps when it happened.
-    pub fn dropped(&self, key: &str) {
+    /// Counts a failure or drop and keeps when it happened.
+    pub fn event(&self, key: &str) {
         self.count(key);
-        let mut d = self.drops.lock();
-        if d.len() < MAX_DROPS {
+        let mut d = self.events.lock();
+        if d.len() < MAX_EVENTS {
             d.push((crate::run::now_ms(), key.to_owned()));
         }
     }
 
-    pub fn drops(&self) -> Vec<(u64, String)> {
-        self.drops.lock().clone()
+    pub fn events(&self) -> Vec<(u64, String)> {
+        self.events.lock().clone()
     }
 
     pub fn count_of(&self, key: &str) -> u64 {
@@ -189,7 +199,37 @@ pub struct Summary {
     pub latency_ms: BTreeMap<String, HistSummary>,
     /// Seconds (unix) with dropped connections and how many, over all generators.
     pub drops_per_second: Vec<(u64, u64)>,
+    /// Failures and drops per minute (unix ms of the minute) and kind.
+    pub events_per_minute: Vec<(u64, BTreeMap<String, u64>)>,
+    /// Stretches (unix ms) with hosts and sessions at or above the goal.
+    pub goal_stretches: Vec<(u64, u64)>,
+    pub waves: Vec<WaveSummary>,
+    pub resources: Vec<Resources>,
     pub timeline: Vec<Sample>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WaveSummary {
+    pub n: usize,
+    pub at_ms: u64,
+    pub kind: String,
+    pub dropped: u64,
+    pub recovered: u64,
+    /// Per host, from the drop to online again.
+    pub recover_ms: HistSummary,
+    pub hosts_before: i64,
+    pub hosts_min: i64,
+    /// From the wave until the idle hosts are back to the count before it (5 s samples).
+    pub back_after_s: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Resources {
+    pub shard: u32,
+    pub max_rss_mb: f64,
+    /// CPU cores used, highest 5 s sample and mean over the run.
+    pub max_cpu: f64,
+    pub mean_cpu: f64,
 }
 
 fn collect(path: &Path, out: &mut Vec<PathBuf>) -> anyhow::Result<()> {
@@ -264,11 +304,83 @@ pub fn aggregate(
         .map(|(ip, _)| ip)
         .collect();
     let mut per_second = BTreeMap::<u64, u64>::new();
+    let mut per_minute = BTreeMap::<u64, BTreeMap<String, u64>>::new();
     for r in &reports {
-        for (t, _) in &r.drops {
-            *per_second.entry(t / 1000).or_default() += 1;
+        for (t, kind) in &r.events {
+            if kind.contains(".drop.") {
+                *per_second.entry(t / 1000).or_default() += 1;
+            }
+            *per_minute
+                .entry(t / 60_000 * 60_000)
+                .or_default()
+                .entry(kind.clone())
+                .or_default() += 1;
         }
     }
+    let mut goal_stretches: Vec<(u64, u64)> = Vec::new();
+    for s in &timeline {
+        if s.hosts as u64 >= goal_hosts && s.sessions as u64 >= goal_sessions {
+            match goal_stretches.last_mut() {
+                Some(last) if last.1 + SAMPLE_MS == s.t => last.1 = s.t,
+                _ => goal_stretches.push((s.t, s.t)),
+            }
+        }
+    }
+    let mut waves = Vec::new();
+    if let Some(r) = reports.iter().find(|r| !r.waves.is_empty()) {
+        for (i, (at, kind)) in r.waves.iter().enumerate() {
+            let n = i + 1;
+            let before = timeline.iter().rfind(|s| s.t <= *at).map_or(0, |s| s.hosts);
+            let after: Vec<&Sample> = timeline
+                .iter()
+                .filter(|s| s.t > *at && s.t <= at + 600_000)
+                .collect();
+            waves.push(WaveSummary {
+                n,
+                at_ms: *at,
+                kind: kind.clone(),
+                dropped: counts
+                    .get(&format!("wave{n}.dropped"))
+                    .copied()
+                    .unwrap_or(0),
+                recovered: counts
+                    .get(&format!("wave{n}.recovered"))
+                    .copied()
+                    .unwrap_or(0),
+                recover_ms: hists
+                    .get(&format!("wave{n}.recover_ms"))
+                    .map(HistSummary::from)
+                    .unwrap_or_else(|| HistSummary::from(&Hist::default())),
+                hosts_before: before,
+                hosts_min: after.iter().map(|s| s.hosts).min().unwrap_or(before),
+                back_after_s: after
+                    .iter()
+                    .find(|s| s.hosts >= before)
+                    .map(|s| (s.t - at) / 1000),
+            });
+        }
+    }
+    let resources = reports
+        .iter()
+        .map(|r| {
+            let cpu: Vec<f64> = r
+                .timeline
+                .windows(2)
+                .filter(|w| w[1].t > w[0].t && w[1].cpu_s >= w[0].cpu_s)
+                .map(|w| (w[1].cpu_s - w[0].cpu_s) / ((w[1].t - w[0].t) as f64 / 1000.0))
+                .collect();
+            Resources {
+                shard: r.shard,
+                max_rss_mb: r.timeline.iter().map(|s| s.rss_mb).fold(0.0, f64::max),
+                max_cpu: (cpu.iter().copied().fold(0.0, f64::max) * 100.0).round() / 100.0,
+                mean_cpu: if cpu.is_empty() {
+                    0.0
+                } else {
+                    (cpu.iter().sum::<f64>() / cpu.len() as f64 * 100.0).round() / 100.0
+                },
+            }
+        })
+        .collect();
 
     let mut goal_held = 0u64;
     let mut run_start: Option<u64> = None;
@@ -353,6 +465,10 @@ pub fn aggregate(
             .map(|(k, h)| (k.clone(), HistSummary::from(h)))
             .collect(),
         drops_per_second: per_second.into_iter().collect(),
+        events_per_minute: per_minute.into_iter().collect(),
+        goal_stretches,
+        waves,
+        resources,
         timeline,
     })
 }
@@ -422,6 +538,57 @@ pub fn markdown(s: &Summary) -> String {
         "| Traffic out of the relay during hold | {} Mbit/s |",
         s.hold_relayed_mbit_per_s
     );
+    let utc = |ms: u64| {
+        let s = ms / 1000;
+        format!("{:02}:{:02}:{:02}", s / 3600 % 24, s / 60 % 60, s % 60)
+    };
+    let stretches: Vec<String> = s
+        .goal_stretches
+        .iter()
+        .filter(|(a, b)| b > a)
+        .map(|(a, b)| format!("{}-{} ({} s)", utc(*a), utc(*b), (b - a) / 1000))
+        .collect();
+    let _ = writeln!(
+        o,
+        "| At or above the goal (UTC) | {} |",
+        stretches.join(", ")
+    );
+    if !s.waves.is_empty() {
+        let _ = writeln!(
+            o,
+            "\n| Wave | at (UTC) | kind | hosts dropped / back | hosts before / lowest | back to before | recovery p50 / p95 / p99 / max (ms) |\n|---|---|---|---|---|---|---|"
+        );
+        for w in &s.waves {
+            let back = w
+                .back_after_s
+                .map_or("no".to_string(), |b| format!("{b} s"));
+            let r = &w.recover_ms;
+            let _ = writeln!(
+                o,
+                "| {} | {} | {} | {} / {} | {} / {} | {back} | {} / {} / {} / {} |",
+                w.n,
+                utc(w.at_ms),
+                w.kind,
+                w.dropped,
+                w.recovered,
+                w.hosts_before,
+                w.hosts_min,
+                r.p50,
+                r.p95,
+                r.p99,
+                r.max
+            );
+        }
+    }
+    if !s.resources.is_empty() {
+        let rss = s.resources.iter().map(|r| r.max_rss_mb).fold(0.0, f64::max);
+        let cpu = s.resources.iter().map(|r| r.max_cpu).fold(0.0, f64::max);
+        let mean = s.resources.iter().map(|r| r.mean_cpu).sum::<f64>() / s.resources.len() as f64;
+        let _ = writeln!(
+            o,
+            "\nGenerators: highest RSS {rss:.0} MiB, highest CPU {cpu:.2} cores (5 s sample), mean CPU {mean:.2} cores."
+        );
+    }
     let _ = writeln!(
         o,
         "\n| Latency (ms) | n | p50 | p95 | p99 | max |\n|---|---|---|---|---|---|"
@@ -442,6 +609,15 @@ pub fn markdown(s: &Summary) -> String {
         );
         for (t, n) in bursts.iter().take(10) {
             let _ = writeln!(o, "| unix {t} | {n} |");
+        }
+    }
+    if !s.events_per_minute.is_empty() {
+        let _ = writeln!(o, "\n| Minute (UTC) | failures and drops |\n|---|---|");
+        for (m, kinds) in s.events_per_minute.iter().take(60) {
+            let mut k: Vec<(&String, &u64)> = kinds.iter().collect();
+            k.sort_by(|a, b| b.1.cmp(a.1));
+            let list: Vec<String> = k.iter().take(4).map(|(k, v)| format!("{k} {v}")).collect();
+            let _ = writeln!(o, "| {} | {} |", utc(*m), list.join(", "));
         }
     }
     let _ = writeln!(o, "\n| Counter | value |\n|---|---|");

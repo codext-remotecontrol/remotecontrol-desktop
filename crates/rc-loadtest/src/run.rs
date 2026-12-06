@@ -69,8 +69,65 @@ pub struct RunArgs {
     /// Offset of the id range; ids are 9 digits derived from it, the shard and the slot.
     #[arg(long)]
     pub id_base: Option<u64>,
+    /// Mass reconnects of idle hosts, comma separated `<seconds after the hold starts>:<close|silent>`. `close`
+    /// shuts the TCP connection, `silent` abandons it (the relay replaces it once the host is back); either way the
+    /// host reconnects with the app's backoff.
+    #[arg(long, value_delimiter = ',')]
+    pub waves: Vec<String>,
+    /// Share of the online idle hosts that take part in each wave.
+    #[arg(long, default_value_t = 0.2)]
+    pub wave_fraction: f64,
     #[arg(long, default_value = "result.json")]
     pub out: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum WaveKind {
+    Close,
+    Silent,
+}
+
+fn parse_waves(specs: &[String]) -> anyhow::Result<Vec<(u64, WaveKind)>> {
+    specs
+        .iter()
+        .map(|w| {
+            let (at, kind) = w.split_once(':').unwrap_or((w, "close"));
+            let kind = match kind {
+                "close" => WaveKind::Close,
+                "silent" => WaveKind::Silent,
+                k => anyhow::bail!("unknown wave kind {k}"),
+            };
+            Ok((at.parse()?, kind))
+        })
+        .collect()
+}
+
+/// Whether idle host `slot` takes part in wave `n` (a different random-looking share each wave).
+fn in_wave(slot: usize, n: usize, fraction: f64) -> bool {
+    let h = ((slot as u64) ^ (n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+        .wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    ((h >> 40) as f64 / (1u64 << 24) as f64) < fraction
+}
+
+/// Resident memory (MiB) and CPU time (s) of this process; zero where /proc is missing.
+fn proc_stats() -> (f64, f64) {
+    let rss = std::fs::read_to_string("/proc/self/statm")
+        .ok()
+        .and_then(|s| {
+            s.split_whitespace()
+                .nth(1)
+                .and_then(|p| p.parse::<f64>().ok())
+        })
+        .map_or(0.0, |pages| pages * 4096.0 / 1048576.0);
+    let cpu = std::fs::read_to_string("/proc/self/stat")
+        .ok()
+        .and_then(|s| {
+            let rest = s.rsplit_once(')')?.1;
+            let f: Vec<&str> = rest.split_whitespace().collect();
+            Some((f.get(11)?.parse::<f64>().ok()? + f.get(12)?.parse::<f64>().ok()?) / 100.0)
+        })
+        .unwrap_or(0.0);
+    (rss, cpu)
 }
 
 struct Ctx {
@@ -85,7 +142,19 @@ struct Ctx {
     epoch: Instant,
     next_addr: AtomicUsize,
     host_up: Vec<AtomicU64>,
+    /// Since when each idle host is online without a drop it did not plan (waves do not reset it).
+    host_stable: Vec<AtomicU64>,
     session_up: Vec<AtomicU64>,
+    /// Number of waves started so far.
+    wave: watch::Receiver<usize>,
+    wave_kinds: Vec<WaveKind>,
+    wave_fraction: f64,
+}
+
+enum End {
+    Stop,
+    Gone(String),
+    Wave(usize),
 }
 
 impl Ctx {
@@ -131,9 +200,11 @@ async fn pause(stop: &mut watch::Receiver<bool>, d: Duration) -> bool {
     }
 }
 
-fn backoff(failures: u32) -> Duration {
-    let base = 1u64 << failures.min(5);
-    Duration::from_millis(base.min(30) * 1000 + rand::thread_rng().gen_range(0..1000))
+/// The app's reconnect delay (rc-engine `control_loop`): 2^attempt s, at most 30 s, times 0.5..1.0. After a drop
+/// the attempt is 1, so hosts are back within 1 to 2 s.
+fn backoff(attempt: u32) -> Duration {
+    let base = Duration::from_secs(1u64 << attempt.min(5)).min(Duration::from_secs(30));
+    base.mul_f64(rand::thread_rng().gen_range(0.5..1.0))
 }
 
 async fn close(ws: &mut Ws) {
@@ -181,30 +252,40 @@ async fn control(ctx: &Ctx, prefix: &str, id: &str, key: &IdentityKey) -> Result
     Ok(ws)
 }
 
-/// Keeps an authenticated control socket open with the app's keep-alive until the run stops ("stop") or the
-/// socket is gone (the reason). Sids of incoming viewers go to `incoming`.
+/// Keeps an authenticated control socket open with the app's keep-alive until the run stops, the socket is gone,
+/// or (idle host `slot`) a wave takes it. Sids of incoming viewers go to `incoming`.
 async fn keep_alive(
     ctx: &Ctx,
     ws: &mut Ws,
     stop: &mut watch::Receiver<bool>,
     prefix: &str,
     incoming: Option<&mpsc::Sender<String>>,
-) -> String {
+    slot: Option<usize>,
+) -> End {
     let first = rand::thread_rng().gen_range(0..ctx.ping.as_millis() as u64);
     let mut next_ping = tokio::time::Instant::now() + Duration::from_millis(first);
     let mut sent: Option<Instant> = None;
+    let mut wave = ctx.wave.clone();
+    // Only waves that start while this socket is up.
+    wave.borrow_and_update();
     loop {
         tokio::select! {
             _ = stopped(stop) => {
                 close(ws).await;
-                return "stop".into();
+                return End::Stop;
+            }
+            Ok(()) = wave.changed(), if slot.is_some() => {
+                let n = *wave.borrow_and_update();
+                if slot.is_some_and(|s| in_wave(s, n, ctx.wave_fraction)) {
+                    return End::Wave(n);
+                }
             }
             _ = tokio::time::sleep_until(next_ping) => {
                 if sent.is_some() {
                     ctx.m.count(format!("{prefix}.pong_missing"));
                 }
                 if let Err(e) = ws.send(Message::text(PING)).await {
-                    return ws_error_kind(&e);
+                    return End::Gone(ws_error_kind(&e));
                 }
                 sent = Some(Instant::now());
                 next_ping += ctx.ping;
@@ -221,7 +302,7 @@ async fn keep_alive(
                     }
                 }
                 Some(In::Msg(ServerMsg::Error { code, .. })) => ctx.m.count(format!("{prefix}.error.{code}")),
-                Some(In::Gone(why)) => return why,
+                Some(In::Gone(why)) => return End::Gone(why),
                 _ => {}
             }
         }
@@ -235,8 +316,10 @@ async fn idle_host(ctx: Arc<Ctx>, slot: usize, id: String, at: tokio::time::Inst
         _ = tokio::time::sleep_until(at) => {}
     }
     let key = key_for(&id);
-    let mut failures = 0u32;
+    let mut attempt = 0u32;
     let mut first = true;
+    // Wave number and the time this host was taken offline by it.
+    let mut waved: Option<(usize, u64)> = None;
     loop {
         if *stop.borrow() {
             return;
@@ -244,10 +327,10 @@ async fn idle_host(ctx: Arc<Ctx>, slot: usize, id: String, at: tokio::time::Inst
         ctx.m.count("host.attempt");
         match control(&ctx, "host", &id, &key).await {
             Err(kind) => {
-                ctx.m.count(format!("host.fail.{kind}"));
-                failures += 1;
+                ctx.m.event(&format!("host.fail.{kind}"));
+                attempt += 1;
                 first = false;
-                if pause(&mut stop, backoff(failures)).await {
+                if pause(&mut stop, backoff(attempt)).await {
                     return;
                 }
             }
@@ -257,19 +340,44 @@ async fn idle_host(ctx: Arc<Ctx>, slot: usize, id: String, at: tokio::time::Inst
                     ctx.m.count("host.ok_first_try");
                 }
                 first = false;
-                failures = 0;
                 let since = now_ms();
+                if let Some((n, t)) = waved.take() {
+                    ctx.m
+                        .hist(&format!("wave{n}.recover_ms"), (since - t) as f64);
+                    ctx.m.count(format!("wave{n}.recovered"));
+                }
                 ctx.host_up[slot].store(since, Ordering::Relaxed);
+                let _ = ctx.host_stable[slot].compare_exchange(
+                    0,
+                    since,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                );
                 ctx.m.hosts.fetch_add(1, Ordering::Relaxed);
-                let why = keep_alive(&ctx, &mut ws, &mut stop, "host", None).await;
+                let end = keep_alive(&ctx, &mut ws, &mut stop, "host", None, Some(slot)).await;
                 ctx.m.hosts.fetch_sub(1, Ordering::Relaxed);
                 ctx.host_up[slot].store(0, Ordering::Relaxed);
                 ctx.m.hist("host.uptime_ms", (now_ms() - since) as f64);
-                if why == "stop" {
-                    return;
+                match end {
+                    End::Stop => return,
+                    End::Gone(why) => {
+                        ctx.host_stable[slot].store(0, Ordering::Relaxed);
+                        ctx.m.event(&format!("host.drop.{why}"));
+                    }
+                    End::Wave(n) => {
+                        ctx.m.count(format!("wave{n}.dropped"));
+                        waved = Some((n, now_ms()));
+                        if ctx.wave_kinds[n - 1] == WaveKind::Silent {
+                            // Abandoned, not closed: the relay only learns of it when the host is back.
+                            tokio::spawn(async move {
+                                tokio::time::sleep(Duration::from_secs(120)).await;
+                                drop(ws);
+                            });
+                        }
+                    }
                 }
-                ctx.m.dropped(&format!("host.drop.{why}"));
-                if pause(&mut stop, backoff(0)).await {
+                attempt = 1;
+                if pause(&mut stop, backoff(attempt)).await {
                     return;
                 }
             }
@@ -286,7 +394,7 @@ async fn session_control(
     online: Arc<AtomicBool>,
 ) {
     let mut stop = ctx.stop.clone();
-    let mut failures = 0u32;
+    let mut attempt = 0u32;
     loop {
         if *stop.borrow() {
             return;
@@ -294,25 +402,26 @@ async fn session_control(
         ctx.m.count("shost.attempt");
         match control(&ctx, "shost", &id, &key).await {
             Err(kind) => {
-                ctx.m.count(format!("shost.fail.{kind}"));
-                failures += 1;
-                if pause(&mut stop, backoff(failures)).await {
+                ctx.m.event(&format!("shost.fail.{kind}"));
+                attempt += 1;
+                if pause(&mut stop, backoff(attempt)).await {
                     return;
                 }
             }
             Ok(mut ws) => {
                 ctx.m.count("shost.ok");
-                failures = 0;
                 online.store(true, Ordering::Relaxed);
                 ctx.m.session_hosts.fetch_add(1, Ordering::Relaxed);
-                let why = keep_alive(&ctx, &mut ws, &mut stop, "shost", Some(&tx)).await;
+                let end = keep_alive(&ctx, &mut ws, &mut stop, "shost", Some(&tx), None).await;
                 ctx.m.session_hosts.fetch_sub(1, Ordering::Relaxed);
                 online.store(false, Ordering::Relaxed);
-                if why == "stop" {
-                    return;
+                match end {
+                    End::Stop => return,
+                    End::Gone(why) => ctx.m.event(&format!("shost.drop.{why}")),
+                    End::Wave(_) => {}
                 }
-                ctx.m.dropped(&format!("shost.drop.{why}"));
-                if pause(&mut stop, backoff(0)).await {
+                attempt = 1;
+                if pause(&mut stop, backoff(attempt)).await {
                     return;
                 }
             }
@@ -458,7 +567,7 @@ async fn session(ctx: Arc<Ctx>, slot: usize, id: String, at: tokio::time::Instan
         tx,
         online.clone(),
     ));
-    let mut failures = 0u32;
+    let mut attempt = 0u32;
     loop {
         while !online.load(Ordering::Relaxed) {
             if pause(&mut stop, Duration::from_millis(200)).await {
@@ -470,16 +579,15 @@ async fn session(ctx: Arc<Ctx>, slot: usize, id: String, at: tokio::time::Instan
         let t0 = Instant::now();
         match pair(&ctx, &id, &key, &mut rx).await {
             Err(kind) => {
-                ctx.m.count(format!("session.fail.{kind}"));
-                failures += 1;
-                if pause(&mut stop, backoff(failures)).await {
+                ctx.m.event(&format!("session.fail.{kind}"));
+                attempt += 1;
+                if pause(&mut stop, backoff(attempt)).await {
                     break;
                 }
             }
             Ok((viewer, hs)) => {
                 ctx.m.hist("session.pair_ms", ms(t0.elapsed()));
                 ctx.m.count("session.ok");
-                failures = 0;
                 let since = now_ms();
                 ctx.session_up[slot].store(since, Ordering::Relaxed);
                 ctx.m.sessions.fetch_add(1, Ordering::Relaxed);
@@ -490,8 +598,9 @@ async fn session(ctx: Arc<Ctx>, slot: usize, id: String, at: tokio::time::Instan
                 if why == "stop" {
                     break;
                 }
-                ctx.m.dropped(&format!("session.drop.{why}"));
-                if pause(&mut stop, backoff(0)).await {
+                ctx.m.event(&format!("session.drop.{why}"));
+                attempt = 1;
+                if pause(&mut stop, backoff(attempt)).await {
                     break;
                 }
             }
@@ -542,7 +651,7 @@ async fn presence(
                 let Ok(map) = serde_json::from_slice::<
                     std::collections::HashMap<String, rc_proto::relay::Presence>,
                 >(&body) else {
-                    ctx.m.count("presence.fail.bad_body");
+                    ctx.m.event("presence.fail.bad_body");
                     continue;
                 };
                 ctx.m.count("presence.ok");
@@ -562,8 +671,8 @@ async fn presence(
                     }
                 }
             }
-            Ok((status, _)) => ctx.m.count(format!("presence.fail.http{status}")),
-            Err(k) => ctx.m.count(format!("presence.fail.{k}")),
+            Ok((status, _)) => ctx.m.event(&format!("presence.fail.http{status}")),
+            Err(k) => ctx.m.event(&format!("presence.fail.{k}")),
         }
     }
 }
@@ -586,8 +695,8 @@ async fn health(ctx: Arc<Ctx>, target: Target, every: Duration) {
                 ctx.m.hist("health_ms", ms(t0.elapsed()));
                 ctx.m.count("health.ok");
             }
-            Ok((status, _)) => ctx.m.count(format!("health.fail.http{status}")),
-            Err(k) => ctx.m.count(format!("health.fail.{k}")),
+            Ok((status, _)) => ctx.m.event(&format!("health.fail.http{status}")),
+            Err(k) => ctx.m.event(&format!("health.fail.{k}")),
         }
     }
 }
@@ -652,6 +761,11 @@ pub async fn run(args: RunArgs) -> anyhow::Result<()> {
     let ramp_start = args.start_at.map(|s| s * 1000).unwrap_or(started);
     let hold_start = ramp_start + args.ramp * 1000;
     let hold_end = hold_start + args.hold * 1000;
+    let waves = parse_waves(&args.waves)?;
+    anyhow::ensure!(
+        waves.iter().all(|(at, _)| *at < args.hold),
+        "waves must be inside the hold window"
+    );
     let local_start = ramp_start.max(now_ms());
     // Opens everything in the first 90 % of the ramp, so sockets are up when the hold window starts; a late
     // generator ramps faster.
@@ -659,6 +773,7 @@ pub async fn run(args: RunArgs) -> anyhow::Result<()> {
     let span = (ramp_end - local_start) * 9 / 10;
 
     let (stop_tx, stop) = watch::channel(false);
+    let (wave_tx, wave) = watch::channel(0usize);
     let ctx = Arc::new(Ctx {
         target,
         tls,
@@ -671,7 +786,11 @@ pub async fn run(args: RunArgs) -> anyhow::Result<()> {
         epoch: Instant::now(),
         next_addr: AtomicUsize::new(0),
         host_up: (0..args.hosts).map(|_| AtomicU64::new(0)).collect(),
+        host_stable: (0..args.hosts).map(|_| AtomicU64::new(0)).collect(),
         session_up: (0..args.sessions).map(|_| AtomicU64::new(0)).collect(),
+        wave,
+        wave_kinds: waves.iter().map(|w| w.1).collect(),
+        wave_fraction: args.wave_fraction,
     });
     let id_base = args
         .id_base
@@ -710,23 +829,46 @@ pub async fn run(args: RunArgs) -> anyhow::Result<()> {
         ));
     }
 
+    let wave_times: Vec<(u64, String)> = waves
+        .iter()
+        .map(|(at, kind)| (hold_start + at * 1000, format!("{kind:?}").to_lowercase()))
+        .collect();
+    for (n, (at, kind)) in wave_times.iter().enumerate() {
+        let (at, kind, wave_tx, ctx) = (*at, kind.clone(), wave_tx.clone(), ctx.clone());
+        tasks.spawn(async move {
+            let mut stop = ctx.stop.clone();
+            tokio::select! {
+                _ = stopped(&mut stop) => {}
+                _ = tokio::time::sleep_until(instant_at(at)) => {
+                    let _ = wave_tx.send(n + 1);
+                    eprintln!("wave {} ({kind}) at {at}", n + 1);
+                }
+            }
+        });
+    }
+
     let mut timeline = Vec::new();
     let mut next = (now_ms() / SAMPLE_MS + 1) * SAMPLE_MS;
-    let up_through = |v: &Vec<AtomicU64>| {
+    let up_through = |v: &Vec<AtomicU64>, online: &Vec<AtomicU64>| {
         v.iter()
-            .filter(|a| {
+            .zip(online)
+            .filter(|(a, o)| {
                 let s = a.load(Ordering::Relaxed);
-                s != 0 && s <= hold_start
+                s != 0 && s <= hold_start && o.load(Ordering::Relaxed) != 0
             })
             .count() as u64
     };
     let survived = loop {
         if next > hold_end {
             tokio::time::sleep_until(instant_at(hold_end)).await;
-            break (up_through(&ctx.host_up), up_through(&ctx.session_up));
+            break (
+                up_through(&ctx.host_stable, &ctx.host_up),
+                up_through(&ctx.session_up, &ctx.session_up),
+            );
         }
         tokio::time::sleep_until(instant_at(next)).await;
-        let s = ctx.m.sample(next);
+        let mut s = ctx.m.sample(next);
+        (s.rss_mb, s.cpu_s) = proc_stats();
         timeline.push(s);
         if next.is_multiple_of(30_000) {
             let counts = ctx.m.counts();
@@ -738,14 +880,16 @@ pub async fn run(args: RunArgs) -> anyhow::Result<()> {
                     .sum::<u64>()
             };
             eprintln!(
-                "t{:+}s hosts {} shosts {} sessions {} fails {} drops {} sent {} MB",
+                "t{:+}s hosts {} shosts {} sessions {} fails {} drops {} sent {} MB rss {:.0} MiB cpu {:.0} s",
                 (next as i64 - hold_start as i64) / 1000,
                 s.hosts,
                 s.session_hosts,
                 s.sessions,
                 sum(".fail."),
                 sum(".drop."),
-                s.bytes_sent / 1_000_000
+                s.bytes_sent / 1_000_000,
+                s.rss_mb,
+                s.cpu_s
             );
         }
         next += SAMPLE_MS;
@@ -777,7 +921,8 @@ pub async fn run(args: RunArgs) -> anyhow::Result<()> {
         counts: ctx.m.counts(),
         hists: ctx.m.hists(),
         timeline,
-        drops: ctx.m.drops(),
+        events: ctx.m.events(),
+        waves: wave_times,
     };
     std::fs::write(&args.out, serde_json::to_vec(&report)?)?;
     eprintln!(
@@ -798,6 +943,22 @@ pub async fn run(args: RunArgs) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waves_take_their_share() {
+        for n in 1..=3 {
+            let k = (0..100_000).filter(|&s| in_wave(s, n, 0.2)).count();
+            assert!((19_000..21_000).contains(&k), "wave {n}: {k}");
+        }
+        let both = (0..100_000)
+            .filter(|&s| in_wave(s, 1, 0.2) && in_wave(s, 2, 0.2))
+            .count();
+        assert!((3_000..5_000).contains(&both), "overlap {both}");
+        assert_eq!(
+            parse_waves(&["60:silent".into(), "120".into()]).unwrap(),
+            vec![(60, WaveKind::Silent), (120, WaveKind::Close)]
+        );
+    }
 
     #[test]
     fn ids_are_valid_and_apart() {
