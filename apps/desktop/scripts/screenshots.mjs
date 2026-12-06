@@ -70,6 +70,16 @@ for (const tab of ['general', 'security', 'connection', 'about']) {
   await shot(`settings-${tab}`, { url: `?mock=instant,light&settings=${tab}`, wait: 1000 })
 }
 await shot('settings-two-factor', { url: '?mock=instant,light,unattended,2fa&settings=security', wait: 1000 })
+await shot('settings-approved-devices', {
+  url: '?mock=instant,light,unattended,2fa&settings=security',
+  height: 900,
+  wait: 1000,
+  run: async (page) => {
+    await page.mouse.move(540, 500)
+    await page.mouse.wheel(0, 540)
+    await page.waitForTimeout(500)
+  },
+})
 await shot('two-factor-setup', {
   url: '?mock=instant,light,unattended&settings=security',
   height: 720,

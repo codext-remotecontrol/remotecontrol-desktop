@@ -191,6 +191,8 @@ pub trait Backend: Send + Sync + 'static {
     async fn second_factor_enable(&self, code: String) -> BackendResult<()>;
     async fn second_factor_disable(&self) -> BackendResult<()>;
     async fn forget_trusted_devices(&self) -> BackendResult<()>;
+    async fn list_approved_devices(&self) -> BackendResult<Vec<ApprovedDevice>>;
+    async fn forget_approved_device(&self, fingerprint: String) -> BackendResult<()>;
 
     /// Called once when the app quits; ends sessions cleanly.
     async fn shutdown(&self) {}

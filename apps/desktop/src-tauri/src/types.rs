@@ -159,6 +159,17 @@ pub struct AppState {
     pub trusted_devices: usize,
 }
 
+/// A viewer device the user approved (`list_approved_devices`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovedDevice {
+    pub fingerprint: String,
+    pub device_ids: Vec<String>,
+    pub name: String,
+    /// Unix ms; 0 when approved before 2.1.
+    pub approved_at: u64,
+}
+
 /// What the UI shows to set up the authenticator app (`second_factor_setup`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -214,6 +225,8 @@ pub struct Settings {
     pub auto_update: bool,
     /// Lock this computer when the last remote session ends.
     pub lock_on_session_end: bool,
+    /// The permanent password works only from devices approved before; others are asked for first.
+    pub approved_devices_only: bool,
 }
 
 impl Default for Settings {
@@ -232,6 +245,7 @@ impl Default for Settings {
             language: Language::System,
             auto_update: true,
             lock_on_session_end: false,
+            approved_devices_only: false,
         }
     }
 }
@@ -247,6 +261,7 @@ impl SettingsPatch {
             || self.launch_at_login.is_some()
             || self.auto_update.is_some()
             || self.lock_on_session_end.is_some()
+            || self.approved_devices_only.is_some()
     }
 }
 
@@ -291,6 +306,9 @@ impl Settings {
         if let Some(v) = patch.lock_on_session_end {
             self.lock_on_session_end = v;
         }
+        if let Some(v) = patch.approved_devices_only {
+            self.approved_devices_only = v;
+        }
     }
 }
 
@@ -324,6 +342,8 @@ pub struct SettingsPatch {
     pub auto_update: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lock_on_session_end: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approved_devices_only: Option<bool>,
 }
 
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(

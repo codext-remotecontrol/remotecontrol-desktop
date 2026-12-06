@@ -52,9 +52,7 @@ pub fn encode(secret: &[u8]) -> String {
 }
 
 pub fn decode(stored: &str) -> Option<Vec<u8>> {
-    B64.decode(stored.trim())
-        .ok()
-        .filter(|s| s.len() >= 10)
+    B64.decode(stored.trim()).ok().filter(|s| s.len() >= 10)
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ import type {
   Permissions,
   Presence,
   RelayTestResult,
+  ApprovedDevice,
   SavedDevice,
   SecondFactorSetup,
   SessionCommand,
@@ -103,6 +104,8 @@ export const api = {
   secondFactorEnable: (code: string) => call<void>('second_factor_enable', { code }),
   secondFactorDisable: () => call<void>('second_factor_disable'),
   forgetTrustedDevices: () => call<void>('forget_trusted_devices'),
+  listApprovedDevices: () => call<ApprovedDevice[]>('list_approved_devices'),
+  forgetApprovedDevice: (fingerprint: string) => call<void>('forget_approved_device', { fingerprint }),
 
   debugAction: (action: DebugAction) => call<void>('debug_action', { action }),
   uiReady: () => call<void>('ui_ready').catch(() => {}),

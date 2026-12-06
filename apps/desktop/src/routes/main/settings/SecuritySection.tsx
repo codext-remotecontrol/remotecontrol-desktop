@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Clipboard, Copy, FolderUp, MousePointer2, Volume2 } from 'lucide-react'
+import { Clipboard, Copy, FolderUp, MousePointer2, Volume2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
@@ -24,9 +24,10 @@ import {
 import { Segmented } from '@/components/common'
 import { toast } from '@/components/toast'
 import { api } from '@/lib/api'
-import { authCode, passwordStrength, type Strength } from '@/lib/format'
+import { authCode, formatRelative, passwordStrength, type Strength } from '@/lib/format'
+import { formatId } from '@/lib/id'
 import { useApp, useT } from '@/lib/store'
-import type { AcceptIncoming, Permissions, SecondFactorSetup } from '@/lib/types'
+import type { AcceptIncoming, ApprovedDevice, Permissions, SecondFactorSetup } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { Group, Row } from './primitives'
 import { useSettings } from './useSetting'
@@ -146,6 +147,7 @@ export function SecuritySection() {
           </Row>
         )}
       </Group>
+      <ApprovedDevices locked={locked} />
       <Group>
         <Row label={t('security.lockOnEnd')} hint={t('security.lockOnEndHint')}>
           <Switch
@@ -223,6 +225,71 @@ export function SecuritySection() {
         </AlertDialogContent>
       </AlertDialog>
     </>
+  )
+}
+
+function ApprovedDevices({ locked }: { locked: boolean }) {
+  const t = useT()
+  const locale = useApp((s) => s.locale)
+  const { settings, patch } = useSettings()
+  const appState = useApp((s) => s.state)
+  const [devices, setDevices] = useState<ApprovedDevice[]>([])
+  useEffect(() => {
+    let alive = true
+    api
+      .listApprovedDevices()
+      .then((d) => alive && setDevices(d))
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [appState])
+  if (!settings) return null
+  return (
+    <Group title={t('security.approved')} footer={t('security.approvedHint')}>
+      <Row label={t('security.approvedOnly')} hint={t('security.approvedOnlyHint')}>
+        <Switch
+          disabled={locked}
+          checked={settings.approvedDevicesOnly}
+          onCheckedChange={(v) => void patch({ approvedDevicesOnly: v })}
+          aria-label={t('security.approvedOnly')}
+        />
+      </Row>
+      {devices.length === 0 && (
+        <p className="px-3.5 py-3 text-xs text-muted-foreground">{t('security.approvedEmpty')}</p>
+      )}
+      {devices.map((d) => (
+        <Row
+          key={d.fingerprint}
+          label={d.name || (d.deviceIds[0] ? formatId(d.deviceIds[0]) : d.fingerprint)}
+          hint={
+            <span className="tabular">
+              {[
+                d.deviceIds.map(formatId).join(', '),
+                d.approvedAt ? t('security.approvedSince', { time: formatRelative(d.approvedAt, locale) }) : null,
+                d.fingerprint,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </span>
+          }
+        >
+          <Button
+            size="icon-sm"
+            variant="quiet"
+            aria-label={t('security.approvedRemove', { name: d.name || d.fingerprint })}
+            onClick={() =>
+              void api
+                .forgetApprovedDevice(d.fingerprint)
+                .then(() => setDevices((list) => list.filter((x) => x.fingerprint !== d.fingerprint)))
+                .catch((e) => toast(String(e?.message ?? e), 'error'))
+            }
+          >
+            <X />
+          </Button>
+        </Row>
+      ))}
+    </Group>
   )
 }
 

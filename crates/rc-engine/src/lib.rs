@@ -21,7 +21,7 @@ pub mod viewer;
 
 pub use api::*;
 pub use host::{DirectConfig, HostConfig, HostEventFn, HostService, HostState};
-pub use identity::{Identity, KnownHosts, TrustedViewers};
+pub use identity::{ApprovedDevice, Identity, KnownHosts, TrustedViewers};
 pub use pipeline::PipelineStats;
 pub use platform::{
     ClipboardAccess, MemoryClipboard, Platform, PowerAction, SyntheticFrameInfo, SyntheticHandles,

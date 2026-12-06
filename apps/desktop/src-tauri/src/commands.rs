@@ -283,6 +283,16 @@ pub async fn forget_trusted_devices(backend: Backends<'_>) -> Result<()> {
 }
 
 #[tauri::command]
+pub async fn list_approved_devices(backend: Backends<'_>) -> Result<Vec<ApprovedDevice>> {
+    backend.list_approved_devices().await
+}
+
+#[tauri::command]
+pub async fn forget_approved_device(backend: Backends<'_>, fingerprint: String) -> Result<()> {
+    backend.forget_approved_device(fingerprint).await
+}
+
+#[tauri::command]
 pub async fn debug_action(backend: Backends<'_>, action: String) -> Result<()> {
     if !cfg!(debug_assertions) {
         return Err(BackendError::unsupported(

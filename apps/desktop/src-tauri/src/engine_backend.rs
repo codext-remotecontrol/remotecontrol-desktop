@@ -234,6 +234,7 @@ fn host_config(
         lock_on_session_end: settings.lock_on_session_end,
         autostart: settings.launch_at_login,
         second_factor,
+        approved_only: settings.approved_devices_only,
         ..Default::default()
     }
 }
@@ -999,6 +1000,19 @@ impl Backend for EngineBackend {
         self.inner.host.forget_trusted_devices();
         self.inner.emit_state();
         Ok(())
+    }
+
+    async fn list_approved_devices(&self) -> BackendResult<Vec<ApprovedDevice>> {
+        convert(&self.inner.host.approved_devices())
+    }
+
+    async fn forget_approved_device(&self, fingerprint: String) -> BackendResult<()> {
+        if self.inner.host.forget_approved_device(&fingerprint) {
+            self.inner.emit_state();
+            Ok(())
+        } else {
+            Err(BackendError::not_found("This device is not in the list"))
+        }
     }
 
     async fn shutdown(&self) {

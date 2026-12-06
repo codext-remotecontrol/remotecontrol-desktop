@@ -94,6 +94,9 @@ pub struct HostConfig {
     pub autostart: bool,
     /// TOTP secret: sessions with the permanent password also need a code from an authenticator app.
     pub second_factor: Option<Vec<u8>>,
+    /// The permanent password works only from viewer devices the user approved before; other devices are asked
+    /// for like a request without a password.
+    pub approved_only: bool,
 }
 
 impl Default for HostConfig {
@@ -112,6 +115,7 @@ impl Default for HostConfig {
             lock_on_session_end: false,
             autostart: false,
             second_factor: None,
+            approved_only: false,
         }
     }
 }
@@ -134,6 +138,7 @@ impl std::fmt::Debug for HostConfig {
             .field("app_version", &self.app_version)
             .field("lock_on_session_end", &self.lock_on_session_end)
             .field("autostart", &self.autostart)
+            .field("approved_only", &self.approved_only)
             .field(
                 "second_factor",
                 &self.second_factor.as_ref().map(|_| "<redacted>"),
@@ -450,6 +455,20 @@ impl HostService {
             second_factor: cfg.second_factor.is_some(),
             trusted_devices: self.inner.trusted_viewers.count(now_ms()),
         }
+    }
+
+    /// Viewer devices the user approved (the incoming prompt marks them as known).
+    pub fn approved_devices(&self) -> Vec<crate::identity::ApprovedDevice> {
+        self.inner.known_viewers.list()
+    }
+
+    /// Removes an approved device; it is asked for again next time. False when there is none with this fingerprint.
+    pub fn forget_approved_device(&self, fingerprint: &str) -> bool {
+        let found = self.inner.known_viewers.forget(fingerprint);
+        if found {
+            self.inner.emit(HostEvent::StateChanged);
+        }
+        found
     }
 
     /// Makes every trusted device enter the authenticator code again.
@@ -985,7 +1004,27 @@ async fn accept_inner(
         HostAuthOutcome::Password { slot, keys } => {
             drop(attempt);
             let (channel, mut events) = channel::spawn(Role::Host, &keys, link, None);
-            if slot == rc_proto::PasswordSlot::Permanent
+            let permanent = slot == rc_proto::PasswordSlot::Permanent;
+            let mut permissions = cfg.default_permissions;
+            let mut approved_now = false;
+            if permanent && cfg.approved_only && !known_device {
+                let request = IncomingRequest {
+                    request_id: new_session_id(),
+                    viewer_name: viewer_name.clone(),
+                    viewer_os,
+                    viewer_device_id: viewer_device_id.clone(),
+                    viewer_fingerprint: viewer_fingerprint.clone(),
+                    known_device,
+                    sas: keys.sas.clone(),
+                    permissions: cfg.default_permissions,
+                };
+                permissions =
+                    approve_new_device(inner, &cfg, request, viewer_key, &channel, &mut events)
+                        .await?;
+                approved_now = true;
+            }
+            if permanent
+                && !approved_now
                 && let Some(secret) = cfg.second_factor.as_deref()
                 && !inner.trusted_viewers.is_trusted(&viewer_key, now_ms())
             {
@@ -1001,7 +1040,7 @@ async fn accept_inner(
                 known_device,
                 started_at: now_ms(),
                 auth_mode: mode.into(),
-                permissions: cfg.default_permissions,
+                permissions,
                 path: crate::api::PathKind::Relay,
             };
             host_session::run(inner.clone(), info, mode, keys, channel, events).await;
@@ -1034,41 +1073,15 @@ async fn accept_inner(
             }
             let (channel, mut events) = channel::spawn(Role::Host, &keys, link, None);
             channel.outbox.send(Msg::AwaitingApproval).await;
-
-            enum Waited {
-                Decided(Decision),
-                Left,
-                TimedOut,
-            }
-            let wait = async {
-                let mut rx = rx;
-                loop {
-                    tokio::select! {
-                        d = &mut rx => return match d {
-                            Ok(d) => Waited::Decided(d),
-                            Err(_) => Waited::Left,
-                        },
-                        ev = events.recv() => match ev {
-                            Some(ChannelEvent::Closed(_)) | None => return Waited::Left,
-                            Some(ChannelEvent::Msg(Msg::Bye { .. })) => return Waited::Left,
-                            Some(_) => {}
-                        },
-                    }
-                }
-            };
-            let waited = tokio::time::timeout(cfg.approval_timeout, wait)
-                .await
-                .unwrap_or(Waited::TimedOut);
-            inner.pending.lock().remove(&request_id);
-            inner.emit(HostEvent::StateChanged);
-            if matches!(waited, Waited::Decided(Decision::Deny) | Waited::TimedOut) {
-                inner.declined.lock().insert(viewer_key, Instant::now());
-            }
+            let waited =
+                wait_for_decision(inner, &cfg, &request_id, rx, viewer_key, &mut events).await;
             match waited {
                 Waited::Decided(Decision::Accept(permissions)) => {
-                    inner
-                        .known_viewers
-                        .remember(&viewer_key, viewer_device_id.as_deref());
+                    inner.known_viewers.remember(
+                        &viewer_key,
+                        viewer_device_id.as_deref(),
+                        &viewer_name,
+                    );
                     let mode = ProtoAuthMode::Approved;
                     let info = HostSession {
                         session_id: request_id,
@@ -1100,6 +1113,105 @@ async fn accept_inner(
                     Err("approval timed out".into())
                 }
             }
+        }
+    }
+}
+
+enum Waited {
+    Decided(Decision),
+    Left,
+    TimedOut,
+}
+
+/// Waits for the local user's answer to an approval request, the viewer leaving or the timeout, then removes the
+/// request. A decline or timeout keeps this viewer key from asking again for a minute.
+async fn wait_for_decision(
+    inner: &Arc<HostInner>,
+    cfg: &HostConfig,
+    request_id: &str,
+    rx: oneshot::Receiver<Decision>,
+    viewer_key: [u8; 32],
+    events: &mut ChannelEvents,
+) -> Waited {
+    let wait = async {
+        let mut rx = rx;
+        loop {
+            tokio::select! {
+                d = &mut rx => return match d {
+                    Ok(d) => Waited::Decided(d),
+                    Err(_) => Waited::Left,
+                },
+                ev = events.recv() => match ev {
+                    Some(ChannelEvent::Closed(_)) | None => return Waited::Left,
+                    Some(ChannelEvent::Msg(Msg::Bye { .. })) => return Waited::Left,
+                    Some(_) => {}
+                },
+            }
+        }
+    };
+    let waited = tokio::time::timeout(cfg.approval_timeout, wait)
+        .await
+        .unwrap_or(Waited::TimedOut);
+    inner.pending.lock().remove(request_id);
+    inner.emit(HostEvent::StateChanged);
+    if matches!(waited, Waited::Decided(Decision::Deny) | Waited::TimedOut) {
+        inner.declined.lock().insert(viewer_key, Instant::now());
+    }
+    waited
+}
+
+/// The permanent password from a device the user has not approved yet: ask the user like a request without a
+/// password (same prompt and code). 2.0 viewers accept `AwaitingApproval` before a password `AuthOk`. Returns the
+/// permissions the user granted; the device is approved from then on.
+async fn approve_new_device(
+    inner: &Arc<HostInner>,
+    cfg: &HostConfig,
+    request: IncomingRequest,
+    viewer_key: [u8; 32],
+    channel: &ChannelHandle,
+    events: &mut ChannelEvents,
+) -> Result<Permissions, String> {
+    let request_id = request.request_id.clone();
+    let device_id = request.viewer_device_id.clone();
+    let name = request.viewer_name.clone();
+    let (tx, rx) = oneshot::channel();
+    if let Err(e) = inner.add_request(
+        &request_id,
+        Pending {
+            request,
+            respond: Some(tx),
+            viewer_key,
+        },
+    ) {
+        let why = match e {
+            HandshakeError::Denied => "denied".to_string(),
+            _ => "error: This computer is busy with other requests. Try again in a minute."
+                .to_string(),
+        };
+        channel.close(Some(why)).await;
+        return Err("approval request refused".into());
+    }
+    channel.outbox.send(Msg::AwaitingApproval).await;
+    match wait_for_decision(inner, cfg, &request_id, rx, viewer_key, events).await {
+        Waited::Decided(Decision::Accept(permissions)) => {
+            inner
+                .known_viewers
+                .remember(&viewer_key, device_id.as_deref(), &name);
+            Ok(permissions)
+        }
+        Waited::Decided(Decision::Deny) => {
+            channel.close(Some("denied".into())).await;
+            Err("denied".into())
+        }
+        Waited::Left => {
+            inner.emit(HostEvent::IncomingCancelled { request_id });
+            channel.close(None).await;
+            Err("viewer left before approval".into())
+        }
+        Waited::TimedOut => {
+            inner.emit(HostEvent::IncomingCancelled { request_id });
+            channel.close(Some("timeout".into())).await;
+            Err("approval timed out".into())
         }
     }
 }

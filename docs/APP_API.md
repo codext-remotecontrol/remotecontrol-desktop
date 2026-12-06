@@ -69,6 +69,15 @@ type Settings = {
   language: 'system' | 'en' | 'de'
   autoUpdate: boolean
   lockOnSessionEnd: boolean        // lock this computer when the last remote session ends (default false)
+  approvedDevicesOnly: boolean     // the permanent password only connects unattended from approved devices; a new
+                                   // device gets the incoming prompt first (default false)
+}
+
+type ApprovedDevice = {
+  fingerprint: string              // the viewer's key fingerprint (groups of 4 hex digits)
+  deviceIds: string[]              // RemoteControl ids this key connected from
+  name: string                     // the name it gave when it was approved
+  approvedAt: number | null        // Unix ms; null for devices approved before 2.1
 }
 
 type SavedDevice = {
@@ -108,6 +117,8 @@ type FileTransfer = {
 | `second_factor_enable` | `{ code: string }` | - (activates the secret from the last setup when the code is right, else `invalid-argument`) |
 | `second_factor_disable` | - | - |
 | `forget_trusted_devices` | - | - (every device has to enter the code again) |
+| `list_approved_devices` | - | `ApprovedDevice[]` (devices approved in the incoming prompt on this computer, newest first) |
+| `forget_approved_device` | `{ fingerprint: string }` | - (the device asks again next time; `not-found` if unknown) |
 
 `second_factor_*` and the security-related settings are refused (`locked`) while someone is connected to this
 computer.

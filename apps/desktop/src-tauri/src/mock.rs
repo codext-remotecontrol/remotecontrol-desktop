@@ -72,6 +72,7 @@ struct State {
     accepted_host_keys: HashSet<String>,
     host_replies: usize,
     pending_second_factor: Option<Vec<u8>>,
+    approved: Vec<ApprovedDevice>,
 }
 
 pub(crate) struct Inner {
@@ -127,6 +128,12 @@ impl MockBackend {
                 accepted_host_keys: HashSet::new(),
                 host_replies: 0,
                 pending_second_factor: None,
+                approved: vec![ApprovedDevice {
+                    fingerprint: "3B7C 19A0 E4D2 8F61".into(),
+                    device_ids: vec!["204718593".into()],
+                    name: "Daniel's MacBook Pro".into(),
+                    approved_at: now_ms() - 3 * 24 * 3600 * 1000,
+                }],
             }),
         });
         inner.persist();
@@ -976,6 +983,20 @@ impl Backend for MockBackend {
     }
 
     async fn forget_trusted_devices(&self) -> BackendResult<()> {
+        Ok(())
+    }
+
+    async fn list_approved_devices(&self) -> BackendResult<Vec<ApprovedDevice>> {
+        Ok(self.inner.st.lock().approved.clone())
+    }
+
+    async fn forget_approved_device(&self, fingerprint: String) -> BackendResult<()> {
+        let mut st = self.inner.st.lock();
+        let before = st.approved.len();
+        st.approved.retain(|d| d.fingerprint != fingerprint);
+        if st.approved.len() == before {
+            return Err(BackendError::not_found("This device is not in the list"));
+        }
         Ok(())
     }
 

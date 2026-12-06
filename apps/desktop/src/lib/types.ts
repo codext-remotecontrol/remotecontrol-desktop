@@ -60,7 +60,11 @@ export type Settings = {
   autoUpdate: boolean
   /** Lock this computer when the last remote session ends. */
   lockOnSessionEnd: boolean
+  /** The permanent password works only from approved devices; others are asked for first. */
+  approvedDevicesOnly: boolean
 }
+
+export type ApprovedDevice = { fingerprint: string; deviceIds: string[]; name: string; approvedAt: number }
 
 export type SavedDevice = {
   id: string

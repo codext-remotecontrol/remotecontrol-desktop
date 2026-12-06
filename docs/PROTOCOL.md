@@ -171,6 +171,9 @@ host   -> viewer sealed Msg::AuthOk | sealed Msg::AwaitingApproval | Handshake::
   the reason. Wrong codes count toward the password limit below; a code works once; the viewer has 2 minutes.
   `trust: true` makes the host skip the code for this viewer key for 30 days (the host user can forget all trusted
   keys; a new secret forgets them too). The one-time password and approvals never ask for a code.
+* **Approved devices only (host setting).** The host may let the permanent password connect unattended only from
+  viewer keys its user approved before. For any other key the host first sends `AwaitingApproval`, shows the prompt
+  and then sends `AuthOk { mode: Password }`. Viewers since 2.0 accept this order, so it needs no new message.
 * **Host key pinning.** The viewer pins the host key per id (trust on first use) only after a password session or
   an approval with the code shown, and refuses a changed key unless the user confirms.
 * **Limits.** Wrong passwords: 5 failures per 10 minutes, then `LockedOut` for 5 minutes. Each attempt is reserved

@@ -184,6 +184,8 @@ pub fn run() {
             commands::second_factor_enable,
             commands::second_factor_disable,
             commands::forget_trusted_devices,
+            commands::list_approved_devices,
+            commands::forget_approved_device,
             commands::debug_action,
             commands::ui_ready,
             commands::log_metric,

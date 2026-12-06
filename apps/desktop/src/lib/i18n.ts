@@ -406,6 +406,13 @@ const en = {
   'twoFactor.offTitle': 'Turn off two-factor authentication?',
   'twoFactor.offBody': 'The permanent password alone is enough again to connect to this computer.',
   'twoFactor.forgotten': 'Trusted devices have to enter the code again',
+  'security.approved': 'Approved devices',
+  'security.approvedOnly': 'Permanent password only from these devices',
+  'security.approvedOnlyHint': 'A new device that uses the permanent password asks you first, like a request without a password. Once approved, it connects unattended.',
+  'security.approvedEmpty': 'Devices appear here once you approve their request.',
+  'security.approvedHint': 'The incoming prompt marks these devices as known. Remove a device to have it ask again.',
+  'security.approvedSince': 'Approved {time}',
+  'security.approvedRemove': 'Remove {name}',
 }
 
 export type MessageKey = keyof typeof en
@@ -823,6 +830,13 @@ const de: Record<MessageKey, string> = {
   'twoFactor.offTitle': 'Zwei-Faktor-Authentifizierung ausschalten?',
   'twoFactor.offBody': 'Dann reicht wieder das dauerhafte Passwort allein, um sich mit diesem Computer zu verbinden.',
   'twoFactor.forgotten': 'Vertrauenswürdige Geräte müssen den Code wieder eingeben',
+  'security.approved': 'Freigegebene Geräte',
+  'security.approvedOnly': 'Dauerhaftes Passwort nur von diesen Geräten',
+  'security.approvedOnlyHint': 'Ein neues Gerät mit dem dauerhaften Passwort fragt Sie zuerst, wie eine Anfrage ohne Passwort. Danach verbindet es sich unbeaufsichtigt.',
+  'security.approvedEmpty': 'Geräte erscheinen hier, sobald Sie ihre Anfrage annehmen.',
+  'security.approvedHint': 'Die Anfrage zeigt diese Geräte als bekannt an. Entfernen Sie ein Gerät, damit es wieder fragt.',
+  'security.approvedSince': 'Freigegeben {time}',
+  'security.approvedRemove': '{name} entfernen',
 }
 
 export type Locale = 'en' | 'de'

@@ -5,6 +5,7 @@ import { browserFileSizes } from '../platform'
 import type {
   AppEvents,
   AppState,
+  ApprovedDevice,
   CloseCode,
   DirEntry,
   DisplayInfo,
@@ -752,6 +753,15 @@ export class MockBackend {
   private sessions = new Map<string, MockSession>()
   private requests = new Map<string, IncomingRequest & { timer: ReturnType<typeof setTimeout> }>()
   private hostSessions: HostSession[] = []
+  private approved: ApprovedDevice[] = [
+    {
+      fingerprint: '3B7C 19A0 E4D2 8F61',
+      deviceIds: ['204718593'],
+      name: "Daniel's MacBook Pro",
+      approvedAt: Date.now() - 3 * 24 * HOUR,
+    },
+    { fingerprint: 'C08E 5A31 77D4 02BF', deviceIds: ['661930472'], name: 'Office iMac', approvedAt: Date.now() - 41 * 24 * HOUR },
+  ]
 
   constructor() {
     const lang = flags.get('lang')
@@ -769,6 +779,7 @@ export class MockBackend {
       language: lang === 'de' || lang === 'en' ? lang : 'system',
       autoUpdate: !flags.has('update'),
       lockOnSessionEnd: false,
+      approvedDevicesOnly: flags.has('unattended'),
     }
     this.devices = flags.has('empty') ? [] : SEED_DEVICES.map((d) => ({ ...d }))
     const os = (flags.get('os') as Os | null) ?? 'macos'
@@ -940,6 +951,12 @@ export class MockBackend {
       case 'second_factor_disable':
         this.state.secondFactor = false
         this.state.trustedDevices = 0
+        this.publish()
+        return null
+      case 'list_approved_devices':
+        return structuredClone(this.approved)
+      case 'forget_approved_device':
+        this.approved = this.approved.filter((d) => d.fingerprint !== a.fingerprint)
         this.publish()
         return null
       case 'forget_trusted_devices':
