@@ -1,0 +1,204 @@
+name: E2E
+
+# Real sessions between Windows, Linux and macOS through the relay, in every direction (docs/TESTING.md): each OS
+# shares its real screen with `rc-cli host` (no test pattern) for each other OS, which connects with `rc-cli connect`,
+# decodes the picture, clicks and types into a probe window on the host, sends a file each way and swaps clipboard
+# texts. Both sides check what arrived on their own machine; the report job puts the pairs into one table.
+#
+# Jobs can't talk to each other: the setup job claims one host identity per pair on the relay and hands it, the
+# per-run session password and the test files to the host and viewer jobs through the Actions cache (never through
+# artifacts or logs); the report job deletes the entry. Re-run all jobs, not single ones.
+
+on:
+  workflow_dispatch:
+    inputs:
+      relay:
+        description: Relay
+        default: wss://rc-relay.codext.de
+  schedule:
+    - cron: "23 4 * * 1"
+  push:
+    tags: ["v*"]
+    branches: [e2e]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RC_RELAY: ${{ inputs.relay || 'wss://rc-relay.codext.de' }}
+  PYTHONUTF8: "1"
+  SECRETS: e2e-secrets
+  OUT: out
+  # x,y as fractions of the host's screen: a click to focus the probe window, then the clicks that are checked.
+  FOCUS_CLICK: "0.5,0.5"
+  CLICKS: "0.25,0.3 0.7,0.65,right"
+  PAIRS: linux-windows linux-macos windows-linux windows-macos macos-linux macos-windows
+
+jobs:
+  build:
+    name: Build rc-cli (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: e2e
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y nasm pkg-config
+      - run: cargo build -p rc-cli --release --locked
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rc-cli-${{ runner.os }}
+          path: target/release/rc-cli${{ runner.os == 'Windows' && '.exe' || '' }}
+          retention-days: 7
+
+  setup:
+    name: Identities, password, files
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: rc-cli-Linux
+          path: bin
+      - id: key
+        run: echo "key=e2e-secrets-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
+      - run: |
+          chmod +x bin/rc-cli
+          bin/rc-cli relay-check
+          read -ra pairs <<<"$PAIRS"
+          RC_CLI=bin/rc-cli scripts/e2e/setup.sh "$SECRETS" "${pairs[@]}"
+      - uses: actions/cache/save@v6
+        with:
+          path: e2e-secrets
+          key: ${{ steps.key.outputs.key }}
+          enableCrossOsArchive: true
+
+  host:
+    name: Host ${{ matrix.pair }}
+    needs: [build, setup]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { pair: linux-windows, runner: ubuntu-24.04 }
+          - { pair: linux-macos, runner: ubuntu-24.04 }
+          - { pair: windows-linux, runner: windows-2025 }
+          - { pair: windows-macos, runner: windows-2025 }
+          - { pair: macos-linux, runner: macos-15 }
+          - { pair: macos-windows, runner: macos-15 }
+    env: &pair_env
+      PAIR: ${{ matrix.pair }}
+      TYPE_TEXT: "Hello rc-e2e ${{ github.run_id }} ${{ matrix.pair }} äß€"
+      CLIP_TO_HOST: "viewer to host ${{ github.run_id }} ${{ matrix.pair }} ✓"
+      CLIP_TO_VIEWER: "host to viewer ${{ github.run_id }} ${{ matrix.pair }} ✓"
+      RC_CLI: bin/rc-cli
+      PY: ${{ startsWith(matrix.runner, 'ubuntu') && 'python3' || 'python' }}
+    defaults:
+      run:
+        shell: bash
+    steps: &pair_steps
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        if: runner.os != 'Linux'
+        with:
+          python-version: "3.13"
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb x11-utils python3-tk
+      - uses: actions/download-artifact@v8
+        with:
+          name: rc-cli-${{ runner.os }}
+          path: bin
+      - run: chmod +x bin/rc-cli*
+      - uses: actions/cache/restore@v6
+        with:
+          path: e2e-secrets
+          key: ${{ needs.setup.outputs.key }}
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+      - name: Session
+        run: scripts/e2e/${{ github.job }}.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: e2e-${{ github.job }}-${{ matrix.pair }}
+          path: out
+          retention-days: 30
+
+  viewer:
+    name: Viewer ${{ matrix.pair }}
+    needs: [build, setup]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { pair: linux-windows, runner: windows-2025 }
+          - { pair: linux-macos, runner: macos-15 }
+          - { pair: windows-linux, runner: ubuntu-24.04 }
+          - { pair: windows-macos, runner: macos-15 }
+          - { pair: macos-linux, runner: ubuntu-24.04 }
+          - { pair: macos-windows, runner: windows-2025 }
+    env: *pair_env
+    defaults:
+      run:
+        shell: bash
+    steps: *pair_steps
+
+  report:
+    name: Report
+    needs: [setup, host, viewer]
+    if: always() && needs.setup.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: e2e-*
+          path: results
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install pillow
+      - run: python scripts/e2e/e2e.py report --dir results --pairs "$PAIRS" --out e2e-report.md --relay "$RC_RELAY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: e2e-report
+          path: e2e-report.*
+      - name: Delete the run's secrets from the cache
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh cache delete "${{ needs.setup.outputs.key }}" --repo "$GITHUB_REPOSITORY"
