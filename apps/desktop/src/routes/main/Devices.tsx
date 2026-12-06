@@ -1,5 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Copy, Ellipsis, KeyRound, MonitorSmartphone, Pencil, Pin, PinOff, Plug, Search, Trash2, X } from 'lucide-react'
+import {
+  ChevronRight,
+  Copy,
+  Ellipsis,
+  Folder,
+  FolderInput,
+  KeyRound,
+  MonitorSmartphone,
+  Pencil,
+  Pin,
+  PinOff,
+  Plug,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -38,31 +53,45 @@ import {
 import { copyToClipboard, DeviceTile } from '@/components/common'
 import { toast } from '@/components/toast'
 import { api } from '@/lib/api'
+import { deviceSections, groupNames, MAX_GROUP_LENGTH, resolveGroup } from '@/lib/devices'
 import { formatRelative } from '@/lib/format'
 import { formatId } from '@/lib/id'
 import { useApp, useT } from '@/lib/store'
 import type { Presence, SavedDevice } from '@/lib/types'
+import { cn } from '@/lib/utils'
 import { connectTo } from './ConnectCard'
 
 const PRESENCE_INTERVAL = 15_000
-
-function sortDevices(list: SavedDevice[]) {
-  return [...list].sort((a, b) => {
-    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
-    const la = a.lastConnected ?? 0
-    const lb = b.lastConnected ?? 0
-    if (la !== lb) return lb - la
-    return a.name.localeCompare(b.name)
-  })
-}
+const COLLAPSED_KEY = 'rc.collapsedGroups'
 
 type DialogState =
   | { kind: 'rename'; device: SavedDevice }
   | { kind: 'password'; device: SavedDevice }
   | { kind: 'remove'; device: SavedDevice }
+  | { kind: 'group'; device: SavedDevice }
   | null
 
-export function Devices() {
+function useCollapsedGroups() {
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => {
+    try {
+      const raw: unknown = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? '[]')
+      return new Set(Array.isArray(raw) ? raw.filter((g): g is string => typeof g === 'string') : [])
+    } catch {
+      return new Set()
+    }
+  })
+  const toggle = useCallback((group: string) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev)
+      if (!next.delete(group)) next.add(group)
+      localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next]))
+      return next
+    })
+  }, [])
+  return [collapsed, toggle] as const
+}
+
+export function Devices({ switcher }: { switcher: React.ReactNode }) {
   const t = useT()
   const locale = useApp((s) => s.locale)
   const viewerCount = useApp((s) => s.state?.viewerSessions.length ?? 0)
@@ -71,6 +100,7 @@ export function Devices() {
   const [presence, setPresence] = useState<Record<string, Presence>>({})
   const [query, setQuery] = useState('')
   const [dialog, setDialog] = useState<DialogState>(null)
+  const [collapsed, toggleGroup] = useCollapsedGroups()
   const listRef = useRef<HTMLUListElement>(null)
 
   const load = useCallback(async () => {
@@ -110,13 +140,10 @@ export function Devices() {
     }
   }, [ids])
 
-  const sorted = useMemo(() => sortDevices(devices ?? []), [devices])
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (!q) return sorted
-    const digits = q.replace(/\D/g, '')
-    return sorted.filter((d) => d.name.toLowerCase().includes(q) || (digits && d.id.includes(digits)))
-  }, [sorted, query])
+  const sections = useMemo(() => deviceSections(devices ?? [], query), [devices, query])
+  const groups = useMemo(() => groupNames(devices ?? []), [devices])
+  const matches = sections.reduce((n, s) => n + s.devices.length, 0)
+  const searching = query.trim().length > 0
 
   const update = async (args: Parameters<typeof api.saveDevice>[0]) => {
     try {
@@ -154,10 +181,11 @@ export function Devices() {
 
   return (
     <section aria-labelledby="devices-title" className="flex min-h-0 flex-1 flex-col">
-      <div className="flex h-7 items-end justify-between px-1 pb-1.5">
-        <h2 id="devices-title" className="text-xs font-semibold text-muted-foreground">
+      <div className="flex h-8 items-end justify-between gap-2 pb-1.5">
+        <h2 id="devices-title" className="sr-only">
           {t('devices.title')}
         </h2>
+        {switcher}
         {showSearch && (
           <div className="relative w-44">
             <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-tertiary" />
@@ -200,42 +228,70 @@ export function Devices() {
             <p className="mt-0.5 max-w-[240px] text-xs text-muted-foreground">{t('devices.empty.body')}</p>
           </div>
         )}
-        {devices && devices.length > 0 && filtered.length === 0 && (
+        {devices && devices.length > 0 && matches === 0 && (
           <p className="p-6 text-center text-sm text-muted-foreground">{t('devices.noMatch', { query })}</p>
         )}
-        {filtered.length > 0 && (
+        {matches > 0 && (
           <ul ref={listRef} className="p-1.5" onKeyDown={onKeyDown} aria-labelledby="devices-title">
             <AnimatePresence initial={false}>
-              {filtered.map((d) => (
-                <motion.li
-                  key={d.id}
-                  layout="position"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0, height: 0 }}
-                  transition={{ duration: 0.18 }}
-                >
-                  <DeviceRow
-                    device={d}
-                    presence={presence[d.id]}
-                    subtitle={
-                      d.lastConnected
-                        ? t('devices.lastConnected', { time: formatRelative(d.lastConnected, locale) })
-                        : t('devices.never')
-                    }
-                    onConnect={() => void connect(d)}
-                    onAction={(action) => {
-                      if (action === 'connect') void connect(d)
-                      else if (action === 'copy') void copyToClipboard(d.id, t('main.idCopied'))
-                      else if (action === 'rename') setDialog({ kind: 'rename', device: d })
-                      else if (action === 'password') setDialog({ kind: 'password', device: d })
-                      else if (action === 'forget') void update({ id: d.id, password: null })
-                      else if (action === 'pin') void update({ id: d.id, pinned: !d.pinned })
-                      else if (action === 'remove') setDialog({ kind: 'remove', device: d })
-                    }}
-                  />
-                </motion.li>
-              ))}
+              {sections.flatMap((section, index) => {
+                const open = section.group === null || searching || !collapsed.has(section.group)
+                const header =
+                  section.group === null ? null : (
+                    <motion.li
+                      key={`group:${section.group}`}
+                      layout="position"
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0, height: 0 }}
+                      transition={{ duration: 0.18 }}
+                      className={cn(index > 0 && 'mt-1.5')}
+                    >
+                      <GroupHeader
+                        name={section.group}
+                        count={section.devices.length}
+                        open={open}
+                        disabled={searching}
+                        onToggle={() => section.group !== null && toggleGroup(section.group)}
+                      />
+                    </motion.li>
+                  )
+                const rows = open ? section.devices : []
+                return [
+                  header,
+                  ...rows.map((d) => (
+                    <motion.li
+                      key={d.id}
+                      layout="position"
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0, height: 0 }}
+                      transition={{ duration: 0.18 }}
+                    >
+                      <DeviceRow
+                        device={d}
+                        presence={presence[d.id]}
+                        subtitle={
+                          d.lastConnected
+                            ? t('devices.lastConnected', { time: formatRelative(d.lastConnected, locale) })
+                            : t('devices.never')
+                        }
+                        onConnect={() => void connect(d)}
+                        onAction={(action) => {
+                          if (action === 'connect') void connect(d)
+                          else if (action === 'copy') void copyToClipboard(d.id, t('main.idCopied'))
+                          else if (action === 'rename') setDialog({ kind: 'rename', device: d })
+                          else if (action === 'password') setDialog({ kind: 'password', device: d })
+                          else if (action === 'forget') void update({ id: d.id, password: null })
+                          else if (action === 'pin') void update({ id: d.id, pinned: !d.pinned })
+                          else if (action === 'group') setDialog({ kind: 'group', device: d })
+                          else if (action === 'remove') setDialog({ kind: 'remove', device: d })
+                        }}
+                      />
+                    </motion.li>
+                  )),
+                ]
+              })}
             </AnimatePresence>
           </ul>
         )}
@@ -249,6 +305,12 @@ export function Devices() {
         device={dialog?.kind === 'password' ? dialog.device : null}
         onClose={() => setDialog(null)}
         onSave={(device, password) => void update({ id: device.id, password })}
+      />
+      <GroupDialog
+        device={dialog?.kind === 'group' ? dialog.device : null}
+        groups={groups}
+        onClose={() => setDialog(null)}
+        onSave={(device, group) => void update({ id: device.id, group })}
       />
       <AlertDialog open={dialog?.kind === 'remove'} onOpenChange={(o) => !o && setDialog(null)}>
         <AlertDialogContent size="sm">
@@ -278,7 +340,7 @@ type MenuItemComponent = React.ComponentType<{
   children?: React.ReactNode
 }>
 
-type DeviceAction = 'connect' | 'copy' | 'rename' | 'password' | 'forget' | 'pin' | 'remove'
+type DeviceAction = 'connect' | 'copy' | 'rename' | 'password' | 'forget' | 'pin' | 'group' | 'remove'
 
 function DeviceRow({
   device,
@@ -323,6 +385,10 @@ function DeviceRow({
       <Item onSelect={() => onAction('pin')}>
         {device.pinned ? <PinOff /> : <Pin />}
         {t(device.pinned ? 'devices.unpin' : 'devices.pin')}
+      </Item>
+      <Item onSelect={() => onAction('group')}>
+        <FolderInput />
+        {t('devices.moveToGroup')}
       </Item>
       <Sep />
       <Item variant="destructive" onSelect={() => onAction('remove')}>
@@ -392,6 +458,132 @@ function DeviceRow({
         {items(ContextMenuItem as MenuItemComponent, ContextMenuSeparator)}
       </ContextMenuContent>
     </ContextMenu>
+  )
+}
+
+function GroupHeader({
+  name,
+  count,
+  open,
+  disabled,
+  onToggle,
+}: {
+  name: string
+  count: number
+  open: boolean
+  disabled: boolean
+  onToggle: () => void
+}) {
+  return (
+    <button
+      type="button"
+      aria-expanded={open}
+      disabled={disabled}
+      onClick={onToggle}
+      className="flex h-7 w-full items-center gap-1.5 rounded-[7px] px-2.5 text-left outline-none transition-colors duration-100 hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/60 disabled:hover:bg-transparent"
+    >
+      <ChevronRight
+        className={cn('size-3.5 shrink-0 text-tertiary transition-transform duration-150', open && 'rotate-90')}
+        strokeWidth={2.25}
+        aria-hidden
+      />
+      <span className="truncate text-xs font-semibold text-muted-foreground">{name}</span>
+      <span className="text-xs text-tertiary tabular">{count}</span>
+    </button>
+  )
+}
+
+function GroupDialog({
+  device,
+  groups,
+  onClose,
+  onSave,
+}: {
+  device: SavedDevice | null
+  groups: string[]
+  onClose: () => void
+  onSave: (d: SavedDevice, group: string | null) => void
+}) {
+  const t = useT()
+  const [value, setValue] = useState('')
+  useEffect(() => {
+    if (device) setValue(device.group ?? '')
+  }, [device])
+  const resolved = resolveGroup(value, groups)
+  const unchanged = resolved === (device?.group ?? null)
+  return (
+    <Dialog open={!!device} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent showCloseButton={false} className="sm:max-w-[380px]">
+        <form
+          className="grid gap-4"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (device && resolved && !unchanged) onSave(device, resolved)
+            onClose()
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>{t('devices.groupTitle', { name: device?.name ?? '' })}</DialogTitle>
+            <DialogDescription>{t('devices.groupBody')}</DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-2.5">
+            <Input
+              aria-label={t('devices.groupLabel')}
+              placeholder={t('devices.groupPlaceholder')}
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              maxLength={MAX_GROUP_LENGTH}
+              autoFocus
+            />
+            {groups.length > 0 && (
+              <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('devices.groupLabel')}>
+                {groups.map((g) => {
+                  const active = resolved === g
+                  return (
+                    <button
+                      key={g}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setValue(g)}
+                      className={cn(
+                        'inline-flex h-[26px] max-w-full items-center gap-1.5 rounded-full px-2.5 text-xs font-medium outline-none transition-colors duration-100 focus-visible:ring-[3px] focus-visible:ring-ring/60',
+                        active
+                          ? 'bg-primary text-primary-foreground'
+                          : 'bg-fill-strong text-foreground/80 hover:bg-accent',
+                      )}
+                    >
+                      <Folder className="size-3 shrink-0" aria-hidden />
+                      <span className="truncate">{g}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+          <DialogFooter className="items-center">
+            {device?.group && (
+              <Button
+                type="button"
+                variant="quiet"
+                className="mr-auto -ml-2"
+                onClick={() => {
+                  onSave(device, null)
+                  onClose()
+                }}
+              >
+                {t('devices.groupRemove')}
+              </Button>
+            )}
+            <Button type="button" variant="secondary" onClick={onClose}>
+              {t('common.cancel')}
+            </Button>
+            <Button type="submit" disabled={!resolved || unchanged}>
+              {t('devices.groupMove')}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }
 

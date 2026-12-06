@@ -50,6 +50,19 @@ await shot('main-permissions', { url: '?mock=instant,light,permissions', run: re
 await shot('main-update', { url: '?mock=instant,light,update', wait: 1500, run: revealOtp })
 await shot('main-german', { url: '?mock=instant,light&lang=de', run: revealOtp })
 await shot('main-empty', { url: '?mock=instant,light,empty', run: revealOtp })
+await shot('main-history', { url: '?mock=instant,light&view=history', run: revealOtp })
+await shot('main-groups', {
+  url: '?mock=instant,light',
+  run: async (page) => {
+    await revealOtp(page)
+    await page.getByRole('button', { name: /^Family/ }).click()
+    await page
+      .locator('[data-device-row]', { hasText: 'Design MacBook' })
+      .click({ button: 'right', position: { x: 260, y: 30 } })
+    await page.getByRole('menuitem', { name: 'Move to group…' }).hover()
+    await page.waitForTimeout(300)
+  },
+})
 await shot('connect-error', {
   url: '?mock=offline,light',
   wait: 1400,

@@ -13,6 +13,7 @@ use serde::de::DeserializeOwned;
 use tokio::sync::mpsc;
 
 use crate::backend::{AppEvent, Backend, BackendError, BackendResult, SessionSink, Shell};
+use crate::history::{self, History, HistoryEntry, IncomingSession};
 use crate::secrets::{self, Secrets};
 use crate::types::*;
 
@@ -63,7 +64,7 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     }
 }
 
-fn write_json<T: Serialize>(path: &Path, value: &T) {
+pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) {
     let result = (|| -> std::io::Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -139,6 +140,7 @@ struct Inner {
     known_hosts: engine::KnownHosts,
     secrets: Secrets,
     st: Mutex<St>,
+    history: Mutex<History>,
     tx: mpsc::UnboundedSender<Internal>,
     /// Secret of an authenticator setup that waits for its first code.
     pending_second_factor: Mutex<Option<Vec<u8>>>,
@@ -169,6 +171,7 @@ impl EngineBackend {
         let mut devices: Vec<SavedDevice> =
             read_json(&data_dir.join(DEVICES_FILE)).unwrap_or_default();
         devices.retain(|d| rc_proto::id::normalize_id(&d.id).as_deref() == Some(d.id.as_str()));
+        let history = History::load(Some(data_dir.join(history::HISTORY_FILE)));
 
         let (tx, rx) = mpsc::unbounded_channel();
         let host_tx = tx.clone();
@@ -198,6 +201,7 @@ impl EngineBackend {
                 devices,
                 viewers: HashMap::new(),
             }),
+            history: Mutex::new(history),
             tx,
             pending_second_factor: Mutex::new(None),
         });
@@ -324,6 +328,13 @@ impl Inner {
             .emit(AppEvent::AppState(Box::new(self.app_state())));
     }
 
+    /// Runs `f` on the history and tells the windows when it changed.
+    fn history(&self, f: impl FnOnce(&mut History) -> bool) {
+        if f(&mut self.history.lock()) {
+            self.shell.emit(AppEvent::HistoryChanged);
+        }
+    }
+
     fn handle(&self, ev: Internal) {
         match ev {
             Internal::State => self.emit_state(),
@@ -335,11 +346,27 @@ impl Inner {
     fn handle_host(&self, e: engine::HostEvent) {
         use engine::HostEvent as H;
         match e {
-            H::StateChanged
-            | H::IdChanged { .. }
-            | H::SessionStarted(_)
-            | H::SessionChanged(_)
-            | H::SessionEnded { .. } => self.emit_state(),
+            H::SessionStarted(s) => {
+                self.history(|h| {
+                    h.incoming_started(IncomingSession {
+                        id: s.session_id.clone(),
+                        name: safe_display_name(&s.viewer_name),
+                        os: convert(&s.viewer_os).ok(),
+                        device_id: s.viewer_device_id.clone(),
+                        known_device: s.known_device,
+                        fingerprint: s.viewer_fingerprint.clone(),
+                        auth_mode: convert(&s.auth_mode).unwrap_or(AuthMode::Approved),
+                        started_at: s.started_at,
+                    });
+                    true
+                });
+                self.emit_state();
+            }
+            H::SessionEnded { session_id, reason } => {
+                self.history(|h| h.incoming_ended(&session_id, &reason, now_ms()));
+                self.emit_state();
+            }
+            H::StateChanged | H::IdChanged { .. } | H::SessionChanged(_) => self.emit_state(),
             H::IncomingRequest { request_id } => {
                 self.shell.emit(AppEvent::IncomingRequest { request_id })
             }
@@ -391,11 +418,13 @@ impl Inner {
                 let name = safe_display_name(&details.name);
                 let mut st = self.st.lock();
                 let mut recorded = None;
+                let mut shown_name = None;
                 if let Some(v) = st.viewers.get_mut(session_id) {
                     v.os = os;
                     if v.name == rc_proto::id::format_id(&v.device_id) {
                         v.name = name.clone();
                     }
+                    shown_name = Some(v.name.clone());
                     if v.recorded {
                         recorded = Some(v.device_id.clone());
                     }
@@ -417,16 +446,27 @@ impl Inner {
                 if changed {
                     self.save_devices();
                 }
+                let auth_mode = convert(&details.auth_mode).unwrap_or(AuthMode::Approved);
+                self.history(|h| {
+                    h.outgoing_details(
+                        session_id,
+                        shown_name.as_deref(),
+                        os,
+                        auth_mode,
+                        &details.fingerprint,
+                    )
+                });
                 self.emit_state();
             }
-            engine::SessionEvent::Status {
-                status: engine::SessionStatus::Connected,
-                ..
-            } => {
-                self.record_connected(session_id);
+            engine::SessionEvent::Status { status, code, .. } => {
+                if status == engine::SessionStatus::Connected {
+                    self.record_connected(session_id);
+                }
+                if let (Ok(status), Ok(code)) = (convert(&status), convert(&code)) {
+                    self.history(|h| h.outgoing_status(session_id, status, code, now_ms()));
+                }
                 self.emit_state();
             }
-            engine::SessionEvent::Status { .. } => self.emit_state(),
             _ => {}
         }
     }
@@ -473,6 +513,7 @@ impl Inner {
                     has_password: has_password.unwrap_or(false),
                     fingerprint,
                     pinned: false,
+                    group: None,
                 }),
             }
         }
@@ -655,6 +696,9 @@ impl Backend for EngineBackend {
     async fn save_device(&self, request: SaveDeviceRequest) -> BackendResult<SavedDevice> {
         let id = rc_proto::id::normalize_id(&request.id)
             .ok_or_else(|| BackendError::invalid_id("This ID is not valid"))?;
+        let group = request
+            .normalized_group()
+            .map_err(BackendError::invalid_argument)?;
         let account = secrets::device_account(&id);
         let has_password = match &request.password {
             Some(Some(pw)) if !pw.is_empty() => {
@@ -683,6 +727,7 @@ impl Backend for EngineBackend {
                         has_password: false,
                         fingerprint: self.inner.known_hosts.fingerprint(&id),
                         pinned: false,
+                        group: None,
                     });
                     st.devices.len() - 1
                 }
@@ -700,6 +745,9 @@ impl Backend for EngineBackend {
             }
             if let Some(p) = request.pinned {
                 d.pinned = p;
+            }
+            if let Some(g) = group {
+                d.group = g;
             }
             d.clone()
         };
@@ -748,6 +796,18 @@ impl Backend for EngineBackend {
             .collect())
     }
 
+    async fn list_history(&self) -> BackendResult<Vec<HistoryEntry>> {
+        Ok(self.inner.history.lock().entries())
+    }
+
+    async fn clear_history(&self) -> BackendResult<()> {
+        self.inner.history(|h| {
+            h.clear();
+            true
+        });
+        Ok(())
+    }
+
     async fn connect(
         &self,
         id: String,
@@ -790,6 +850,10 @@ impl Backend for EngineBackend {
         let name = saved
             .map(|d| d.name)
             .unwrap_or_else(|| rc_proto::id::format_id(&id));
+        self.inner.history(|h| {
+            h.outgoing_started(&session_id, &id, &name, now_ms());
+            true
+        });
         self.inner.st.lock().viewers.insert(
             session_id.clone(),
             Viewer {
@@ -864,6 +928,15 @@ impl Backend for EngineBackend {
             } else {
                 session.disconnect();
             }
+            // A session that waits to reconnect ends without a closed status.
+            self.inner.history(|h| {
+                h.outgoing_status(
+                    &session_id,
+                    SessionStatus::Closed,
+                    Some(CloseCode::ClosedByMe),
+                    now_ms(),
+                )
+            });
             self.inner.emit_state();
             return Ok(());
         }
@@ -1028,5 +1101,6 @@ impl Backend for EngineBackend {
             v.disconnect();
         }
         let _ = tokio::time::timeout(Duration::from_secs(4), self.inner.host.shutdown()).await;
+        self.inner.history.lock().finish_open(now_ms());
     }
 }

@@ -386,6 +386,7 @@ fn relay_and_settings() {
                 name: Some("Lab".into()),
                 password: Some(Some("pw".into())),
                 pinned: Some(true),
+                group: None,
             })
             .await
             .unwrap();
@@ -474,5 +475,102 @@ fn incoming_and_host_sessions() {
             backend.debug_action("nope").await.unwrap_err().code,
             "unsupported"
         );
+    });
+}
+
+#[test]
+fn history_keeps_one_entry_per_session() {
+    tauri::async_runtime::block_on(async {
+        let (backend, shell) = setup();
+        assert!(!backend.list_history().await.unwrap().is_empty());
+        backend.clear_history().await.unwrap();
+        assert!(backend.list_history().await.unwrap().is_empty());
+
+        let (sid, rec) = open(&backend, "200000001", None).await;
+        wait_for(&rec, "closed:password-required", 2000).await;
+        let first = backend.list_history().await.unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].outcome.as_deref(), Some("password-required"));
+        backend
+            .session_retry_with_password(sid.clone(), "demo".into(), false)
+            .await
+            .unwrap();
+        wait_for(&rec, "connected", 2000).await;
+        backend
+            .session_command(sid.clone(), SessionCommand::Disconnect)
+            .await
+            .unwrap();
+        wait_for(&rec, "closed:closed-by-me", 2000).await;
+
+        let (_, offline) = open(&backend, "300000000", None).await;
+        wait_for(&offline, "closed:offline", 2000).await;
+
+        let list = backend.list_history().await.unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].outcome.as_deref(), Some("offline"));
+        assert_eq!(list[0].end_reason, None);
+        let e = &list[1];
+        assert_eq!(e.id, sid);
+        assert_eq!(e.direction, crate::history::Direction::Outgoing);
+        assert_eq!(e.device_id.as_deref(), Some("200000001"));
+        assert_eq!(e.outcome.as_deref(), Some("connected"));
+        assert_eq!(e.end_reason.as_deref(), Some("closed-by-me"));
+        assert_eq!(e.auth_mode, Some(AuthMode::PermanentPassword));
+        assert!(e.fingerprint.is_some() && e.ended_at.is_some());
+
+        backend.debug_action("host-session").await.unwrap();
+        let host = backend.app_state().await.unwrap().host_sessions[0].clone();
+        let open_entry = backend.list_history().await.unwrap()[0].clone();
+        assert_eq!(open_entry.id, host.session_id);
+        assert_eq!(open_entry.direction, crate::history::Direction::Incoming);
+        assert!(open_entry.is_open());
+        backend
+            .host_session_disconnect(host.session_id)
+            .await
+            .unwrap();
+        let ended = backend.list_history().await.unwrap()[0].clone();
+        assert_eq!(ended.end_reason.as_deref(), Some("closed-by-host"));
+        assert!(
+            shell
+                .events
+                .lock()
+                .iter()
+                .any(|e| matches!(e, AppEvent::HistoryChanged))
+        );
+    });
+}
+
+#[test]
+fn devices_move_between_groups() {
+    tauri::async_runtime::block_on(async {
+        let (backend, _) = setup();
+        let save = |group: Option<Option<&str>>| SaveDeviceRequest {
+            id: "482 913 675".into(),
+            group: group.map(|g| g.map(str::to_string)),
+            ..Default::default()
+        };
+        let d = backend
+            .save_device(save(Some(Some("  Lab  "))))
+            .await
+            .unwrap();
+        assert_eq!(d.group.as_deref(), Some("Lab"));
+        let d = backend.save_device(save(None)).await.unwrap();
+        assert_eq!(d.group.as_deref(), Some("Lab"));
+        let d = backend.save_device(save(Some(Some("")))).await.unwrap();
+        assert_eq!(d.group, None);
+        let long = "x".repeat(41);
+        let err = backend
+            .save_device(save(Some(Some(&long))))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "invalid-argument");
+        let groups: Vec<_> = backend
+            .list_devices()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|d| d.group)
+            .collect();
+        assert!(groups.contains(&"Office".to_string()) && groups.contains(&"Family".to_string()));
     });
 }

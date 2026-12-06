@@ -12,6 +12,7 @@ pub mod events {
     pub const HOST_CHAT: &str = "host-chat";
     pub const HOST_FILE: &str = "host-file";
     pub const HOST_ERROR: &str = "host-error";
+    pub const HISTORY_CHANGED: &str = "history-changed";
 }
 
 /// Forwards backend events to every window and keeps the tray and the helper windows in sync.
@@ -90,6 +91,7 @@ impl Shell for TauriShell {
                     error,
                 );
             }
+            AppEvent::HistoryChanged => self.send_to(&[windows::MAIN], events::HISTORY_CHANGED, ()),
         }
     }
 }

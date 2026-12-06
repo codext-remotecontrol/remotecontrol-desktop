@@ -3,6 +3,7 @@ import type {
   AppEvents,
   AppState,
   DebugAction,
+  HistoryEntry,
   IncomingRequest,
   InputEvent,
   PermissionKind,
@@ -66,10 +67,18 @@ export const api = {
   copyText: (text: string) => call<void>('copy_text', { text }),
 
   listDevices: () => call<SavedDevice[]>('list_devices'),
-  saveDevice: (args: { id: string; name?: string; password?: string | null; pinned?: boolean }) =>
-    call<SavedDevice>('save_device', args),
+  saveDevice: (args: {
+    id: string
+    name?: string
+    password?: string | null
+    pinned?: boolean
+    group?: string | null
+  }) => call<SavedDevice>('save_device', args),
   removeDevice: (id: string) => call<void>('remove_device', { id }),
   presence: (ids: string[]) => call<Record<string, Presence>>('presence', { ids }),
+
+  listHistory: () => call<HistoryEntry[]>('list_history'),
+  clearHistory: () => call<void>('clear_history'),
 
   connect: (id: string, password?: string, remember?: boolean) =>
     call<{ sessionId: string }>('connect', { id, password, remember }),

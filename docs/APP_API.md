@@ -88,6 +88,27 @@ type SavedDevice = {
   hasPassword: boolean             // a permanent password is stored in the OS keychain
   fingerprint: string | null       // pinned host key fingerprint
   pinned: boolean
+  group: string | null             // address book group, null = none (files without it load as null)
+}
+
+// One session on this computer (incoming) or from it (outgoing). Kept in history.json in the app data folder,
+// newest first, at most 500 entries. A viewer window is one entry however often it reconnects; a retry after a
+// failed attempt reopens it. Each incoming (authenticated) host session is its own entry.
+type HistoryEntry = {
+  id: string                       // the session id
+  direction: 'incoming' | 'outgoing'
+  deviceId: string | null          // outgoing: the remote computer; incoming: the id the viewer claimed
+  name: string
+  os: Os | null
+  knownDevice: boolean             // incoming: this id + key was approved before (otherwise deviceId is unverified)
+  fingerprint: string | null       // incoming: the viewer's key; outgoing: the remote computer's key
+  authMode: AuthMode | null
+  startedAt: number                // unix ms
+  endedAt: number | null           // null while running or after a crash; quitting the app ends open sessions
+  outcome: 'connected' | CloseCode | null  // a CloseCode when an outgoing attempt never connected; null while connecting
+  endReason: string | null         // incoming: 'closed-by-viewer' | 'closed-by-host' | 'peer-left' | 'network' |
+                                   // 'timeout' | 'error' | 'closed'; outgoing: the CloseCode; both: 'interrupted'
+                                   // (the app stopped without ending it); null while running
 }
 
 type DisplayInfo = { id: number; name: string; width: number; height: number; scale: number; x: number; y: number; primary: boolean }
@@ -127,9 +148,15 @@ computer.
 | Command | Args | Returns |
 |---|---|---|
 | `list_devices` | - | `SavedDevice[]` |
-| `save_device` | `{ id: string; name?: string; password?: string \| null; pinned?: boolean }` | `SavedDevice` |
+| `save_device` | `{ id: string; name?: string; password?: string \| null; pinned?: boolean; group?: string \| null }` | `SavedDevice` (`group`: trimmed, `null` or `""` removes it, at most 40 characters, else `invalid-argument`; absent = unchanged) |
 | `remove_device` | `{ id: string }` | - |
 | `presence` | `{ ids: string[] }` | `Record<string, { online: boolean; lastSeen: number \| null }>` |
+
+### History
+| Command | Args | Returns |
+|---|---|---|
+| `list_history` | - | `HistoryEntry[]` (newest first) |
+| `clear_history` | - | - (error `locked` while someone is connected to this computer) |
 
 ### Viewer
 | Command | Args | Returns |
@@ -240,6 +267,7 @@ and reconnects (a session that used the one-time password asks for approval). It
 | `host-chat` | `{ sessionId; from: 'me' \| 'peer'; text; ts }` |
 | `host-file` | `{ sessionId; transfer: FileTransfer }` |
 | `host-error` | `{ sessionId: string \| null; message: string }` (e.g. screen can't be shared: missing permission, Wayland). The host overlay and a system notification show it. |
+| `history-changed` | `null` (main window only; reload with `list_history`) |
 
 ## Updates
 

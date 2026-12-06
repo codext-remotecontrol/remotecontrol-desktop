@@ -8,6 +8,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Button } from '@/components/ui/button'
+import { Segmented } from '@/components/common'
 import { toast } from '@/components/toast'
 import { api } from '@/lib/api'
 import { useApp, useT } from '@/lib/store'
@@ -20,11 +21,20 @@ import { ThisComputer } from './ThisComputer'
 import { PermissionCard, usePermissionsNeeded } from './PermissionCard'
 import { ConnectCard } from './ConnectCard'
 import { Devices } from './Devices'
+import { History } from './History'
 import { SettingsSheet, type SettingsTab } from './settings/SettingsSheet'
+
+type MainView = 'devices' | 'history'
+const VIEW_KEY = 'rc.mainView'
 
 function initialSettings(): SettingsTab | null {
   const v = new URLSearchParams(window.location.search).get('settings')
   return v === 'general' || v === 'security' || v === 'connection' || v === 'about' ? v : null
+}
+
+function initialView(): MainView {
+  const v = new URLSearchParams(window.location.search).get('view') ?? sessionStorage.getItem(VIEW_KEY)
+  return v === 'history' ? 'history' : 'devices'
 }
 
 export function MainWindow() {
@@ -36,6 +46,7 @@ export function MainWindow() {
   const [permDismissed, setPermDismissed] = useState(() => sessionStorage.getItem('rc.permDismissed') === '1')
   const permVisible = permsNeeded && !permDismissed
   const [devMenu, setDevMenu] = useState(() => !isTauri && new URLSearchParams(window.location.search).has('dev'))
+  const [view, setView] = useState<MainView>(initialView)
 
   useEffect(() => {
     void setWindowTitle('RemoteControl')
@@ -88,7 +99,7 @@ export function MainWindow() {
           </div>
           <div className="flex min-h-0 flex-col gap-4">
             <ConnectCard />
-            <Devices />
+            <DevicesOrHistory view={view} onChange={setView} />
           </div>
         </main>
       )}
@@ -96,6 +107,26 @@ export function MainWindow() {
       {devMenu && <DevMenu t={t} />}
     </div>
   )
+}
+
+function DevicesOrHistory({ view, onChange }: { view: MainView; onChange: (v: MainView) => void }) {
+  const t = useT()
+  const switcher = (
+    <Segmented
+      size="sm"
+      value={view}
+      onChange={(v) => {
+        sessionStorage.setItem(VIEW_KEY, v)
+        onChange(v)
+      }}
+      label={t('main.view')}
+      options={[
+        { value: 'devices', label: t('devices.title') },
+        { value: 'history', label: t('history.title') },
+      ]}
+    />
+  )
+  return view === 'history' ? <History switcher={switcher} /> : <Devices switcher={switcher} />
 }
 
 function DevMenu({ t }: { t: ReturnType<typeof useT> }) {
