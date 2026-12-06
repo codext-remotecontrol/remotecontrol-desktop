@@ -333,6 +333,13 @@ pub enum SessionCommand {
     Restart,
     /// Lock the remote computer's screen (host feature "lock").
     LockScreen,
+    /// Start or stop recording the session to MP4 (video only). `dir` = folder for the files; default: Movies
+    /// (macOS) or Videos, in a "RemoteControl" folder.
+    Record {
+        enabled: bool,
+        #[serde(default)]
+        dir: Option<String>,
+    },
     Disconnect,
 }
 
@@ -500,6 +507,20 @@ pub enum SessionEvent {
         action: String,
         error: Option<String>,
     },
+    /// Recording state (`record`): on start and stop, when a file is created and about once a second while
+    /// frames are written.
+    Recording {
+        active: bool,
+        /// The file being written; once stopped, the last file written. Null until the first frame was written.
+        path: Option<String>,
+        /// When recording was started (unix ms).
+        started_at: u64,
+        /// Video written so far, over all files of this recording.
+        duration_ms: u64,
+        bytes: u64,
+        /// Why the recording ended by itself (disk full, folder not writable, ...).
+        error: Option<String>,
+    },
 }
 
 /// Current state of a viewer session, so a reloaded window catches up (`session_attach`).
@@ -645,6 +666,22 @@ mod tests {
     }
 
     #[test]
+    fn recording_shape() {
+        let e = SessionEvent::Recording {
+            active: true,
+            path: Some("/m/a.mp4".into()),
+            started_at: 1,
+            duration_ms: 2,
+            bytes: 3,
+            error: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&e).unwrap(),
+            json!({"type":"recording","active":true,"path":"/m/a.mp4","startedAt":1,"durationMs":2,"bytes":3,"error":null})
+        );
+    }
+
+    #[test]
     fn audio_config_shape() {
         let e = SessionEvent::AudioConfig {
             sample_rate: 48_000,
@@ -693,6 +730,24 @@ mod tests {
             c,
             SessionCommand::DecodeMode {
                 mode: DecodeMode::Native
+            }
+        );
+        let c: SessionCommand =
+            serde_json::from_value(json!({"t":"record","enabled":true})).unwrap();
+        assert_eq!(
+            c,
+            SessionCommand::Record {
+                enabled: true,
+                dir: None
+            }
+        );
+        let c: SessionCommand =
+            serde_json::from_value(json!({"t":"record","enabled":false,"dir":"/tmp"})).unwrap();
+        assert_eq!(
+            c,
+            SessionCommand::Record {
+                enabled: false,
+                dir: Some("/tmp".into())
             }
         );
         let c: SessionCommand = serde_json::from_value(json!({"t":"disconnect"})).unwrap();

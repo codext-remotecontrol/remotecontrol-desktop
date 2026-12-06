@@ -12,8 +12,11 @@ pub mod host;
 mod host_session;
 pub mod identity;
 mod link;
+#[doc(hidden)]
+pub mod mp4;
 pub mod pipeline;
 pub mod platform;
+mod recorder;
 pub mod relay;
 pub mod video;
 pub mod viewer;

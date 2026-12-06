@@ -113,6 +113,11 @@ for this session), `known_hosts`, `direct`, `decode_mode`, `clipboard_sync`, `qu
 * `stats` once per second: `fps`, `kbps` (all received bytes), `rttMs` (0.01 ms resolution, 0 until measured),
   `path`, `encoder` (sent by the host).
 * `SessionSnapshot` also carries `code` / `reason` once closed, so a window that attaches late sees why.
+* `record` (`SessionCommand::Record { enabled, dir }`) writes the received H.264 to MP4 without re-encoding
+  (`src/recorder.rs`, `src/mp4.rs`; video only). It starts at the next key frame, keeps going through reconnects,
+  continues in `<name> (2).mp4` when the picture size or encoder changes, and is completed on stop, `closed`,
+  `disconnect` or drop (`wait_ended` returns after the last file is written). `recording` events report the file,
+  size and duration.
 
 ## Other entry points
 

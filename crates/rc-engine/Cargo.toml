@@ -32,6 +32,7 @@ webpki-roots = "1"
 socket2 = { version = "0.6", features = ["all"] }
 if-addrs = "0.15"
 dirs = "6"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 png = "0.18"
 gethostname = "1"
 opus = "0.4"
