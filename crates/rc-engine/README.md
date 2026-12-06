@@ -123,6 +123,9 @@ for this session), `known_hosts`, `direct`, `decode_mode`, `clipboard_sync`, `qu
 
 * `rc_engine::relay::check(url)` -> `RelayCheck` (`test_relay`), `rc_engine::relay::presence(url, ids)` (`presence`).
 * `KnownHosts::{get, fingerprint, pin, forget}` for the address book's `fingerprint` and "forget device".
+* `wake::send(macs)` sends wake-on-LAN packets (`wake_device`); `screenshot::save(dir, host, png)` writes a session
+  screenshot (`save_screenshot`); `totp` checks authenticator codes (`second_factor_*`).
+* `HostService::{approved_devices, forget_approved_device, forget_trusted_devices}` for the security settings.
 * `Platform::system()` (rc-media backends) and `Platform::synthetic()` / `Platform::synthetic_with(SyntheticOptions)`
   (test pattern, pass-through encoder, recording injector, in-memory clipboard) for tests and `rc-cli --synthetic`.
 
