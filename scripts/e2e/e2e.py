@@ -281,19 +281,35 @@ def picture(png, screen, window):
 
 
 def screen_bar(a):
-    import tempfile
+    import numpy as np
     from PIL import ImageGrab
 
-    p = read_json(a.probe)
-    tmp = os.path.join(tempfile.gettempdir(), "rc-e2e-grab.png")
-    boxes = []
+    def width(rgb):
+        rgb = rgb.astype(int)
+        m = (np.abs(rgb - np.array(BAR_RGB)) <= 32).all(axis=2)
+        ys, xs = np.nonzero(m)
+        if len(xs) == 0:
+            return None
+        return (int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1), int(m.sum()))
+
+    gdi = []
     for _ in range(a.n):
-        img = ImageGrab.grab()
-        img.save(tmp)
-        pic = picture(tmp, [img.size[0], img.size[1]], p.get("window"))
-        boxes.append((tuple(pic["bar_box"]), pic["bar_pixels"]))
+        gdi.append(width(np.asarray(ImageGrab.grab().convert("RGB"))))
         time.sleep(0.05)
-    print(f"GDI screen grabs {img.size}: bar boxes {boxes}")
+    print(f"GDI screen grabs: {gdi}")
+    try:
+        import dxcam
+
+        cam = dxcam.create(output_color="RGB")
+        frames, end = [], time.time() + 3
+        while time.time() < end:
+            f = cam.grab()
+            if f is not None:
+                frames.append(width(f))
+        print(f"dxcam (DXGI duplication) {len(frames)} frames, widths: {sorted(set(frames))}")
+        print(f"dxcam not 120 wide: {sum(1 for f in frames if not f or f[0] != 120)} of {len(frames)}")
+    except Exception as e:  # noqa: BLE001
+        print(f"dxcam: {e!r}")
 
 
 def report(a):
