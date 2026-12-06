@@ -36,6 +36,9 @@ on:
       goal_sessions:
         description: Sessions that count as reached
         default: "1000"
+      cleanup_delay:
+        description: Minutes to wait before deleting the staging worker (time to read its usage analytics)
+        default: "0"
       keep_worker:
         description: Keep the staging worker afterwards
         type: boolean
@@ -216,6 +219,10 @@ jobs:
     if: always() && github.event_name == 'workflow_dispatch' && !inputs.keep_worker
     runs-on: ubuntu-24.04
     steps:
+      - name: Wait
+        env:
+          DELAY: ${{ inputs.cleanup_delay }}
+        run: sleep $(( DELAY * 60 ))
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
