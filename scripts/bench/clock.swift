@@ -3,15 +3,19 @@
 // Browsers stamp the time when they start a frame, ~2-3 refreshes before it is shown; this one does not.
 //
 //   swiftc -O scripts/bench/clock.swift -o /tmp/clock
-//   /tmp/clock [--motion] [--window WxH]     (Esc or Ctrl+C quits)
+//   /tmp/clock [--motion] [--low] [--window WxH]     (Esc or Ctrl+C quits)
+//
+// --low draws the barcode in the lower half (y 0.62..0.86) and the motion band at the top, for hosts where a
+// system alert covers the middle of the screen.
 
 import AppKit
 import QuartzCore
 
 let cells = 44
 let (xFrom, xTo) = (0.04, 0.96)
-let ruler = (0.30, 0.36)
-let dataRow = (0.36, 0.54)
+let low = CommandLine.arguments.contains("--low")
+let ruler = low ? (0.62, 0.68) : (0.30, 0.36)
+let dataRow = low ? (0.68, 0.86) : (0.36, 0.54)
 
 var timebase = mach_timebase_info_data_t()
 mach_timebase_info(&timebase)
@@ -81,7 +85,7 @@ final class ClockView: NSView {
     if motion {
       let b = CALayer()
       let stripe = 48.0
-      b.frame = CGRect(x: -2 * stripe, y: h * 0.02, width: w + 4 * stripe, height: h * 0.36)
+      b.frame = CGRect(x: -2 * stripe, y: h * (low ? 0.62 : 0.02), width: w + 4 * stripe, height: h * 0.36)
       let img = NSImage(size: NSSize(width: 2 * stripe, height: 8))
       img.lockFocus()
       NSColor.systemOrange.setFill()
