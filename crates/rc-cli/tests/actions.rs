@@ -155,7 +155,10 @@ async fn connect_clicks_types_moves_files_and_syncs_the_clipboard() {
     assert_eq!(v["clipboard_received"], "from host ✓");
     assert_eq!(
         *viewers.lock(),
-        [format!("rc-cli on {}", rc_media::device_name())],
+        [rc_engine::identity::display_name(&format!(
+            "rc-cli on {}",
+            rc_media::device_name()
+        ))],
         "the viewer names the real computer, also with --synthetic"
     );
 
