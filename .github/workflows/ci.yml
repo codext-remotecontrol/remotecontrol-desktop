@@ -25,6 +25,7 @@ jobs:
       matrix:
         os: [macos-15, windows-2025, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -61,6 +62,5 @@ jobs:
         run: cargo test --workspace --locked || cargo test --workspace
         shell: bash
       - name: Clippy
-        run: cargo clippy --workspace -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
         shell: bash
-        continue-on-error: true
