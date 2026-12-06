@@ -51,7 +51,13 @@ async fn health_cors_and_404() {
     assert_eq!(r.status, 200);
     assert_eq!(r.headers.get("access-control-allow-origin").unwrap(), "*");
     let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
-    assert_eq!(body, serde_json::json!({ "ok": true, "version": "2.0.0" }));
+    assert_eq!(body["ok"], true);
+    let version = body["version"].as_str().unwrap_or_default();
+    assert!(
+        version.split('.').count() == 3 && version.split('.').all(|p| p.parse::<u32>().is_ok()),
+        "{body}"
+    );
+    assert_eq!(body.as_object().map(|o| o.len()), Some(2), "{body}");
 
     for p in ["/", "/v1", "/v2/health", "/v1/healthz"] {
         assert_eq!(http(&relay, "GET", p).await.status, 404, "{p}");
