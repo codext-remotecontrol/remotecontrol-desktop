@@ -13,6 +13,7 @@ NTP style), taken before and after every run.
 import argparse
 import json
 import os
+import shlex
 import statistics
 import subprocess
 import sys
@@ -20,12 +21,14 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GLASS = os.environ.get("GLASS", "/tmp/rc-bench-glass")
+# Extra ssh options, e.g. BENCH_SSH="-F /tmp/ssh_config" when the host is not in ~/.ssh/config.
+SSH = ["ssh", *shlex.split(os.environ.get("BENCH_SSH", ""))]
 
 
 def offset(host, samples=60):
     """(host clock - this clock, round trip) in ms, from the fastest of `samples` round trips over one ssh link."""
     p = subprocess.Popen(
-        ["ssh", "-T", "-o", "BatchMode=yes", host,
+        [*SSH, "-T", "-o", "BatchMode=yes", host,
          "python3 -u -c 'import sys,time\nfor _ in sys.stdin: print(time.time_ns(), flush=True)'"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
     best = None
