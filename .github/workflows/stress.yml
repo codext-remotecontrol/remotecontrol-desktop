@@ -107,25 +107,32 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build -p rc-media --example vt_crash_probe --locked
+      - run: |
+          cargo build -p rc-media --example vt_crash_probe --locked
+          cargo test -p rc-media --lib --locked --no-run --message-format=json \
+            | jq -r 'select(.profile.test == true and .executable != null) | .executable' > bin.txt
       - name: Probe
         run: |
           p=target/debug/examples/vt_crash_probe
+          bin=$(head -1 bin.txt)
           dir=~/Library/Logs/DiagnosticReports
-          probe() {
-            touch marker
-            for k in 1 2 3 4 5; do env $1 "$p" $2 > out.txt 2>&1 || echo "  exit $?"; grep -E "dropping|frame [0-9]+: [A-Z]|exit" out.txt | head -4; done
+          ts() { perl -MPOSIX=strftime -MTime::HiRes=time -e '$t=time; print strftime("%H:%M:%S", gmtime($t)), sprintf(".%03d", ($t-int($t))*1000)'; }
+          crashes() {
             sleep 3
-            echo "== [$1] $2: $(find $dir -name 'VTEncoderXPCService*' -newer marker | wc -l | tr -d ' ') service crashes in 5 runs"
-            for f in $(find $dir -name 'VTEncoderXPCService*' -newer marker); do grep -o '"captureTime" : "[^"]*"' "$f" | head -1; done
+            echo "== $1: $(find $dir -name 'VTEncoderXPCService*' -newer marker | wc -l | tr -d ' ') service crashes"
+            for f in $(find $dir -name 'VTEncoderXPCService*' -newer marker); do grep -o '"captureTime" : "[^"]*"' "$f" | head -1; grep -o '"procLaunch" : "[^"]*"' "$f" | head -1; done
           }
-          probe PAUSE_MS=0 "1280 720 40 20,21,33"
-          probe PAUSE_MS=60 "1280 720 40 20,21,33"
-          probe PAUSE_MS=60 "1280 720 40"
-          probe PAUSE_MS=60 "1280 720 40 20"
-          probe PAUSE_MS=60 "640 360 40 20,21,33"
-          probe "PAUSE_MS=60 BPS=20000000" "1280 720 40 20,21,33"
-          probe "PAUSE_MS=60 RC_VT_PROBE_NO_COMPLETE=1" "1280 720 40 20,21,33"
+          touch marker
+          for k in 1 2 3 4 5; do a=$(ts); "$bin" --exact macos::vt::tests::roundtrip_through_openh264_decoder > out.txt 2>&1; rc=$?; echo "test run $k: $a .. $(ts) exit $rc"; done
+          crashes "roundtrip_through_openh264_decoder"
+          touch marker
+          for k in 1 2 3 4 5; do a=$(ts); "$bin" --exact macos::vt::tests::roundtrip_through_openh264_decoder --nocapture > out.txt 2>&1; echo "test run $k: $a .. $(ts)"; done
+          crashes "roundtrip_through_openh264_decoder --nocapture"
+          for e in now after_drop sleep; do
+            touch marker
+            for k in 1 2 3 4 5; do a=$(ts); EXIT=$e PAUSE_MS=60 "$p" 1280 720 40 20,21,33 > out.txt 2>&1; echo "probe $e $k: $a .. $(ts)"; done
+            crashes "probe EXIT=$e"
+          done
 
   vt:
     name: rc-media tests 300 times with stack samples on a hang (macos-15, ${{ matrix.n }})

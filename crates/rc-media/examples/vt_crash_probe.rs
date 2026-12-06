@@ -54,6 +54,14 @@ fn main() {
         std::thread::sleep(pause);
     }
     println!("{} {w}x{h} {n} frames, forced {force:?}: key frames {keys:?} in {:?}; dropping", now(), t0.elapsed());
+    match std::env::var("EXIT").as_deref() {
+        Ok("now") => std::process::exit(0),
+        Ok("after_drop") => {
+            drop(enc);
+            std::process::exit(0)
+        }
+        _ => {}
+    }
     drop(enc);
     std::thread::sleep(Duration::from_secs(2));
     println!("{} exit", now());
