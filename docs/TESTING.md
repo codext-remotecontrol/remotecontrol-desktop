@@ -95,8 +95,8 @@ frames (run 47669436680), and so do the viewers.
 `rc-media`'s `long_sequence_decodes_with_openh264` (macOS) failed in 9 of 13 attempts on macos-15 runners at a random
 frame with a Y PSNR of 22 to 25 dB, and passes every time on a Mac. Instrumented and run 10 times alongside the other
 `rc-media` tests on a runner, all 7 failing sequences had the same cause: the runner's `VTEncoderXPCService` was
-replaced mid-sequence (another pid after it), the new one sent a key frame nobody asked for 2 to 3 frames before the
-first bad frame, and the P frames after it decoded at about 20 dB. The 3 passing runs had neither, and the same
+replaced mid-sequence (another pid after it), the new one sent a key frame nobody asked for 2 frames before the
+first bad frame, and the P frames after it decoded at about 20 dB. The 3 sequences that passed had neither, and the same
 sequence run on its own passed 20 of 20 times. The test now reports exactly that case (unrequested key frame and a
 new service pid) as a VideoToolbox malfunction, which `hardware_test` retries once on CI and then skips with a
 notice; every other frame below 35 dB still fails, and off CI everything fails.
