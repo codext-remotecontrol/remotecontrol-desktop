@@ -1,0 +1,92 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RemoteControl latency clock</title>
+<!--
+  Shows the time of every frame as a barcode that scripts/bench/glass.swift reads back from the viewer's screen.
+
+  Layout (fractions of the window): a static ruler row of 44 alternating cells (y 0.30..0.36) gives the column
+  grid; the data row below it (y 0.36..0.54) holds 44 cells, white = 1, most significant bit left:
+    32 bits  Date.now() in ms, low 32 bits
+     8 bits  check = (b0 + b1 + b2 + b3) ^ 0xA5 over the four timestamp bytes
+     4 bits  frame counter mod 16
+  The timestamp is taken in the requestAnimationFrame callback that draws it.
+
+  ?motion=1 also scrolls a full-width pattern below the barcode (encoder load like scrolling or video).
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; cursor: none; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #fps { position: fixed; left: 8px; bottom: 6px; color: #888; font: 14px/1 ui-monospace, monospace; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="fps"></div>
+<script>
+const CELLS = 44
+const X0 = 0.04, X1 = 0.96, RULER = [0.30, 0.36], DATA = [0.36, 0.54]
+const motion = new URLSearchParams(location.search).get('motion') === '1'
+const canvas = document.getElementById('c')
+const ctx = canvas.getContext('2d', { alpha: false })
+const fpsEl = document.getElementById('fps')
+let frame = 0, count = 0, since = performance.now()
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1
+  canvas.width = Math.round(innerWidth * dpr)
+  canvas.height = Math.round(innerHeight * dpr)
+}
+addEventListener('resize', resize)
+resize()
+
+function bits(ms) {
+  const lo = ms % 4294967296
+  const b = [(lo >>> 24) & 255, (lo >>> 16) & 255, (lo >>> 8) & 255, lo & 255]
+  const check = ((b[0] + b[1] + b[2] + b[3]) & 255) ^ 0xa5
+  const out = []
+  for (let i = 31; i >= 0; i--) out.push(Math.floor(lo / 2 ** i) % 2)
+  for (let i = 7; i >= 0; i--) out.push((check >> i) & 1)
+  for (let i = 3; i >= 0; i--) out.push((frame >> i) & 1)
+  return out
+}
+
+function draw() {
+  const ms = Date.now()
+  const w = canvas.width, h = canvas.height
+  ctx.fillStyle = '#000'
+  ctx.fillRect(0, 0, w, h)
+  const x0 = w * X0, cw = (w * (X1 - X0)) / CELLS
+  const cell = (i, y0, y1, on) => {
+    ctx.fillStyle = on ? '#fff' : '#000'
+    ctx.fillRect(Math.round(x0 + i * cw), Math.round(h * y0), Math.round(x0 + (i + 1) * cw) - Math.round(x0 + i * cw), Math.round(h * (y1 - y0)))
+  }
+  for (let i = 0; i < CELLS; i++) cell(i, RULER[0], RULER[1], i % 2 === 0)
+  const b = bits(ms)
+  for (let i = 0; i < CELLS; i++) cell(i, DATA[0], DATA[1], b[i] === 1)
+  ctx.fillStyle = '#fff'
+  ctx.font = `${Math.round(h * 0.05)}px ui-monospace, monospace`
+  ctx.fillText(String(ms), x0, h * 0.26)
+  if (motion) {
+    const y0 = h * 0.6, band = h * 0.38, step = Math.round(w / 64)
+    const shift = (frame * 6) % (step * 2)
+    for (let x = -step * 2 + shift; x < w; x += step * 2) {
+      ctx.fillStyle = `hsl(${(x / w) * 360}, 70%, 50%)`
+      ctx.fillRect(x, y0, step, band)
+    }
+  }
+  frame = (frame + 1) % 16
+  count++
+  const now = performance.now()
+  if (now - since >= 1000) {
+    fpsEl.textContent = `${Math.round((count * 1000) / (now - since))} fps`
+    count = 0
+    since = now
+  }
+  requestAnimationFrame(draw)
+}
+requestAnimationFrame(draw)
+</script>
+</body>
+</html>
