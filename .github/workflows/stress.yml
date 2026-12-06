@@ -127,11 +127,22 @@ jobs:
               grep -E "Thread_|rc_media|VT|SC|parking_lot|Condvar" "vt-logs/hang-$i.txt" | head -80 || true
               grep -E "has been running" "vt-logs/run-$i.log" || true
               kill -9 $pid; wait $pid 2>/dev/null || true
-            elif ! wait $pid; then
-              fails=$((fails+1)); echo "run $i: FAILED"; grep -E "panicked|FAILED" -A2 "vt-logs/run-$i.log" | head -8
+            else
+              wait $pid; rc=$?
+              if [ $rc -ne 0 ]; then
+                fails=$((fails+1)); echo "run $i: FAILED (exit $rc)"; grep -E "panicked|FAILED" -A2 "vt-logs/run-$i.log" | head -8
+              fi
             fi
           done
           echo "300 runs: $fails failed, $hangs hung"
+      - name: Crash reports
+        if: always()
+        run: |
+          for d in ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports; do
+            ls -la "$d" 2>/dev/null || true
+            find "$d" -name '*.ips' -newer bin.txt -exec cp {} vt-logs/ \; 2>/dev/null || true
+          done
+          for f in vt-logs/*.ips; do [ -e "$f" ] && { echo "== $f"; head -c 3000 "$f"; echo; }; done; true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
