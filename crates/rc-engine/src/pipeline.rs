@@ -1,9 +1,9 @@
 //! Host video pipeline: a dedicated capture + encode thread (off the async runtime) with the flow control of
 //! docs/PROTOCOL.md and an AIMD bitrate controller fed by frame acknowledgements.
 //!
-//! Flow control: at most `clamp(ceil(srtt * fps) + 1, 3, 12)` frames are unacknowledged, and the unacknowledged
-//! bytes stay below 1.5 x delivery rate x min RTT (two frames may always be in flight), so a slow uplink never
-//! builds a queue. While the window is full nothing is captured; encoded frames are never dropped.
+//! Flow control: at most `clamp(ceil(srtt * fps) + 1, 3, max(12, fps / 5))` frames are unacknowledged, and the
+//! unacknowledged bytes stay below 1.5 x delivery rate x min RTT (two frames may always be in flight), so a slow
+//! uplink never builds a queue. While the window is full nothing is captured; encoded frames are never dropped.
 //!
 //! Frame rate: up to the display's refresh rate (120 Hz ProMotion, 144/240 Hz gaming displays), limited by the
 //! preset and the viewer. Above [`BASE_FPS`] only while the link keeps up: a bitrate back-off paces the stream at
@@ -25,6 +25,7 @@ pub(crate) const MIN_WINDOW: usize = 3;
 /// Frames that may always be in flight, whatever the byte limit says, so capture and encoding overlap with
 /// transmission.
 const ALWAYS_IN_FLIGHT: usize = 2;
+/// Frame limit at [`BASE_FPS`] (200 ms of frames); it scales with higher frame rates.
 pub(crate) const MAX_WINDOW: usize = 12;
 /// Delivery rate samples older than this (relative to the newest one) are forgotten.
 const RATE_WINDOW: Duration = Duration::from_secs(2);
@@ -186,7 +187,8 @@ pub(crate) fn window(
 ) -> Window {
     let frames = match srtt {
         Some(rtt) => {
-            ((rtt.as_secs_f64() * fps as f64).ceil() as usize + 1).clamp(MIN_WINDOW, MAX_WINDOW)
+            let max = (MAX_WINDOW * fps as usize / BASE_FPS as usize).max(MAX_WINDOW);
+            ((rtt.as_secs_f64() * fps as f64).ceil() as usize + 1).clamp(MIN_WINDOW, max)
         }
         None => MIN_WINDOW,
     };
@@ -234,6 +236,14 @@ impl State {
         }
         self.in_flight.len() < ALWAYS_IN_FLIGHT
             || (self.in_flight.len() < w.frames && w.bytes.is_none_or(|b| self.in_flight_bytes < b))
+    }
+
+    /// The byte limit (the measured throughput) holds the next frame back. Waiting for acks because a round trip
+    /// already holds `w.frames` frames, or for a probe, says nothing about the bitrate.
+    fn byte_limited(&self, w: Window) -> bool {
+        !self.probing
+            && self.in_flight.len() >= ALWAYS_IN_FLIGHT
+            && w.bytes.is_some_and(|b| self.in_flight_bytes >= b)
     }
 
     fn base_delay(&self) -> Option<Duration> {
@@ -491,7 +501,7 @@ impl Pipeline {
                         s.want_key = true;
                         break;
                     }
-                    if s.blocked_since.is_none() {
+                    if s.blocked_since.is_none() && s.byte_limited(w) {
                         s.blocked_since = Some(Instant::now());
                     }
                     self.cv.wait_for(&mut s, Duration::from_millis(50));
@@ -794,7 +804,7 @@ impl Startup {
 }
 
 /// AIMD on frame acknowledgements: back off by 25% (towards the measured throughput) when frames take clearly
-/// longer than the best recent delay or the window keeps filling up; otherwise add ~8% when the encoder actually
+/// longer than the best recent delay or the byte limit keeps holding frames back; otherwise add ~8% when the encoder actually
 /// uses the current rate.
 pub(crate) struct Aimd {
     acked_bytes: u64,
@@ -859,6 +869,14 @@ impl Aimd {
         let delayed = avg.is_some_and(|a| a > delay_limit);
         let starved = blocked.as_secs_f64() > secs * 0.3;
         let next = if delayed || starved {
+            tracing::debug!(
+                delayed,
+                starved,
+                avg_ms = avg.unwrap_or_default().as_secs_f64() * 1000.0,
+                base_ms = base.as_secs_f64() * 1000.0,
+                throughput,
+                "video bitrate back-off"
+            );
             let mut r = (current as f64 * 0.75) as u32;
             if throughput > 0 {
                 r = r
@@ -1000,6 +1018,18 @@ mod tests {
         assert_eq!(window(60, Some(ms(150)), Some(ms(150)), None).frames, 10);
         assert_eq!(window(30, Some(ms(150)), None, None).frames, 6);
         assert_eq!(window(60, Some(ms(400)), None, None).frames, 12, "capped");
+        assert_eq!(window(120, Some(ms(90)), None, None).frames, 12);
+        assert_eq!(
+            window(120, Some(ms(150)), None, None).frames,
+            19,
+            "long paths keep 120 fps"
+        );
+        assert_eq!(
+            window(120, Some(ms(400)), None, None).frames,
+            24,
+            "capped at 200 ms of frames"
+        );
+        assert_eq!(window(240, Some(ms(400)), None, None).frames, 48);
         // 4 Mbit/s and 100 ms base RTT: 1.5 x 50 KB
         assert_eq!(
             window(60, Some(ms(300)), Some(ms(100)), Some(4_000_000.0)).bytes,
@@ -1034,6 +1064,7 @@ mod tests {
         }
         s.in_flight_bytes = 400_000;
         assert!(!s.may_send(w), "big frames fill the byte budget");
+        assert!(s.byte_limited(w), "counts as a stall for the bitrate");
         s.in_flight.pop_back();
         s.in_flight_bytes = 200_000;
         assert!(s.may_send(w), "a second frame may always follow");
@@ -1057,6 +1088,10 @@ mod tests {
             clean: false,
         });
         assert!(!s.may_send(w), "frame limit");
+        assert!(
+            !s.byte_limited(w),
+            "waiting for acks of small frames is no reason to lower the bitrate"
+        );
     }
 
     #[test]
