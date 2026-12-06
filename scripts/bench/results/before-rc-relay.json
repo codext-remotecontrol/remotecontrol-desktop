@@ -1,0 +1,19 @@
+{
+ "frames": 1258,
+ "captured": 3438,
+ "median_ms": 76.9,
+ "p95_ms": 118.2,
+ "p99_ms": 151.6,
+ "min_ms": 59.5,
+ "mean_ms": 82.2,
+ "fps_shown": 42.0,
+ "gap_p95_ms": 66.7,
+ "span_s": 30.0,
+ "label": "RemoteControl 2.0.1 relay (Cloudflare), Balanced",
+ "mbps": 0.27,
+ "offset_ms": 1.75,
+ "offset_drift_ms": -0.15,
+ "ssh_rtt_ms": 5.55,
+ "note": "",
+ "at": "2026-12-06 08:14"
+}
