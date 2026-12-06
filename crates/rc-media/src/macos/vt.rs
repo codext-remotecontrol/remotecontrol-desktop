@@ -877,37 +877,55 @@ mod tests {
     }
 
     /// Moving content without key frames in between, decoded by OpenH264 as viewers without WebCodecs do. With
-    /// CABAC the picture fell apart from the second P frame on (PSNR about 20 dB).
+    /// CABAC the picture fell apart from the second P frame on (PSNR about 20 dB). Each picture is compared with the
+    /// last inputs: a slow encoder (the CI runners') hands a frame out one or two calls after it got it.
     #[test]
     fn long_sequence_decodes_with_openh264() {
         hardware_test(|| {
             let (w, h) = (640, 360);
+            let luma = (w * h) as usize;
             let Some(mut enc) = encoder(w, h, 4_000_000) else {
                 return;
             };
             let mut dec = crate::openh264_codec::OpenH264Decoder::new().unwrap();
             let mut cap = crate::synthetic::SyntheticCapturer::new(w, h, 1000);
-            let mut yuv = crate::color::I420::default();
-            let (start, mut sent, mut n) = (std::time::Instant::now(), 0, 0);
+            let mut inputs = std::collections::VecDeque::new();
+            let (mut n, mut late) = (0, 0);
             while n < 120 {
                 let Captured::Frame(f) = cap.next(Duration::from_millis(100)).unwrap() else {
                     continue;
                 };
                 let src = f.bgra.to_vec();
-                // Timestamps at the configured 30 fps: the rate control spreads the bitrate over them, and the
-                // runners' encoder starves frames that come 1000 per second (PSNR 24 dB from frame 20 on).
-                let mut frame = frame_ref(&src, w, h);
-                frame.captured_at = start + Duration::from_secs(sent) / 30;
-                sent += 1;
-                let Some(out) = enc.encode(&frame, false).unwrap() else {
+                let mut yuv = crate::color::I420::default();
+                crate::color::bgra_to_i420(&src, w as usize * 4, w, h, &mut yuv).unwrap();
+                inputs.push_front(yuv);
+                inputs.truncate(3);
+                let Some(out) = enc.encode(&frame_ref(&src, w, h), false).unwrap() else {
                     continue;
                 };
                 let d = dec.decode(&out.data).unwrap().expect("decoded picture");
-                crate::color::bgra_to_i420(&src, w as usize * 4, w, h, &mut yuv).unwrap();
-                let luma = (w * h) as usize;
-                let p = crate::color::psnr(&yuv.data[..luma], &d.i420[..luma]);
-                assert!(p > 35.0, "frame {n}: Y PSNR {p:.1} dB");
+                let p: Vec<f64> = inputs
+                    .iter()
+                    .map(|i| crate::color::psnr(&i.data[..luma], &d.i420[..luma]))
+                    .collect();
+                let (behind, best) = p
+                    .iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1.total_cmp(b.1))
+                    .unwrap();
+                assert!(
+                    *best > 35.0,
+                    "frame {n}: Y PSNR {p:.1?} dB against the last inputs"
+                );
+                late += (behind > 0) as u32;
                 n += 1;
+            }
+            if late > 0 {
+                use std::io::Write;
+                let _ = writeln!(
+                    std::io::stdout(),
+                    "::notice title=rc-media encoder::{late} of 120 VideoToolbox frames came out one or two calls late"
+                );
             }
         })
     }
