@@ -500,6 +500,11 @@ pub enum SessionEvent {
         action: String,
         error: Option<String>,
     },
+    /// MAC addresses of the host's wired and wireless adapters ("aa:bb:cc:dd:ee:ff"), to wake it later
+    /// ([`crate::wake`]); sent once per connection by hosts with the feature "wake-info".
+    WakeInfo {
+        macs: Vec<String>,
+    },
 }
 
 /// Current state of a viewer session, so a reloaded window catches up (`session_attach`).

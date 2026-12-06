@@ -55,6 +55,8 @@ pub struct Platform {
     pub restart: Action,
     /// Locks the screen.
     pub lock_screen: Action,
+    /// MAC addresses of the physical network adapters, for wake-on-LAN (`Msg::WakeInfo`).
+    pub wake_macs: Arc<dyn Fn() -> Vec<[u8; 6]> + Send + Sync>,
 }
 
 impl std::fmt::Debug for Platform {
@@ -78,6 +80,7 @@ impl Platform {
             device_name: Arc::new(rc_media::device_name),
             restart: Arc::new(rc_media::power::restart),
             lock_screen: Arc::new(rc_media::power::lock_screen),
+            wake_macs: Arc::new(rc_media::net::wake_macs),
         }
     }
 
@@ -104,6 +107,7 @@ impl Platform {
         let captured = handles.frames_captured.clone();
         let injector = handles.input.clone();
         let name = opts.device_name.clone();
+        let macs = opts.wake_macs.clone();
         let restarts = handles.power.clone();
         let locks = handles.power.clone();
         let platform = Self {
@@ -161,6 +165,7 @@ impl Platform {
                 locks.lock().push(PowerAction::Lock);
                 Ok(())
             }),
+            wake_macs: Arc::new(move || macs.clone()),
         };
         (platform, handles)
     }
@@ -189,7 +194,15 @@ pub struct SyntheticOptions {
     /// Pad every encoded frame to at least this many bytes (0 = tiny frames).
     pub frame_bytes: usize,
     pub device_name: String,
+    /// Reported as the network adapters' addresses ([`SYNTHETIC_MACS`] by default).
+    pub wake_macs: Vec<[u8; 6]>,
 }
+
+/// Addresses of the synthetic host's adapters (from the range reserved for documentation, RFC 7042).
+pub const SYNTHETIC_MACS: [[u8; 6]; 2] = [
+    [0x00, 0x00, 0x5e, 0x00, 0x53, 0x01],
+    [0x00, 0x00, 0x5e, 0x00, 0x53, 0x02],
+];
 
 impl Default for SyntheticOptions {
     fn default() -> Self {
@@ -199,6 +212,7 @@ impl Default for SyntheticOptions {
             capture_unsupported: None,
             frame_bytes: 0,
             device_name: "Synthetic".into(),
+            wake_macs: SYNTHETIC_MACS.to_vec(),
         }
     }
 }
