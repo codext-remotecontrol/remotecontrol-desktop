@@ -92,43 +92,6 @@ jobs:
           path: stress-logs
           retention-days: 7
 
-  vtprobe:
-    name: Which encoding pattern crashes the VideoToolbox service (macos-15, ${{ matrix.n }})
-    if: contains(github.event.head_commit.message, '[vtprobe]')
-    strategy:
-      fail-fast: false
-      matrix:
-        n: [1, 2, 3]
-    runs-on: macos-15
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: |
-          cargo build -p rc-media --example vt_crash_probe --locked
-          cargo test -p rc-media --lib --locked --no-run --message-format=json \
-            | jq -r 'select(.profile.test == true and .executable != null) | .executable' > bin.txt
-      - name: Probe
-        run: |
-          p=target/debug/examples/vt_crash_probe
-          bin=$(head -1 bin.txt)
-          dir=~/Library/Logs/DiagnosticReports
-          crashes() { sleep 3; echo "== $1: $(find $dir -name 'VTEncoderXPCService*' -newer marker | wc -l | tr -d ' ') service crashes in 3 runs"; }
-          t() { touch marker; for k in 1 2 3; do "$bin" --exact macos::vt::tests::roundtrip_through_openh264_decoder > /dev/null 2>&1 || echo "  test failed"; done; crashes "test roundtrip_through_openh264_decoder"; }
-          pr() { touch marker; for k in 1 2 3; do env DECODE=1 PAUSE_MS=0 "$p" 1280 720 40 $1 > /dev/null 2>&1 || echo "  probe failed"; done; crashes "probe 1280x720 forced [$1]"; }
-          t
-          pr 20,21,33
-          pr ""
-          pr 20
-          pr 20,21
-          pr 33
-          t
-          pr 20,21,33
-          pr ""
-
   vt:
     name: rc-media tests 300 times with stack samples on a hang (macos-15, ${{ matrix.n }})
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[vt]')
@@ -149,16 +112,6 @@ jobs:
           cargo test -p rc-media --lib --locked --no-run --message-format=json \
             | jq -r 'select(.profile.test == true and .executable != null) | .executable' > bin.txt
           cat bin.txt
-      - name: Which test crashes the VideoToolbox service
-        run: |
-          bin=$(head -1 bin.txt)
-          dir=~/Library/Logs/DiagnosticReports
-          for t in $("$bin" --list 2>/dev/null | grep ': test$' | sed 's/: test$//' | grep 'macos::'); do
-            touch marker
-            for k in 1 2 3; do "$bin" --exact "$t" > /dev/null 2>&1 || true; done
-            sleep 3
-            echo "$t: $(find $dir -name 'VTEncoderXPCService*' -newer marker | wc -l | tr -d ' ') service crashes in 3 runs"
-          done
       - name: Run 300 times
         run: |
           bin=$(head -1 bin.txt)
@@ -173,7 +126,9 @@ jobs:
               sample $pid 3 -file "vt-logs/hang-$i.txt" > /dev/null 2>&1 || true
               grep -E "Thread_|rc_media|VT|SC|parking_lot|Condvar" "vt-logs/hang-$i.txt" | head -80 || true
               grep -E "has been running" "vt-logs/run-$i.log" || true
-              kill -9 $pid; wait $pid 2>/dev/null || true
+              kill -9 $pid
+              for w in $(seq 1 30); do kill -0 $pid 2>/dev/null || break; sleep 1; done
+              kill -0 $pid 2>/dev/null && { echo "run $i: process $pid survives SIGKILL"; ps -o pid,stat,command -p $pid; } || wait $pid 2>/dev/null || true
             else
               wait $pid && rc=0 || rc=$?
               if [ $rc -ne 0 ]; then
