@@ -163,7 +163,7 @@ host   -> viewer sealed Msg::AuthOk | sealed Msg::AwaitingApproval | Handshake::
   password may the host choose approval: a viewer that offered a password accepts only password keys, and aborts
   when `AuthOk.mode` differs from the mode its keys proved, or when an approval arrives without `AwaitingApproval`
   first.
-* **Second factor (v2.1).** A host can require a code from an authenticator app (TOTP, RFC 6238: HMAC-SHA1, 6
+* **Second factor (v2.0.2).** A host can require a code from an authenticator app (TOTP, RFC 6238: HMAC-SHA1, 6
   digits, 30 s, one step of drift either side) for sessions with the permanent password. Its first sealed message is
   then `SecondFactorRequired { wrong: false }` instead of `AuthOk`. A viewer that can answer sends `Features` with
   `second-factor` at once and later `SecondFactor { code, trust }`; the host answers `SecondFactorRequired { wrong:

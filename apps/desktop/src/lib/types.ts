@@ -194,7 +194,7 @@ export type HostEvent = {
   permissions: Permissions
   authMode: AuthMode
   fingerprint: string
-  /** Optional host features: 'restart', 'lock', 'autostart', ... (empty for hosts before 2.1). */
+  /** Optional host features: 'restart', 'lock', 'autostart', ... (empty for hosts before 2.0.2). */
   features: string[]
 }
 

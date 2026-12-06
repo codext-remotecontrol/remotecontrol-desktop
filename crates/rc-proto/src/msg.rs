@@ -293,7 +293,7 @@ pub enum Msg {
         msg: Box<Msg>,
     },
 
-    // ---- appended in v2.1. Peers before v2.1 drop these as undecodable; check `Features` before relying on them.
+    // ---- appended in v2.0.2. Peers before v2.0.2 drop these as undecodable; check `Features` before relying on them.
     /// Optional features this side supports ([`feature`]). The host sends it right after `HostInfo`, the viewer
     /// in answer to the host's. A peer that sends none supports none of them.
     Features {

@@ -1238,7 +1238,7 @@ async fn second_factor(
         let ev = match tokio::time::timeout_at(until, events.recv()).await {
             Ok(ev) => ev,
             Err(_) if !capable => {
-                let why = "error: This computer also asks for a code from an authenticator app. Update RemoteControl to 2.1 or later to connect.";
+                let why = "error: This computer also asks for a code from an authenticator app. Update RemoteControl to 2.0.2 or later to connect.";
                 channel.close(Some(why.into())).await;
                 return Err("the viewer can't enter a code".into());
             }

@@ -166,7 +166,7 @@ pub struct ApprovedDevice {
     pub fingerprint: String,
     pub device_ids: Vec<String>,
     pub name: String,
-    /// Unix ms; 0 when approved before 2.1.
+    /// Unix ms; 0 when approved before 2.0.2.
     pub approved_at: u64,
 }
 

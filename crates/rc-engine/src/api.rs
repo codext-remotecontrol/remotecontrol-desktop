@@ -430,7 +430,7 @@ pub struct HostDetails {
     pub permissions: Permissions,
     pub auth_mode: AuthMode,
     pub fingerprint: String,
-    /// Optional features of the host (`rc_proto::msg::feature`); empty for hosts before v2.1.
+    /// Optional features of the host (`rc_proto::msg::feature`); empty for hosts before v2.0.2.
     pub features: Vec<String>,
 }
 
