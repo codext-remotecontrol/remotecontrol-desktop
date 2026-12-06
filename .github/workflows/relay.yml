@@ -124,6 +124,8 @@ jobs:
     name: Docker image (manifest)
     needs: image
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
     permissions:
       contents: read
       packages: write
@@ -161,3 +163,38 @@ jobs:
           for digest in *; do args+=("$IMAGE@sha256:$digest"); done
           docker buildx imagetools create "${args[@]}"
           docker buildx imagetools inspect "$IMAGE:${{ steps.meta.outputs.version }}"
+
+  image-smoke:
+    name: Docker image (session through the published image)
+    needs: image-manifest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxext-dev libxtst-dev libxfixes-dev libxrandr-dev libxcb1-dev \
+            libxcb-shm0-dev libxcb-xfixes0-dev libxcb-xtest0-dev libxcb-randr0-dev libpipewire-0.3-dev libclang-dev \
+            nasm libdbus-1-dev pkg-config
+      - name: Start the image
+        env:
+          TAG: ${{ needs.image-manifest.outputs.version }}
+        run: |
+          docker run -d --name relay -p 8080:8080 "$IMAGE:$TAG"
+          for _ in $(seq 1 30); do curl -fsS http://127.0.0.1:8080/v1/health && break; sleep 1; done
+          curl -fsS http://127.0.0.1:8080/v1/health | jq -e '.ok == true'
+      - run: cargo build --release -p rc-cli
+      - name: Host and viewer through the container
+        run: |
+          relay=ws://127.0.0.1:8080
+          ./target/release/rc-cli host --synthetic --no-direct --relay "$relay" --password smoke-test-pw > host.log 2>&1 &
+          for _ in $(seq 1 30); do grep -q '^ID:' host.log && break; sleep 1; done
+          id=$(sed -n 's/^ID: //p' host.log | tr -d ' ')
+          echo "host id $id"
+          ./target/release/rc-cli connect "$id" --password smoke-test-pw --no-direct --relay "$relay" \
+            --synthetic --frames 120 --timeout 60 | tee connect.log
+          grep -q 'path=relay' connect.log
+          docker logs relay 2>&1 | tail -20
