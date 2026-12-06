@@ -203,7 +203,7 @@ class MockSession {
   private forceKey = true
   private native = false
   private quality: Quality = 'balanced'
-  private maxFps = 60
+  private maxFps = 0
   private lastInput = Date.now()
   private cursor = { x: 0.5, y: 0.5 }
   private shift = false
@@ -469,7 +469,7 @@ class MockSession {
       }
       if (t - lastStats >= 1000) {
         const base = this.quality === 'speed' ? 60 : this.quality === 'quality' ? 30 : 48
-        const fps = Math.min(this.maxFps, Math.round(base + rand(-3, 2)))
+        const fps = Math.min(this.maxFps || base, Math.round(base + rand(-3, 2)))
         const kbps = Math.round(
           Math.max((bytes * 8) / 1000, 0) +
             (this.quality === 'quality' ? 9800 : this.quality === 'speed' ? 3200 : 6400) +
@@ -736,6 +736,7 @@ export class MockBackend {
       oneTimePassword: true,
       directConnections: true,
       defaultQuality: 'balanced',
+      maxFps: 0,
       defaultPermissions: { ...defaultPermissions },
       syncClipboard: true,
       theme: flags.has('dark') ? 'dark' : flags.has('light') ? 'light' : 'system',

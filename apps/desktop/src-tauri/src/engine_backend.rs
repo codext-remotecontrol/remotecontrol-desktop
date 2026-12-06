@@ -763,6 +763,7 @@ impl Backend for EngineBackend {
         opts.direct = settings.direct_connections;
         opts.clipboard_sync = settings.sync_clipboard;
         opts.quality = convert(&settings.default_quality)?;
+        opts.max_fps = settings.max_fps;
         let session = engine::ViewerSession::connect(opts, engine::Platform::system());
         let session_id = session.session_id().to_string();
         let name = saved

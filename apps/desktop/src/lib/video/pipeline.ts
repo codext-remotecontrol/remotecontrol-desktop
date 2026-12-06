@@ -9,6 +9,8 @@ export type PipelineStats = {
   mode: DecodeMode
   fps: number
   decodeMs: number
+  ipcMs: number
+  waitMs: number
   width: number
   height: number
   codec: string | null
@@ -54,6 +56,9 @@ export class VideoPipeline {
   private raf = 0
   private submitted = new Map<number, number>()
   private decodeMs = 0
+  private ipcMs = 0
+  private waitMs = 0
+  private outAt = 0
   private drawn = 0
   private statsTimer: ReturnType<typeof setInterval>
   private width = 0
@@ -72,6 +77,8 @@ export class VideoPipeline {
         mode: this.mode,
         fps: this.drawn,
         decodeMs: this.decodeMs,
+        ipcMs: this.ipcMs,
+        waitMs: this.waitMs,
         width: this.width,
         height: this.height,
         codec: this.codec,
@@ -132,6 +139,8 @@ export class VideoPipeline {
       return
     }
     if (this.mode !== 'webcodecs') return
+    const ipc = (performance.timeOrigin + performance.now()) - pkt.tsUs / 1000
+    this.ipcMs = this.ipcMs === 0 ? ipc : this.ipcMs * 0.95 + ipc * 0.05
     this.handleH264(pkt)
   }
 
@@ -262,6 +271,7 @@ export class VideoPipeline {
         }
         this.pendingFrame?.close()
         this.pendingFrame = frame
+        this.outAt = performance.now()
         this.schedule()
       },
       error: () => this.fail(),
@@ -338,6 +348,8 @@ export class VideoPipeline {
         }
         this.setSize(w, h)
         this.ctx2d.drawImage(frame, 0, 0, w, h)
+        const wt = performance.now() - this.outAt
+        this.waitMs = this.waitMs === 0 ? wt : this.waitMs * 0.95 + wt * 0.05
         this.markDrawn()
       }
       frame.close()

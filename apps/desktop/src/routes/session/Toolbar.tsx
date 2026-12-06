@@ -252,9 +252,10 @@ function ToolbarContent({
             value={String(maxFps)}
             onChange={(v) => actions.setQuality(quality, Number(v))}
             options={[
-              { value: '15', label: '15 fps' },
-              { value: '30', label: '30 fps' },
-              { value: '60', label: '60 fps' },
+              { value: '15', label: '15' },
+              { value: '30', label: '30' },
+              { value: '60', label: '60' },
+              { value: '0', label: t('fps.max') },
             ]}
           />
         </PopoverContent>
@@ -459,7 +460,7 @@ function StatsChip({ menuProps, t }: { menuProps: MenuProps; t: TFn }) {
         ? `${t(local.mode === 'webcodecs' ? 'stats.decoderHw' : 'stats.decoderNative')}${local.codec ? ` · ${local.codec}` : ''}`
         : '-',
     ],
-    [t('stats.decode'), local && local.decodeMs > 0 ? `${local.decodeMs.toFixed(1)} ms` : '-'],
+    [t('stats.decode'), local ? `ipc ${local.ipcMs.toFixed(1)} dec ${local.decodeMs.toFixed(1)} wait ${local.waitMs.toFixed(1)}` : '-'],
     [t('stats.encryption'), t('stats.encryptionValue')],
     ...(timeToPicture
       ? ([[t('stats.firstPicture'), `${(timeToPicture / 1000).toFixed(2)} s`]] as [string, ReactNode][])

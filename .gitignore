@@ -12,3 +12,4 @@ coverage/
 *.p12
 *.p8
 *.key
+__pycache__/

@@ -1112,7 +1112,9 @@ impl Live {
                 }
             }
         } else {
-            sink(video::webcodecs_packet(seq, key, ts_us, &data));
+            let _ = ts_us;
+            let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros() as u64;
+            sink(video::webcodecs_packet(seq, key, wall, &data));
         }
         self.outbox.send(Msg::VideoAck { seq }).await;
     }

@@ -56,6 +56,40 @@ fn overlay_title_bar(
         .hidden_title(true)
 }
 
+/// Session windows render at the display's refresh rate (WebKit defaults to about 60 fps, see [`crate::webkit`]).
+#[cfg(target_os = "macos")]
+fn full_refresh_rate<'a>(
+    app: &AppHandle,
+    builder: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>,
+) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    struct Config(objc2::rc::Retained<objc2_web_kit::WKWebViewConfiguration>);
+    // SAFETY: created on the main thread and only used by the window builder, which hands it back to the main thread.
+    unsafe impl Send for Config {}
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let make = move || {
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            let _ = tx.send(Config(crate::webkit::full_refresh_rate_configuration(mtm)));
+        }
+    };
+    if objc2::MainThreadMarker::new().is_some() {
+        make();
+    } else if app.run_on_main_thread(make).is_err() {
+        return builder;
+    }
+    match rx.recv_timeout(Duration::from_secs(2)) {
+        Ok(Config(config)) => builder.with_webview_configuration(config),
+        Err(_) => builder,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn full_refresh_rate<'a>(
+    _app: &AppHandle,
+    builder: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>,
+) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    builder
+}
+
 #[cfg(not(target_os = "macos"))]
 fn overlay_title_bar(
     builder: WebviewWindowBuilder<'_, tauri::Wry, AppHandle>,
@@ -82,7 +116,7 @@ pub fn open_session(
         .prevent_overflow()
         .background_color(Color(11, 11, 13, 255))
         .focused(true);
-    let window = overlay_title_bar(builder).build()?;
+    let window = overlay_title_bar(full_refresh_rate(app, builder)).build()?;
     let handle = app.clone();
     let session_id = session_id.to_string();
     window.on_window_event(move |event| {

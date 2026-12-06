@@ -532,6 +532,9 @@ impl Backend for MockBackend {
             if let Some(v) = patch.default_quality {
                 s.default_quality = v;
             }
+            if let Some(v) = patch.max_fps {
+                s.max_fps = v.min(240);
+            }
             if let Some(v) = patch.default_permissions {
                 s.default_permissions = v;
             }
