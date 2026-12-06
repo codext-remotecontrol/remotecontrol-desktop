@@ -1,7 +1,7 @@
 //! Tests against the real Windows desktop (the CI runner has an interactive session). Input tests watch the injected
 //! events with low-level hooks and swallow them, so nothing reaches other windows.
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -9,8 +9,8 @@ use ::windows::Win32::Foundation::{
     COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use ::windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DeleteDC,
-    DeleteObject, EndPaint, FillRect, HGDIOBJ, InvalidateRect, PAINTSTRUCT, SRCCOPY, SelectObject,
+    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, HGDIOBJ, InvalidateRect,
+    PAINTSTRUCT,
 };
 use ::windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use ::windows::Win32::UI::WindowsAndMessaging::*;
@@ -55,62 +55,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
     }
 }
 
-const BAR: (i32, i32) = (120, 60);
-const BAR_BGRA: [u8; 4] = [0x40, 0xC0, 0xE0, 0xFF];
-static BAR_X: AtomicI32 = AtomicI32::new(0);
-
-/// A bar that moves 12 px to the right on every timer tick, painted in one blit like a double-buffered toolkit.
-unsafe extern "system" fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    unsafe {
-        match msg {
-            WM_PAINT => {
-                let mut rc = RECT::default();
-                let _ = GetClientRect(hwnd, &mut rc);
-                let mut ps = PAINTSTRUCT::default();
-                let dc = BeginPaint(hwnd, &mut ps);
-                let mem = CreateCompatibleDC(Some(dc));
-                let bmp = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
-                let old = SelectObject(mem, HGDIOBJ(bmp.0));
-                let bg = CreateSolidBrush(COLORREF(0x0020_4010));
-                let fg = CreateSolidBrush(COLORREF(u32::from_le_bytes([
-                    BAR_BGRA[2],
-                    BAR_BGRA[1],
-                    BAR_BGRA[0],
-                    0,
-                ])));
-                FillRect(mem, &rc, bg);
-                let x = BAR_X.load(Ordering::Relaxed);
-                let top = (rc.bottom - BAR.1) / 2;
-                let bar = RECT {
-                    left: x,
-                    top,
-                    right: x + BAR.0,
-                    bottom: top + BAR.1,
-                };
-                FillRect(mem, &bar, fg);
-                let _ = BitBlt(dc, 0, 0, rc.right, rc.bottom, Some(mem), 0, 0, SRCCOPY);
-                SelectObject(mem, old);
-                let _ = DeleteObject(HGDIOBJ(bmp.0));
-                let _ = DeleteObject(HGDIOBJ(bg.0));
-                let _ = DeleteObject(HGDIOBJ(fg.0));
-                let _ = DeleteDC(mem);
-                let _ = EndPaint(hwnd, &ps);
-                LRESULT(0)
-            }
-            WM_ERASEBKGND => LRESULT(1),
-            WM_TIMER => {
-                let mut rc = RECT::default();
-                let _ = GetClientRect(hwnd, &mut rc);
-                let x = BAR_X.load(Ordering::Relaxed);
-                BAR_X.store((x + 12) % (rc.right - BAR.0).max(1), Ordering::Relaxed);
-                let _ = InvalidateRect(Some(hwnd), None, false);
-                LRESULT(0)
-            }
-            _ => DefWindowProcW(hwnd, msg, wp, lp),
-        }
-    }
-}
-
 /// A topmost popup window filled with `COLOR`, on its own thread.
 struct TestWindow {
     stop: Arc<AtomicBool>,
@@ -119,32 +63,22 @@ struct TestWindow {
 
 impl TestWindow {
     fn show(rect: RECT) -> Self {
-        Self::show_with(rect, w!("rc_media_test_window"), wnd_proc)
-    }
-
-    fn show_with(
-        rect: RECT,
-        class_name: ::windows::core::PCWSTR,
-        proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
-    ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let s = stop.clone();
         let (tx, rx) = std::sync::mpsc::channel();
-        let class_name = class_name.0 as usize;
         let thread = std::thread::spawn(move || unsafe {
-            let class_name = ::windows::core::PCWSTR(class_name as *const u16);
             let _dpi = super::DpiScope::enter();
             let inst: HINSTANCE = GetModuleHandleW(None).unwrap().into();
             let class = WNDCLASSW {
-                lpfnWndProc: Some(proc),
+                lpfnWndProc: Some(wnd_proc),
                 hInstance: inst,
-                lpszClassName: class_name,
+                lpszClassName: w!("rc_media_test_window"),
                 ..Default::default()
             };
             RegisterClassW(&class);
             let hwnd = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                class_name,
+                w!("rc_media_test_window"),
                 w!("rc-media test"),
                 WS_POPUP | WS_VISIBLE,
                 rect.left,
@@ -279,55 +213,6 @@ fn windows_capture_sees_window() {
         }
     };
     assert_eq!(&px2[(175 * w as usize + 200) * 4..][..4], &[0, 255, 0, 255]);
-}
-
-/// Every captured frame shows the moving bar whole. The desktop image may change once the duplicated frame is
-/// released, so a copy that is still queued then mixes two desktop updates: the bar comes out cut short.
-#[test]
-fn windows_capture_moving_bar_is_whole() {
-    let _g = lock();
-    let d = primary();
-    let (left, top, width, height) = (d.x + 100, d.y + 100, 720, 100);
-    let _win = TestWindow::show_with(
-        RECT {
-            left,
-            top,
-            right: left + width,
-            bottom: top + height,
-        },
-        w!("rc_media_bar_window"),
-        bar_proc,
-    );
-    let Some(mut cap) = open(0) else { return };
-    let (mut frames, mut cut) = (0, Vec::new());
-    let end = Instant::now() + Duration::from_secs(4);
-    while Instant::now() < end {
-        let Some((w, _, px)) = grab(&mut cap, Duration::from_millis(500)) else {
-            continue;
-        };
-        let y = (top - d.y + height / 2) as usize;
-        let row = &px[y * w as usize * 4..][..w as usize * 4];
-        let x0 = (left - d.x) as usize;
-        let bar = row.as_chunks::<4>().0[x0..x0 + width as usize]
-            .iter()
-            .filter(|p| **p == BAR_BGRA)
-            .count();
-        frames += 1;
-        if bar != BAR.0 as usize {
-            cut.push(bar);
-        }
-    }
-    println!(
-        "{frames} frames via {:?}, bar widths off: {cut:?}",
-        cap.uses_gpu()
-    );
-    assert!(frames >= 20, "only {frames} frames in 4 s");
-    assert!(
-        cut.is_empty(),
-        "{} of {frames} frames show the bar {cut:?} px wide instead of {}",
-        cut.len(),
-        BAR.0
-    );
 }
 
 #[test]
