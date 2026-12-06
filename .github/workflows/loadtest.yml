@@ -59,6 +59,10 @@ env:
   WORKER: rc-relay-loadtest
   STAGING_URL: wss://rc-relay-loadtest.codext.de
   PRODUCTION_HEALTH: https://rc-relay.codext.de/v1/health
+  # More addresses of Cloudflare's anycast network; they serve the same host (by SNI). Spreading the sockets over
+  # them keeps a runner below per-destination outbound port limits (one runner of run 47590566865 stopped at about
+  # 4,100 connections to the two DNS addresses). Each one is checked before use.
+  EXTRA_ADDRS: 104.16.1.1 104.18.32.47 172.64.80.1 104.21.0.1 188.114.96.1 104.26.0.1
 
 jobs:
   build:
@@ -118,8 +122,8 @@ jobs:
             sleep 5
           done
           addrs=()
-          for ip in $(getent ahostsv4 "$host" | awk '{print $1}' | sort -u); do
-            if curl -fsS --resolve "$host:443:$ip" "https://$host/v1/health" >/dev/null; then addrs+=("$ip"); fi
+          for ip in $(getent ahostsv4 "$host" | awk '{print $1}' | sort -u) $EXTRA_ADDRS; do
+            if curl -fsS -m 10 --resolve "$host:443:$ip" "https://$host/v1/health" >/dev/null; then addrs+=("$ip"); fi
           done
           test "${#addrs[@]}" -gt 0
           echo "ADDRS=$(IFS=,; echo "${addrs[*]}")" >> "$GITHUB_ENV"

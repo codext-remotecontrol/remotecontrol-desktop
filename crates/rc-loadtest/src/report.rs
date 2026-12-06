@@ -29,6 +29,9 @@ pub struct Report {
     pub shard: u32,
     pub url: String,
     pub config: serde_json::Value,
+    /// The generator's public IP and the Cloudflare location serving it (`/cdn-cgi/trace`), per destination address.
+    #[serde(default)]
+    pub trace: Vec<(String, String, String)>,
     pub started_ms: u64,
     pub ramp_start_ms: u64,
     pub hold_start_ms: u64,
@@ -159,6 +162,10 @@ impl From<&Hist> for HistSummary {
 pub struct Summary {
     pub generators: usize,
     pub url: String,
+    /// Cloudflare location -> generators it served.
+    pub colos: BTreeMap<String, Vec<u32>>,
+    /// Public IPs used by more than one generator.
+    pub shared_ips: Vec<String>,
     pub hold_start_ms: u64,
     pub hold_end_ms: u64,
     pub target_hosts: u64,
@@ -240,6 +247,22 @@ pub fn aggregate(
         }
     }
     let timeline: Vec<Sample> = grid.into_values().collect();
+    let mut colos = BTreeMap::<String, Vec<u32>>::new();
+    let mut ips = BTreeMap::<String, std::collections::BTreeSet<u32>>::new();
+    for r in &reports {
+        for (_, ip, colo) in &r.trace {
+            let gens = colos.entry(colo.clone()).or_default();
+            if !gens.contains(&r.shard) {
+                gens.push(r.shard);
+            }
+            ips.entry(ip.clone()).or_default().insert(r.shard);
+        }
+    }
+    let shared_ips = ips
+        .into_iter()
+        .filter(|(_, g)| g.len() > 1)
+        .map(|(ip, _)| ip)
+        .collect();
     let mut per_second = BTreeMap::<u64, u64>::new();
     for r in &reports {
         for (t, _) in &r.drops {
@@ -293,6 +316,8 @@ pub fn aggregate(
     Ok(Summary {
         generators: reports.len(),
         url: reports[0].url.clone(),
+        colos,
+        shared_ips,
         hold_start_ms: hold_start,
         hold_end_ms: hold_end,
         target_hosts: reports.iter().map(|r| r.target_hosts).sum(),
@@ -338,6 +363,17 @@ pub fn markdown(s: &Summary) -> String {
     let _ = writeln!(o, "## Relay load test: {}\n", s.url);
     let _ = writeln!(o, "| | |\n|---|---|");
     let _ = writeln!(o, "| Generators | {} |", s.generators);
+    let colos: Vec<String> = s.colos.iter().map(|(c, g)| format!("{c} {g:?}")).collect();
+    let _ = writeln!(
+        o,
+        "| Cloudflare locations (generators) | {} |",
+        colos.join(", ")
+    );
+    let _ = writeln!(
+        o,
+        "| Public IPs shared by generators | {} |",
+        s.shared_ips.len()
+    );
     let _ = writeln!(
         o,
         "| Idle hosts (target / peak concurrent) | {} / {} |",

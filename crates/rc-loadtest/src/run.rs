@@ -626,6 +626,19 @@ pub async fn run(args: RunArgs) -> anyhow::Result<()> {
     let started = now_ms();
     let tls = net::tls_config();
     let target = healthy_target(&args.url, &args.addrs, &tls).await?;
+    let mut trace = Vec::new();
+    for (n, addr) in target.addrs.iter().enumerate() {
+        if let Ok((200, body)) = net::http_get(&target, &tls, n, "/cdn-cgi/trace").await {
+            let body = String::from_utf8_lossy(&body);
+            let field = |k: &str| {
+                body.lines()
+                    .find_map(|l| l.strip_prefix(k))
+                    .unwrap_or("")
+                    .to_owned()
+            };
+            trace.push((addr.ip().to_string(), field("ip="), field("colo=")));
+        }
+    }
     let health_target = match &args.health_url {
         Some(u) => Some(Target::resolve(u, &[]).await?),
         None => None,
@@ -751,6 +764,7 @@ pub async fn run(args: RunArgs) -> anyhow::Result<()> {
         shard: args.shard,
         url: args.url.to_string(),
         config: serde_json::to_value(&args)?,
+        trace,
         started_ms: started,
         ramp_start_ms: ramp_start,
         hold_start_ms: hold_start,
