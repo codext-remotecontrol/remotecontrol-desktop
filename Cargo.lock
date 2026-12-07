@@ -4110,7 +4110,7 @@ checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
 
 [[package]]
 name = "rc-cli"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4137,7 +4137,7 @@ dependencies = [
 
 [[package]]
 name = "rc-engine"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4175,7 +4175,7 @@ dependencies = [
 
 [[package]]
 name = "rc-loadtest"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4198,7 +4198,7 @@ dependencies = [
 
 [[package]]
 name = "rc-media"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "anyhow",
  "arboard",
@@ -4232,7 +4232,7 @@ dependencies = [
 
 [[package]]
 name = "rc-proto"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -4252,7 +4252,7 @@ dependencies = [
 
 [[package]]
 name = "rc-relay"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -4362,7 +4362,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "remotecontrol"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
