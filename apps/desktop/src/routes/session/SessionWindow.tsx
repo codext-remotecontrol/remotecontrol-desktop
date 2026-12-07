@@ -322,11 +322,7 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
       el.style.cursor = 'default'
       return
     }
-    if (!cursorPos.visible && !viewOnly) {
-      el.style.cursor = 'none'
-      return
-    }
-    if (!shape || viewOnly) {
+    if (!shape || viewOnly || !cursorPos.visible) {
       el.style.cursor = 'default'
       return
     }

@@ -640,6 +640,7 @@ function StatsChip({ menuProps, t }: { menuProps: MenuProps; t: TFn }) {
   const timeToPicture = useSession((s) => s.timeToPicture)
   if (!connected || !stats) return null
   const fps = stats.fps
+  const rtt = formatRtt(stats.rttMs).split(' ')
   const rows: [string, ReactNode][] = [
     [t('stats.latency'), formatRtt(stats.rttMs)],
     [t('stats.fps'), `${fps} fps`],
@@ -668,12 +669,16 @@ function StatsChip({ menuProps, t }: { menuProps: MenuProps; t: TFn }) {
             aria-label={t('tb.details')}
             className="mx-0.5 inline-flex h-[30px] items-center gap-2 rounded-[9px] px-2 text-[12px] font-medium whitespace-nowrap text-white/80 outline-none transition-colors hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/60 data-[state=open]:bg-white/15 max-[720px]:hidden"
           >
-            <span className="tabular">{fps} fps</span>
+            <span className="tabular">
+              <span className="inline-block min-w-[3ch] text-right">{fps}</span> fps
+            </span>
             <span className="text-white/35">·</span>
-            <span className="tabular">{formatRtt(stats.rttMs)}</span>
+            <span className="tabular">
+              <span className="inline-block min-w-[3ch] text-right">{rtt[0]}</span> {rtt[1]}
+            </span>
             <span
               className={cn(
-                'rounded-[5px] px-1.5 py-px text-[10px] font-semibold tracking-[0.02em] uppercase',
+                'min-w-[52px] rounded-[5px] px-1.5 py-px text-center text-[10px] font-semibold tracking-[0.02em] uppercase',
                 PATH_TONE[stats.path],
               )}
             >
