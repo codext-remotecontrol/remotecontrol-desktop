@@ -1,5 +1,6 @@
 import { authenticateAsync, getEnrolledLevelAsync, SecurityLevel } from 'expo-local-authentication'
 import { router } from 'expo-router'
+import { StatusBar } from 'expo-status-bar'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState, BackHandler, Modal, Platform, StyleSheet, View } from 'react-native'
 import { FullWindowOverlay } from 'react-native-screens'
@@ -63,6 +64,7 @@ export function AppLock() {
   // Its own window as well: a keyboard or a screen reader still reaches what a view only covers.
   return (
     <>
+      <StatusBar style="auto" />
       {cover}
       <Modal transparent statusBarTranslucent navigationBarTranslucent onRequestClose={() => BackHandler.exitApp()}>
         {cover}
