@@ -49,9 +49,9 @@ const DESCRIPTION: PCWSTR = w!(
 /// How long the host may take to say goodbye to its viewers.
 const GOODBYE: Duration = Duration::from_secs(4);
 const POLL: Duration = Duration::from_secs(5);
-/// Windows announces a change before it answers questions about the session accordingly.
+/// After a session change, and while a host runs: Windows announces that the screen is unlocked two seconds late.
+const POLL_CLOSELY: Duration = Duration::from_millis(200);
 const SETTLE: Duration = Duration::from_secs(3);
-const POLL_SETTLING: Duration = Duration::from_millis(200);
 
 /// How the service ends when it wants to be started again.
 const FAILED: u32 = 1;
@@ -598,7 +598,11 @@ fn watch() -> Result<u32> {
             }
         }
 
-        let mut wait = if now < settling { POLL_SETTLING } else { POLL };
+        let mut wait = if host.is_some() || now < settling {
+            POLL_CLOSELY
+        } else {
+            POLL
+        };
         if host.is_none() && session.is_some() {
             wait = wait.min(not_before.saturating_duration_since(now));
         }
@@ -621,7 +625,7 @@ fn watch() -> Result<u32> {
                 }
             }
             _ if event == WAIT_TIMEOUT => {}
-            _ => std::thread::sleep(POLL_SETTLING),
+            _ => std::thread::sleep(POLL_CLOSELY),
         }
     }
 }

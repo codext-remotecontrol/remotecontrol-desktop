@@ -128,6 +128,8 @@ try {
   Until 'the app hosts again' 20 { (App-State).relay.status -eq 'online' } | Out-Null
   See 'desktop-again'
   Changed 'desktop-again' 'lock' 0.5
+  # It could be another user's desktop.
+  Changed 'signed-in' 'desktop-again' 0.5
 
   Step 'The sign-in screen, while users switch'
   Switch-User
