@@ -41,10 +41,10 @@ const MAC_MODIFIERS: KeyCap[] = [
   { id: 'meta', text: '⌘', label: 'key.command', action: modifier(meta) },
 ]
 
-const PC_MODIFIERS = (os: Os | null): KeyCap[] => [
-  { id: 'ctrl', text: 'Ctrl', label: 'key.control', action: modifier(ctrl) },
+const PC_MODIFIERS = (os: Os | null, german: boolean): KeyCap[] => [
+  { id: 'ctrl', text: german ? 'Strg' : 'Ctrl', label: 'key.control', action: modifier(ctrl) },
   { id: 'alt', text: 'Alt', label: 'key.alt', action: modifier(alt) },
-  { id: 'shift', text: 'Shift', label: 'key.shift', action: modifier(shift) },
+  { id: 'shift', text: german ? '⇧' : 'Shift', label: 'key.shift', action: modifier(shift) },
   {
     id: 'meta',
     text: os === 'windows' ? 'Win' : 'Super',
@@ -60,17 +60,29 @@ const ARROWS: KeyCap[] = [
   { id: 'right', icon: 'arrowRight', label: 'key.right', action: tap('ArrowRight'), repeats: true },
 ]
 
-const NAVIGATION: KeyCap[] = [
-  { id: 'delete', icon: 'deleteForward', label: 'key.delete', action: tap('Delete'), repeats: true },
-  { id: 'home', text: 'Home', label: 'key.home', action: tap('Home') },
-  { id: 'end', text: 'End', label: 'key.end', action: tap('End') },
-  { id: 'pageup', text: 'PgUp', label: 'key.pageUp', action: tap('PageUp'), repeats: true },
-  { id: 'pagedown', text: 'PgDn', label: 'key.pageDown', action: tap('PageDown'), repeats: true },
-  ...Array.from({ length: 12 }, (_, i): KeyCap => {
-    const name = `F${i + 1}`
-    return { id: name, text: name, label: 'key.function', action: tap(name) }
-  }),
-]
+const FUNCTION_KEYS = Array.from({ length: 12 }, (_, i): KeyCap => {
+  const name = `F${i + 1}`
+  return { id: name, text: name, label: 'key.function', action: tap(name) }
+})
+
+/** What is printed on home, end, page up and page down. */
+const NAVIGATION_CAPS = {
+  mac: ['↖', '↘', '⇞', '⇟'],
+  pc: ['Home', 'End', 'PgUp', 'PgDn'],
+  german: ['Pos1', 'Ende', 'Bild↑', 'Bild↓'],
+} as const
+
+function navigation(caps: keyof typeof NAVIGATION_CAPS): KeyCap[] {
+  const [home, end, pageUp, pageDown] = NAVIGATION_CAPS[caps]
+  return [
+    { id: 'delete', icon: 'deleteForward', label: 'key.delete', action: tap('Delete'), repeats: true },
+    { id: 'home', text: home, label: 'key.home', action: tap('Home') },
+    { id: 'end', text: end, label: 'key.end', action: tap('End') },
+    { id: 'pageup', text: pageUp, label: 'key.pageUp', action: tap('PageUp'), repeats: true },
+    { id: 'pagedown', text: pageDown, label: 'key.pageDown', action: tap('PageDown'), repeats: true },
+    ...FUNCTION_KEYS,
+  ]
+}
 
 function shortcuts(os: Os | null, layout: KeyboardLayout): KeyCap[] {
   const mac = os === 'macos'
@@ -108,15 +120,16 @@ function shortcuts(os: Os | null, layout: KeyboardLayout): KeyCap[] {
 }
 
 export function keyBar(os: Os | null, layout: KeyboardLayout): KeyBarLayout {
+  const german = layout === 'qwertz'
   return {
     system: [
       { id: 'esc', text: 'esc', label: 'key.escape', action: tap('Escape') },
       { id: 'tab', text: 'tab', label: 'key.tab', action: tap('Tab'), repeats: true },
-      ...(os === 'macos' ? MAC_MODIFIERS : PC_MODIFIERS(os)),
+      ...(os === 'macos' ? MAC_MODIFIERS : PC_MODIFIERS(os, german)),
     ],
     arrows: ARROWS,
     shortcuts: shortcuts(os, layout),
-    navigation: NAVIGATION,
+    navigation: navigation(os === 'macos' ? 'mac' : german ? 'german' : 'pc'),
   }
 }
 

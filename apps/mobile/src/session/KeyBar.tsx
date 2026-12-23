@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native'
+import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native'
 
 import { RemoteEngine } from '@/engine'
 import { t } from '@/i18n'
@@ -15,6 +15,9 @@ import { useSession, useSessionComputer } from './store'
 const KEY = 42
 const GAP = 6
 const PADDING = 7
+/** Keys beside each other on a phone in portrait. */
+const COLUMNS = 8
+const WIDE_KEY = 50
 /** The bar reaches under the round corners of the keyboard. */
 const UNDER = 40
 const DOUBLE_TAP_MS = 320
@@ -36,9 +39,13 @@ export function KeyBar({ rows, sticky, onSticky, onHide, inset }: Props) {
   const hostOs = useSession((s) => s.host?.os)
   const savedOs = useSessionComputer()?.os
   const layout = useSettings((s) => s.keyboardLayout)
+  const { width } = useWindowDimensions()
   const [more, setMore] = useState(false)
   const lastTap = useRef({ bit: 0, at: 0 })
   const keys: KeyBarLayout = keyBar(hostOs ?? savedOs ?? null, layout)
+
+  const padding = Math.max(inset, PADDING)
+  const keyWidth = rows === 1 ? WIDE_KEY : (width - 2 * padding - (COLUMNS - 1) * GAP) / COLUMNS
 
   const press = (key: KeyCap) => {
     const { handle } = useSession.getState()
@@ -59,32 +66,33 @@ export function KeyBar({ rows, sticky, onSticky, onHide, inset }: Props) {
     onSticky(usedModifiers(sticky))
   }
 
-  const cap = (key: KeyCap, fixed: boolean) => (
-    <Cap key={key.id} cap={key} sticky={sticky} fixed={fixed} onPress={() => press(key)} />
+  const cap = (key: KeyCap, fixedWidth?: number) => (
+    <Cap key={key.id} cap={key} sticky={sticky} width={fixedWidth} onPress={() => press(key)} />
   )
-  const system = keys.system.map((k) => cap(k, true))
+  const system = keys.system.map((k) => cap(k, keyWidth))
   const paging = (
     <>
-      <Tool icon="moreKeys" label={t('key.more')} active={more} onPress={() => setMore((on) => !on)} />
-      <Tool icon="hideKeyboard" label={t('key.hideKeyboard')} onPress={onHide} />
+      <Tool icon="moreKeys" width={keyWidth} label={t('key.more')} active={more} onPress={() => setMore((on) => !on)} />
+      <Tool icon="hideKeyboard" width={keyWidth} label={t('key.hideKeyboard')} onPress={onHide} />
     </>
   )
   const page = (
-    <ScrollView
-      key={String(more)}
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      keyboardShouldPersistTaps="always"
-      style={styles.scroll}
-      contentContainerStyle={styles.keys}
-    >
-      {(more ? keys.navigation : keys.shortcuts).map((k) => cap(k, false))}
-    </ScrollView>
+    <View style={styles.page}>
+      <ScrollView
+        key={String(more)}
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        keyboardShouldPersistTaps="always"
+        contentContainerStyle={styles.keys}
+      >
+        {(more ? keys.navigation : keys.shortcuts).map((k) => cap(k))}
+      </ScrollView>
+    </View>
   )
-  const arrows = keys.arrows.map((k) => cap(k, true))
+  const arrows = keys.arrows.map((k) => cap(k, keyWidth))
 
   return (
-    <View style={[styles.bar, { height: keyBarHeight(rows) + UNDER, paddingHorizontal: Math.max(inset, PADDING) }]}>
+    <View style={[styles.bar, { height: keyBarHeight(rows) + UNDER, paddingHorizontal: padding }]}>
       {rows === 1 ? (
         <View style={styles.row}>
           {system}
@@ -110,9 +118,10 @@ export function KeyBar({ rows, sticky, onSticky, onHide, inset }: Props) {
   )
 }
 
-type CapProps = { cap: KeyCap; sticky: Sticky; fixed: boolean; onPress: () => void }
+/** Keys without a width are in the part that scrolls. */
+type CapProps = { cap: KeyCap; sticky: Sticky; width?: number; onPress: () => void }
 
-function Cap({ cap, sticky, fixed, onPress }: CapProps) {
+function Cap({ cap, sticky, width, onPress }: CapProps) {
   const bit = cap.action.type === 'modifier' ? cap.action.bit : 0
   const locked = (sticky.locked & bit) !== 0
   const active = locked || (sticky.armed & bit) !== 0
@@ -130,7 +139,7 @@ function Cap({ cap, sticky, fixed, onPress }: CapProps) {
   }
   const stop = () => clearTimeout(timer.current)
   // Keys that scroll away under the finger wait for the lift, so that scrolling never types.
-  const immediate = fixed && cap.repeats
+  const immediate = width !== undefined && cap.repeats
 
   const color = active ? '#111113' : '#ffffff'
   const label = cap.label === 'key.function' ? (cap.text ?? '') : t(cap.label)
@@ -147,7 +156,7 @@ function Cap({ cap, sticky, fixed, onPress }: CapProps) {
       onPressOut={stop}
       style={({ pressed }) => [
         styles.key,
-        fixed ? styles.cell : styles.loose,
+        width === undefined ? styles.loose : { width },
         active && styles.active,
         pressed && !active && styles.pressed,
       ]}
@@ -158,7 +167,7 @@ function Cap({ cap, sticky, fixed, onPress }: CapProps) {
         <Text
           maxFontSizeMultiplier={1.1}
           numberOfLines={1}
-          adjustsFontSizeToFit={fixed}
+          adjustsFontSizeToFit={width !== undefined}
           style={[(cap.text?.length ?? 0) > 1 ? styles.word : styles.sign, { color }]}
         >
           {cap.text}
@@ -169,9 +178,15 @@ function Cap({ cap, sticky, fixed, onPress }: CapProps) {
   )
 }
 
-type ToolProps = { icon: 'moreKeys' | 'hideKeyboard'; label: string; active?: boolean; onPress: () => void }
+type ToolProps = {
+  icon: 'moreKeys' | 'hideKeyboard'
+  label: string
+  width: number
+  active?: boolean
+  onPress: () => void
+}
 
-function Tool({ icon, label, active = false, onPress }: ToolProps) {
+function Tool({ icon, label, width, active = false, onPress }: ToolProps) {
   return (
     <Pressable
       accessibilityRole="button"
@@ -179,7 +194,7 @@ function Tool({ icon, label, active = false, onPress }: ToolProps) {
       accessibilityState={{ selected: active }}
       testID={icon}
       onPress={onPress}
-      style={({ pressed }) => [styles.tool, active && styles.pressed, pressed && styles.dim]}
+      style={({ pressed }) => [styles.tool, { width }, active && styles.pressed, pressed && styles.dim]}
     >
       <Icon name={icon} size={20} color="rgba(255,255,255,0.8)" />
     </Pressable>
@@ -190,8 +205,7 @@ const styles = StyleSheet.create({
   bar: { backgroundColor: '#1c1c1f', paddingTop: PADDING, gap: GAP, marginBottom: -UNDER },
   row: { flexDirection: 'row', gap: GAP, height: KEY },
   gap: { width: 4 },
-  // As wide as four keys and the gaps between them, so that both rows line up.
-  scroll: { flexGrow: 4, flexBasis: 3 * GAP },
+  page: { flex: 1 },
   keys: { gap: GAP },
   key: {
     height: KEY,
@@ -201,11 +215,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: 'rgba(255,255,255,0.13)',
   },
-  cell: { flexGrow: 1, flexBasis: 0, minWidth: 36 },
   loose: { minWidth: 48, paddingHorizontal: 12 },
   active: { backgroundColor: '#ffffff' },
   pressed: { backgroundColor: 'rgba(255,255,255,0.28)' },
-  tool: { flexGrow: 1, flexBasis: 0, minWidth: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  tool: { borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   dim: { opacity: 0.5 },
   sign: { fontSize: 20, lineHeight: 26 },
   word: { fontSize: 15, lineHeight: 20, fontWeight: '500' },

@@ -15,6 +15,16 @@ describe('key bar', () => {
     expect(texts('linux')).toEqual(['esc', 'tab', 'Ctrl', 'Alt', 'Shift', 'Super'])
   })
 
+  test('keys are labelled as on the keyboard of the computer', () => {
+    const caps = (os: 'macos' | 'windows') =>
+      keyBar(os, 'qwertz')
+        .navigation.slice(1, 5)
+        .map((k) => k.text)
+    expect(keyBar('windows', 'qwertz').system.map((k) => k.text)).toEqual(['esc', 'tab', 'Strg', 'Alt', '⇧', 'Win'])
+    expect(caps('windows')).toEqual(['Pos1', 'Ende', 'Bild↑', 'Bild↓'])
+    expect(caps('macos')).toEqual(['↖', '↘', '⇞', '⇟'])
+  })
+
   test('shortcuts use the main modifier of the computer', () => {
     expect(action('macos', 'copy')).toEqual({ type: 'tap', code: 'KeyC', modifiers: Mod.meta })
     expect(action('windows', 'copy')).toEqual({ type: 'tap', code: 'KeyC', modifiers: Mod.ctrl })

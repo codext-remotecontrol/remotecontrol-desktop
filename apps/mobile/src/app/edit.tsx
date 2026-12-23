@@ -30,7 +30,10 @@ export default function Edit() {
 
   return (
     <View style={{ paddingBottom }}>
-      <SheetHeader title={naming ? t('menu.rename') : t('edit.passwordTitle', { name: computer.name })} />
+      <SheetHeader
+        title={t(naming ? 'menu.rename' : 'connect.password')}
+        subtitle={naming ? undefined : computer.name}
+      />
       <View style={styles.body}>
         <Field
           autoFocus

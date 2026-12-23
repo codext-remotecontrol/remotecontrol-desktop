@@ -44,7 +44,6 @@ export const en = {
   'menu.forget': 'Forget',
 
   'edit.name': 'Name',
-  'edit.passwordTitle': 'Password for {name}',
   'edit.passwordHint': 'The permanent password set on the computer. Leave empty to ask at the computer.',
 
   'forget.title': 'Forget {name}?',
