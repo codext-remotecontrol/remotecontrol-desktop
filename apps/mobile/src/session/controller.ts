@@ -1,4 +1,4 @@
-import { Directory, Paths } from 'expo-file-system'
+import { Directory, File, Paths } from 'expo-file-system'
 import { isAvailableAsync, shareAsync } from 'expo-sharing'
 import { AppState, Platform } from 'react-native'
 
@@ -22,6 +22,11 @@ type Attempt = { password: string | undefined; remember: boolean }
 
 /** Android 13 and later show what was copied on their own. */
 const systemShowsCopies = Platform.OS === 'android' && Platform.Version >= 33
+
+/** From Android 10 on an app may add to the phone's Downloads. */
+const savesToDownloads = Platform.OS === 'android' && Platform.Version >= 29
+const SWEEP_AFTER_MS = 3000
+const VIDEO = 'video/mp4'
 
 /** Kept outside the store: a password never becomes part of state that is shown or logged. */
 let attempt: Attempt = { password: undefined, remember: true }
@@ -130,6 +135,8 @@ function endSession(): void {
   close()
   attempt = { password: undefined, remember: true }
   useSession.setState(IDLE, true)
+  // By then the engine has completed a recording that was still running.
+  setTimeout(() => void saveLeftovers(), SWEEP_AFTER_MS)
 }
 
 /** Ends the session together with its screen, unless a link has started another one in the meantime. */
@@ -178,6 +185,36 @@ export async function share(uri: string, mimeType?: string): Promise<void> {
   } catch {
     // Another share sheet is open; the file stays in the app's folder.
   }
+}
+
+/** Gives the person a file from the computer: in the phone's Downloads, or else through the share sheet. */
+async function handOver(uri: string, mimeType?: string): Promise<void> {
+  if (!savesToDownloads || !RemoteEngine.saveToDownloads) return share(uri, mimeType)
+  try {
+    await RemoteEngine.saveToDownloads(uri, mimeType)
+    toast(t('toast.saved'))
+  } catch {
+    await share(uri, mimeType)
+  }
+}
+
+/** Files that arrived when nobody listened any more would stay out of reach in the app's own folders. */
+async function saveLeftovers(): Promise<void> {
+  if (!savesToDownloads || !RemoteEngine.saveToDownloads) return
+  let saved = false
+  for (const [name, mimeType] of [['Downloads'], ['Recordings', VIDEO]] as const) {
+    for (const file of new Directory(folder(name)).list()) {
+      // The engine names a download with a dot in front until all of it is there.
+      if (!(file instanceof File) || file.name.startsWith('.') || !file.size) continue
+      try {
+        await RemoteEngine.saveToDownloads(file.uri, mimeType)
+        saved = true
+      } catch {
+        // Not complete, or another try next time.
+      }
+    }
+  }
+  if (saved) toast(t('toast.saved'))
 }
 
 export async function shareScreenshot(): Promise<void> {
@@ -229,11 +266,11 @@ function react(id: string, event: SessionEvent): void {
     case 'recording':
       if (event.active) break
       if (event.error) toast(t('toast.recordingFailed'))
-      if (event.path) void share(toUri(event.path), 'video/mp4')
+      if (event.path) void handOver(toUri(event.path), VIDEO)
       break
     case 'file':
       if (event.transfer.status === 'done' && event.transfer.direction === 'download' && event.transfer.path) {
-        void share(toUri(event.transfer.path))
+        void handOver(toUri(event.transfer.path))
       }
       break
   }
@@ -241,6 +278,7 @@ function react(id: string, event: SessionEvent): void {
 
 /** Called once when the app starts. */
 export function listenToSessions(): void {
+  void saveLeftovers()
   RemoteEngine.addListener('onSessionEvent', ({ session, event }) => {
     const { handle, deviceId } = state()
     if (session !== handle || !deviceId) return

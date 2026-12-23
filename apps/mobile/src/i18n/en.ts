@@ -175,6 +175,7 @@ export const en = {
   'toast.recordingFailed': 'The recording stopped',
   'toast.noPicture': 'There is no picture yet',
   'toast.copied': 'Copied',
+  'toast.saved': 'Saved to Downloads',
   'toast.failed': 'That did not work',
 
   'chat.title': 'Chat',

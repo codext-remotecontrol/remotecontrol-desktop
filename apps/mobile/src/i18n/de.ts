@@ -179,6 +179,7 @@ export const de: Record<MessageKey, string> = {
   'toast.recordingFailed': 'Die Aufnahme wurde beendet',
   'toast.noPicture': 'Es gibt noch kein Bild',
   'toast.copied': 'Kopiert',
+  'toast.saved': 'In Downloads gespeichert',
   'toast.failed': 'Das hat nicht geklappt',
 
   'chat.title': 'Chat',
