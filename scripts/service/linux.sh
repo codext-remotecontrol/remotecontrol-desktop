@@ -251,6 +251,8 @@ picture() { # name: the viewer's picture shows something (an empty screen makes 
 }
 
 prepare_desktop() {
+  # GitHub's images set the runner's own folders for every session.
+  sudo sed -i '/^XDG_/d' /etc/environment
   sudo mkdir -p "$LAB/user"
   sudo chmod 755 "$LAB"
   sudo chown rctest "$LAB/user"
