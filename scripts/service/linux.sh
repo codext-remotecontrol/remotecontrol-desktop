@@ -14,7 +14,6 @@ APP=/usr/bin/remotecontrol
 BASE=/var/lib/remotecontrol-service
 UNIT=/etc/systemd/system/remotecontrol.service
 LAB=/opt/rctest
-export DEBIAN_FRONTEND=noninteractive
 mkdir -p "$OUT"
 
 step() { echo "== $* (${SECONDS} s)"; }
@@ -23,6 +22,8 @@ fail() {
   echo "::error::$*"
   exit 1
 }
+
+apt() { sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get "$@" >>"$OUT/apt.log" 2>&1; }
 
 diagnostics() {
   local code=$?
@@ -144,8 +145,8 @@ check_installed() { # how the unit starts the app
 
 install_all() {
   add_user "$(openssl rand -hex 12)"
-  sudo apt-get update >/dev/null
-  sudo apt-get install -y rpm pkexec >/dev/null
+  apt update
+  apt install -y rpm pkexec
   systemd-analyze --version | head -1
 
   step "not from just anywhere"
@@ -229,8 +230,15 @@ on_screen() { # what logind says about seat0
   [ -n "$id" ] && sed -n 's/^\(USER\|CLASS\|TYPE\)=//p' "/run/systemd/sessions/$id" 2>/dev/null | tr '\n' ' '
 }
 
-greeter_somewhere() { grep -qs CLASS=greeter /run/systemd/sessions/*; }
-greeter_on_screen() { [[ "$(on_screen)" == *greeter* ]]; }
+greeter_on_screen() {
+  if systemctl is-active -q sddm; then
+    # SDDM leaves changing the console to its display server, which doesn't do it without real graphics.
+    local file
+    file="$(grep -ls CLASS=greeter /run/systemd/sessions/* | tail -1)"
+    [ -n "$file" ] && sudo chvt "$(sed -n 's/^VTNR=//p' "$file")"
+  fi
+  [[ "$(on_screen)" == *greeter* ]]
+}
 user_on_screen() { [[ "$(on_screen)" == "rctest "*user* ]]; }
 probe_says() { sudo grep -q "$1" "$BASE/state/probe.txt" 2>/dev/null; }
 hosting() { probe_says '^pid=' && ! probe_says '^stopped' && pgrep -f -- '--login-host$' >/dev/null; }
@@ -341,7 +349,7 @@ prepare_dm() {
         sudo tee /var/lib/sddm/state.conf >/dev/null
       ;;
     sddm-wayland)
-      packages=(sddm weston)
+      packages=(sddm weston qtwayland5)
       sudo mkdir -p /etc/sddm.conf.d
       printf '[General]\nDisplayServer=wayland\n[Wayland]\nCompositorCommand=weston --backend=headless\n' |
         sudo tee /etc/sddm.conf.d/rctest.conf >/dev/null
@@ -352,12 +360,16 @@ prepare_dm() {
       printf '[daemon]\nWaylandEnable=false\n' | sudo tee /etc/gdm3/custom.conf >/dev/null
       printf '[User]\nSession=rctest\nXSession=rctest\nSystemAccount=false\n' |
         sudo tee /var/lib/AccountsService/users/rctest >/dev/null
+      # The images' own users out of the list, so that Enter picks ours.
+      for user in $(awk -F: '$3 >= 1000 && $1 != "rctest" { print $1 }' /etc/passwd); do
+        printf '[User]\nSystemAccount=true\n' | sudo tee "/var/lib/AccountsService/users/$user" >/dev/null
+      done
       ;;
     *) fail "unknown display manager $1" ;;
   esac
-  sudo apt-get update >/dev/null
-  sudo apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confold xserver-xorg \
-    xserver-xorg-video-dummy x11-xserver-utils xterm dbus-user-session "${packages[@]}" >"$OUT/apt.log" 2>&1 ||
+  apt update
+  apt install -y --no-install-recommends -o Dpkg::Options::=--force-confold xserver-xorg \
+    xserver-xorg-video-dummy x11-xserver-utils xterm dbus-user-session "${packages[@]}" ||
     { tail -30 "$OUT/apt.log"; fail "packages"; }
   for state in /var/lib/lightdm /var/lib/sddm; do
     [ ! -d "$state" ] || sudo chown -R "$(basename "$state"):" "$state"
@@ -385,11 +397,6 @@ login() {
   echo "$RC_PASSWORD" | sudo tee "$BASE/state/password" >/dev/null
   echo "$LAB/host" | sudo tee "$BASE/state/exec" >/dev/null
   sudo timeout 60 systemctl start display-manager || fail "starting $dm"
-  if [[ "$dm" = sddm* ]]; then
-    # SDDM leaves changing the console to its display server, which doesn't do it without real graphics.
-    wait_for 40 "a greeter" greeter_somewhere
-    sudo chvt "$(sed -n 's/^VTNR=//p' $(grep -l CLASS=greeter /run/systemd/sessions/*) | head -1)"
-  fi
   wait_for 40 "a login screen" greeter_on_screen
   on_screen
   echo
