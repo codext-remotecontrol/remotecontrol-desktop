@@ -55,8 +55,10 @@ async fn the_viewer_follows_a_logout_and_a_login() {
     .await;
 
     // Switched to the login screen: the app steps back, the other host comes up.
+    let paused = Instant::now();
     app.service.pause(|_| false);
     wait_status(&mut v, SessionStatus::Switching).await;
+    assert!(paused.elapsed() < Duration::from_secs(1));
     let s = app.service.clone();
     wait_until(T, move || s.relay_status().status == RelayState::Offline).await;
     let login = start_host_as(&relay, me, login_screen, |_| {}).await;
