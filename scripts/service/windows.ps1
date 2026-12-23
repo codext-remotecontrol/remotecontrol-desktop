@@ -4,33 +4,11 @@
 #
 #   pwsh scripts/service/windows.ps1 -Probe <windows_probe.exe, 2.1.0> -Update <the same, 2.2.0> -Out <folder>
 param([Parameter(Mandatory)][string]$Probe, [Parameter(Mandatory)][string]$Update, [Parameter(Mandatory)][string]$Out)
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $false
+. "$PSScriptRoot/windows-lib.ps1"
 
-$name = 'RemoteControlService'
-$base = Join-Path $env:ProgramFiles 'RemoteControl Service'
-$exe = Join-Path $base 'remotecontrol.exe'
-$state = Join-Path $base 'state'
-$policies = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
 $public = 'C:\rcprobe'
 New-Item -ItemType Directory -Force $Out, $public | Out-Null
 
-function Step($title) { Write-Host "`n== $title" }
-function Assert($what, $ok) {
-  if (-not $ok) { throw "FAILED: $what" }
-  Write-Host "  ok: $what"
-}
-function Until($what, $seconds, [scriptblock]$test) {
-  $watch = [Diagnostics.Stopwatch]::StartNew()
-  while ($watch.Elapsed.TotalSeconds -lt $seconds) {
-    $r = & $test
-    if ($r) { Write-Host ("  ok: {0} ({1:n1} s)" -f $what, $watch.Elapsed.TotalSeconds); return $r }
-    Start-Sleep -Milliseconds 100
-  }
-  throw "FAILED: $what, not within $seconds s"
-}
-function Service { Get-CimInstance Win32_Service -Filter "Name='$name'" }
-function Hosts { Get-CimInstance Win32_Process -Filter "Name='remotecontrol.exe'" | Where-Object CommandLine -Match '--login-host' }
 # What the running host last wrote.
 function Report {
   $h = @(Hosts)
@@ -38,8 +16,6 @@ function Report {
   try { $r = Get-Content "$state\probe.txt" -Raw | ConvertFrom-Json } catch { return }
   if ($r.pid -eq $h[0].ProcessId) { $r }
 }
-function Console { (Add-Type -PassThru -Name Wts -Namespace Rc -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint WTSGetActiveConsoleSessionId();')::WTSGetActiveConsoleSessionId() }
-function Lock { rundll32.exe user32.dll,LockWorkStation }
 function Session { & $Probe session }
 function Value { (Get-ItemProperty $policies).SoftwareSASGeneration }
 function Goodbye($id) { Until "host $id said goodbye" 2 { (Get-Content "$state\goodbye.txt" -ErrorAction Ignore) -eq "$id" } | Out-Null }
@@ -56,13 +32,10 @@ function Screenshot($file) {
   New-Item "$state\do-screenshot" -Force | Out-Null
   Until "screenshot $file" 10 { (Test-Path "$state\screenshot.bmp") -and -not (Test-Path "$state\do-screenshot") } | Out-Null
   Start-Sleep -Milliseconds 300
-  Add-Type -AssemblyName System.Drawing.Common
   $image = [Drawing.Bitmap]::new("$state\screenshot.bmp")
   $image.Save("$Out\$file.png", [Drawing.Imaging.ImageFormat]::Png)
-  $colors = for ($y = 0; $y -lt $image.Height; $y += 8) { for ($x = 0; $x -lt $image.Width; $x += 8) { $image.GetPixel($x, $y).ToArgb() } }
   $image.Dispose()
   Remove-Item "$state\screenshot.bmp"
-  , $colors
 }
 
 try {
@@ -119,7 +92,7 @@ try {
   Assert 'an ordinary user can read install.json and run the copy' ($rights.install -and $rights.run -and -not $rights.admin)
   Assert 'an ordinary user cannot read the key, state or inbox' (-not ($rights.key -or $rights.state -or $rights.inbox))
   Assert 'an ordinary user cannot change anything' (-not ($rights.exe -or $rights.exeDelete -or $rights.new -or $rights.rename -or $rights.inboxNew))
-  Assert 'an ordinary user sees that it belongs to someone else' ($rights.status -match 'foreign: true')
+  Assert 'an ordinary user sees that it belongs to someone else and runs' ($rights.status -match 'foreign: true, running: true')
 
   Step 'Nobody hosts while the user works'
   & $Probe publish $Probe
@@ -140,14 +113,13 @@ try {
 
   Step 'Ctrl+Alt+Del'
   Start-Sleep 2
-  $before = Screenshot 'locked'
+  Screenshot 'locked'
   New-Item "$state\do-secure-attention" -Force | Out-Null
   Until 'the service was asked' 5 { (Report).secureAttention -eq 'Ok(())' } | Out-Null
   Start-Sleep 3
-  $after = Screenshot 'locked-after-ctrl-alt-del'
-  $changed = 0
-  for ($i = 0; $i -lt $before.Count; $i++) { if ($before[$i] -ne $after[$i]) { $changed++ } }
-  Assert ("the lock screen asks for the password, {0:p0} of the picture changed" -f ($changed / $before.Count)) ($changed -gt $before.Count / 2)
+  Screenshot 'locked-after-ctrl-alt-del'
+  $changed = Difference "$Out\locked.png" "$Out\locked-after-ctrl-alt-del.png"
+  Assert ("the lock screen asks for the password, {0:p0} of the picture changed" -f $changed) ($changed -gt 0.5)
 
   Step 'A host that crashes starts again'
   $old = (Hosts).ProcessId
@@ -162,9 +134,11 @@ try {
 
   Step 'Stopping the service'
   $old = (Hosts).ProcessId
+  Assert 'the app knows it runs' ((& $Probe status) -match 'running: true')
   Stop-Service $name
   Assert 'no host' (-not (Hosts))
   Goodbye $old
+  Assert 'the app knows it does not' ((& $Probe status) -match 'running: false')
 
   Step 'Updates'
   New-Item -ItemType Directory -Force "$public\app" | Out-Null
@@ -202,11 +176,7 @@ try {
   Get-Content "$state\log.txt" -Tail 12 | Write-Host
 
   Step 'Switching users: a sign-in screen in another session'
-  $mine = (Get-Process -Id $PID).SessionId
-  # Or Windows signs in again at once.
-  Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' AutoAdminLogon '0'
-  tsdiscon $mine
-  Until 'another session on the console' 20 { $c = Console; $c -ne $mine -and $c -ne [uint32]::MaxValue } | Out-Null
+  Switch-User
   $r = Until 'host at the sign-in screen' 20 { $r = Report; if ($r.session -eq (Console)) { $r } }
   Write-Host "  $($r | ConvertTo-Json -Compress)"
   query user
@@ -215,14 +185,10 @@ try {
   $seen = As-User "& $public\probe.exe session"
   Assert "also without administrator rights: $seen" ($seen -eq 'LoginScreen')
   Start-Sleep 2
-  Screenshot 'sign-in' | Out-Null
+  Screenshot 'sign-in'
 
   Step 'Back on the desktop'
-  $old = (Hosts).ProcessId
-  $task = New-ScheduledTaskAction -Execute tscon.exe -Argument "$mine /dest:console"
-  Register-ScheduledTask rcprobe -Action $task -User SYSTEM -RunLevel Highest -Force | Out-Null
-  Start-ScheduledTask rcprobe
-  Until 'our session is on the console' 15 { (Console) -eq $mine } | Out-Null
+  Switch-Back
   query user
   Until 'the app may use this session' 10 { (Session) -eq 'Active' } | Out-Null
   Until 'no host' 10 { -not (Hosts) } | Out-Null
@@ -268,21 +234,33 @@ try {
   & $Probe uninstall
   Assert 'twice does no harm' ($LASTEXITCODE -eq 0)
 
-  Step 'Failures tell why'
+  Step 'An installation that fails leaves nothing behind'
+  $broken = "$public\broken.exe"
+  Copy-Item $Probe $broken
+  $file = [IO.File]::Open($broken, 'Append'); $file.Write([Text.Encoding]::ASCII.GetBytes('BROKEN')); $file.Close()
+  $said = & $broken install
+  Assert "says why: $said" ($LASTEXITCODE -ne 0 -and $said -match 'starting the service: ')
+  Assert 'nothing left' (-not (Service) -and -not (Test-Path $base) -and (Value) -eq $policy)
   New-Item -ItemType Directory $base | Out-Null
   Set-Content $state 'in the way'
   $said = & $Probe install
-  Assert "install fails: $said" ($LASTEXITCODE -ne 0 -and $said -match 'RemoteControl Service.*state: ')
-  Remove-Item $base -Recurse
+  Assert "says why: $said" ($LASTEXITCODE -ne 0 -and $said -match 'RemoteControl Service.*state: ')
+  Assert 'nothing left' (-not (Service) -and -not (Test-Path $base))
+
+  Step 'An update by hand that fails leaves the old version working'
+  & $Probe install
+  & $Probe publish $Probe
+  $said = & $broken install
+  Assert "says why: $said" ($LASTEXITCODE -ne 0 -and $said -match 'starting the service: ')
+  Assert 'the old copy is back' ((Get-FileHash $exe).Hash -eq (Get-FileHash $Probe).Hash)
+  Assert 'and runs' ((& $Probe status) -match 'running: true')
+  Assert 'the settings are still there' (Test-Path "$base\inbox\config.sealed")
+  Until 'nothing else is' 5 { -not (Get-ChildItem $base -Filter 'old-*') -and -not (Test-Path "$base\new.exe") -and -not (Test-Path "$base\error.txt") } | Out-Null
+  & $Probe uninstall
+  Assert 'uninstalls' ($LASTEXITCODE -eq 0 -and -not (Test-Path $base))
   Write-Host "`nall passed"
   exit 0
 } catch {
-  Write-Host "::error::$_"
-  Write-Host $_.ScriptStackTrace
-  Get-Content "$state\log.txt" -Tail 60 -ErrorAction Ignore | Write-Host
-  Get-Content "$state\probe.txt", "$base\error.txt" -ErrorAction Ignore | Write-Host
-  Service | Format-List Name, State, ProcessId, ExitCode, ServiceSpecificExitCode | Out-String | Write-Host
-  Get-CimInstance Win32_Process -Filter "Name='remotecontrol.exe'" | Format-Table ProcessId, SessionId, CommandLine | Out-String | Write-Host
-  query user
+  Show-State $_
   exit 1
 }

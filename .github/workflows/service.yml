@@ -176,6 +176,45 @@ jobs:
           path: out
           if-no-files-found: ignore
 
+  # The real app on the real lock screen, seen and used through a real viewer.
+  windows-app:
+    name: Windows (the app at the lock screen)
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: apps/desktop/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - name: Build the app, a viewer and a relay
+        shell: bash
+        run: |
+          (cd apps/desktop && pnpm install --frozen-lockfile && pnpm build)
+          cargo build --locked -p remotecontrol -p rc-cli -p rc-relay --features tauri/custom-protocol
+      - name: Lock screen
+        shell: pwsh
+        timeout-minutes: 10
+        run: scripts/service/windows-app.ps1 -Bin "$PWD\target\debug" -Out "$PWD\out"
+      - name: Pictures and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-app
+          path: out
+          retention-days: 14
+          if-no-files-found: ignore
+
   windows-installer:
     name: Windows (uninstaller)
     runs-on: windows-2025
