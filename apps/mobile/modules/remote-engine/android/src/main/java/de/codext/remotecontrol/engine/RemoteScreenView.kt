@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.HapticFeedbackConstants
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.PixelCopy
@@ -214,6 +215,9 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
         parent?.requestDisallowInterceptTouchEvent(true)
         NativeGestureUtil.notifyNativeGestureStarted(this, event)
         // Every report of the touch screen at once instead of all of them with the next display frame.
+    // Android turns these buttons of a mouse into keys as well; here they are clicks, see MouseInput.
+    val extraButton = event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_FORWARD
+    if (extraButton && inputEnabled && event.isFromSource(InputDevice.SOURCE_MOUSE)) return true
         requestUnbufferedDispatch(event)
         interaction(true)
       }
