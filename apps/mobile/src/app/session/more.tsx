@@ -16,8 +16,9 @@ import { Toggle } from '@/ui/Toggle'
 import { GUTTER, SHEET_WIDTH } from '@/ui/theme'
 import { useSheetPadding } from '@/ui/useSheetPadding'
 
+/** Only changes are sent: on a still screen the frame rate says nothing. */
 const statsLine = ({ path, rttMs, fps }: Stats) =>
-  [t(`path.${path}`), `${Math.max(1, Math.round(rttMs))} ms`, t('more.fps', { n: Math.round(fps) })].join(', ')
+  [t(`path.${path}`), `${Math.max(1, Math.round(rttMs))} ms`, ...(fps >= 5 ? [t('more.fps', { n: Math.round(fps) })] : [])].join(', ')
 
 function confirmRestart(name: string, host: HostInfo) {
   const notes = [t('restart.body')]
