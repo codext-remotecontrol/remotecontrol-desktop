@@ -34,14 +34,16 @@ export default function Files() {
   const transfers = useSession((s) => s.transfers)
   const [parents, setParents] = useState<string[]>([])
   const [folder, setFolder] = useState(HOME)
-  const [request, setRequest] = useState(0)
+  const [opened, setOpened] = useState({ folder: HOME, req: Infinity })
 
   const uploaded = transfers.filter((x) => x.direction === 'upload' && x.status === 'done').length
-  useEffect(() => setRequest(list(folder)), [folder, uploaded])
+  useEffect(() => {
+    const req = list(folder)
+    // While a folder is read again after an upload the old list stays.
+    setOpened((o) => (o.folder === folder && o.req < req ? o : { folder, req }))
+  }, [folder, uploaded])
 
-  const answer = listing?.req === request ? listing : null
-  // While a folder is read again after an upload the old list stays.
-  const shown = answer ?? (listing && listing.path === folder ? listing : null)
+  const shown = listing && opened.folder === folder && listing.req >= opened.req ? listing : null
   const entries = shown && !shown.error ? visibleEntries(shown.entries) : []
 
   const open = (entry: DirEntry) => {
