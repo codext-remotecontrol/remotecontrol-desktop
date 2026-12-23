@@ -489,11 +489,6 @@ impl Session {
                 )
             });
         }
-        self.set_status(SessionStatus::Connected, None, None, None);
-        self.emit(SessionEvent::WakeInfo {
-            macs: super::store::fake_macs(&self.device_id),
-        });
-        self.send_cursor_events();
         if let Some(inner) = self.inner.upgrade() {
             inner.record_connection(
                 &self.device_id,
@@ -502,6 +497,11 @@ impl Session {
                 remember_password,
             );
         }
+        self.set_status(SessionStatus::Connected, None, None, None);
+        self.emit(SessionEvent::WakeInfo {
+            macs: super::store::fake_macs(&self.device_id),
+        });
+        self.send_cursor_events();
         self.start_video();
     }
 
