@@ -103,7 +103,7 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
     keyboard.setWanted(shown && inputEnabled)
   }
 
-  /** Off while something else covers the screen, such as the app's lock: nothing may reach the computer then. */
+  /** Off while the app's lock or a sheet covers the screen: nothing may reach the computer then. */
   fun setInputEnabled(on: Boolean) {
     if (on == inputEnabled) return
     inputEnabled = on
@@ -116,9 +116,18 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
     isFocusable = on
     isFocusableInTouchMode = on
     if (on) {
-      takeFreeFocus()
+      takeFocus(FOCUS_TRIES)
       keyboard.setWanted(keyboardShown)
     }
+  }
+
+  /**
+   * Also from the text field of a sheet that just closed: it keeps the focus although it is gone. The navigator lets
+   * the screen below have it only a moment later.
+   */
+  private fun takeFocus(tries: Int) {
+    if (!inputEnabled || requestFocus() || tries == 0) return
+    postDelayed({ takeFocus(tries - 1) }, FOCUS_RETRY_MS)
   }
 
   private fun cancelTouch() {
@@ -387,3 +396,5 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
     const val STILL_WIDTH = 1280
   }
 }
+    const val FOCUS_TRIES = 20
+    const val FOCUS_RETRY_MS = 50L

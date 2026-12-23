@@ -1,8 +1,8 @@
 import { useKeepAwake } from 'expo-keep-awake'
-import { Link, useNavigation, useRouter } from 'expo-router'
+import { Link, useIsFocused, useNavigation, useRouter } from 'expo-router'
 import { StatusBar } from 'expo-status-bar'
 import { useEffect, useRef, useState } from 'react'
-import { BackHandler, StyleSheet, useWindowDimensions, View } from 'react-native'
+import { BackHandler, Platform, StyleSheet, useWindowDimensions, View } from 'react-native'
 import { KeyboardStickyView } from 'react-native-keyboard-controller'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
@@ -52,6 +52,8 @@ function LiveSession() {
   const name = useSessionName()
   const savedAspect = useSessionComputer()?.aspect
   const locked = useLock((s) => s.locked)
+  // On Android a text field in a sheet keeps the focus after it closed, unless the picture takes it back.
+  const covered = !useIsFocused() && Platform.OS === 'android'
 
   const screen = useRef<RemoteScreenRef>(null)
   const leaving = useRef(false)
@@ -134,7 +136,7 @@ function LiveSession() {
             style={StyleSheet.absoluteFill}
             pointerMode={session.pointerMode}
             keyboard={keyboard}
-            inputEnabled={!locked}
+            inputEnabled={!locked && !covered}
             modifiers={sticky.armed | sticky.locked}
             naturalScrolling={settings.naturalScrolling}
             pointerSpeed={settings.pointerSpeed}
