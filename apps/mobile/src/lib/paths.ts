@@ -16,3 +16,9 @@ export function joinRemote(folder: string, name: string): string {
 export function remoteName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path
 }
+
+/** A name that is safe for a file on this phone. */
+export function fileName(name: string): string {
+  const safe = name.replace(/[\\/:]/g, '-')
+  return /^\.{0,2}$/.test(safe) ? 'file' : safe
+}

@@ -1,6 +1,6 @@
 import { MenuView } from '@expo/ui/community/menu'
 import { getDocumentAsync } from 'expo-document-picker'
-import { launchImageLibraryAsync } from 'expo-image-picker'
+import { launchImageLibraryAsync, UIImagePickerPreferredAssetRepresentationMode as Format } from 'expo-image-picker'
 import { StyleSheet, View } from 'react-native'
 
 import { t } from '@/i18n'
@@ -10,19 +10,24 @@ import { Icon } from '@/ui/Icon'
 import { useColors } from '@/ui/theme'
 
 import { command } from './controller'
+import { toOutbox } from './outbox'
+import { useSession } from './store'
 
 async function pickPhotos(): Promise<string[]> {
+  const mac = useSession.getState().host?.os === 'macos'
   const result = await launchImageLibraryAsync({
     mediaTypes: ['images', 'videos'],
     allowsMultipleSelection: true,
     quality: 1,
+    // Only a Mac opens HEIC pictures without extra software.
+    preferredAssetRepresentationMode: mac ? Format.Current : Format.Compatible,
   })
-  return result.canceled ? [] : result.assets.map((a) => a.uri)
+  return result.canceled ? [] : result.assets.map((a) => toOutbox(a.uri, a.fileName))
 }
 
 async function pickFiles(): Promise<string[]> {
   const result = await getDocumentAsync({ multiple: true, copyToCacheDirectory: true })
-  return result.canceled ? [] : result.assets.map((a) => a.uri)
+  return result.canceled ? [] : result.assets.map((a) => toOutbox(a.uri, a.name))
 }
 
 /** Sends photos or files into the folder that is open. */

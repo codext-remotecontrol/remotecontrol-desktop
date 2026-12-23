@@ -11,6 +11,7 @@ import { changeSettings, settings } from '@/state/settings'
 import { toast } from '@/state/toast'
 
 import { reconnectsOnReturn } from './covering'
+import { emptyOutbox } from './outbox'
 import { INITIAL, reduceSession } from './state'
 import { IDLE, useSession } from './store'
 
@@ -62,6 +63,7 @@ export type Given = { password?: string; remember: boolean; relay?: string | nul
 
 export function startSession(id: string, given?: Given): void {
   close()
+  emptyOutbox()
   const { pointerMode, sound } = settings()
   attempt = { password: given?.password ?? readPassword(id) ?? undefined, remember: given?.remember ?? true }
   const relay = given?.relay === undefined ? (findComputer(id)?.relay ?? null) : given.relay

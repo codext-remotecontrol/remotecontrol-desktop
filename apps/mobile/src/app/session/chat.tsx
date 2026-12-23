@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { FlatList, StyleSheet, View } from 'react-native'
+import { FlatList, StyleSheet, useWindowDimensions, View } from 'react-native'
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
@@ -38,6 +38,9 @@ export default function Chat() {
   const chat = useSession((s) => s.chat)
   const connected = useSession((s) => s.status === 'connected')
   const [text, setText] = useState('')
+  const { fontScale } = useWindowDimensions()
+  // A cleared multiline field keeps its height until the next letter.
+  const maxHeight = text ? 120 : Math.max(44, 22 + 21 * Math.min(fontScale, 1.5))
 
   useEffect(() => useSession.setState({ unread: 0 }), [chat.length])
 
@@ -78,7 +81,8 @@ export default function Chat() {
             placeholder={t('chat.placeholder')}
             accessibilityLabel={t('chat.placeholder')}
             multiline
-            style={[styles.input, { backgroundColor: colors.card }]}
+            autoFocus={chat.length === 0}
+            style={[styles.input, { maxHeight, backgroundColor: colors.card }]}
             testID="message"
           />
           <IconButton
@@ -115,6 +119,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: GUTTER,
     paddingTop: 8,
   },
-  input: { flex: 1, minHeight: 44, maxHeight: 120, borderRadius: 22, paddingTop: 11, paddingBottom: 11 },
+  input: { flex: 1, minHeight: 44, borderRadius: 22, paddingTop: 11, paddingBottom: 11 },
   send: { borderRadius: 22 },
 })
