@@ -53,6 +53,10 @@ const POLL: Duration = Duration::from_secs(5);
 const SETTLE: Duration = Duration::from_secs(3);
 const POLL_SETTLING: Duration = Duration::from_millis(200);
 
+/// How the service ends when it wants to be started again.
+const FAILED: u32 = 1;
+const UPDATED: u32 = 2;
+
 type Handle = Owned<SC_HANDLE>;
 
 // ------------------------------------------------------------------------------------------------ registration
@@ -73,6 +77,21 @@ fn open(access: u32) -> Result<Option<Handle>> {
 
 pub fn registered() -> bool {
     matches!(open(SERVICE_QUERY_STATUS), Ok(Some(_)))
+}
+
+/// Also while Windows is about to start it again with the new copy of the app.
+pub fn running() -> bool {
+    let Ok(Some(service)) = open(SERVICE_QUERY_STATUS) else {
+        return false;
+    };
+    status(&service).is_ok_and(|s| match s.dwCurrentState {
+        SERVICE_RUNNING | SERVICE_START_PENDING => true,
+        SERVICE_STOPPED => {
+            s.dwWin32ExitCode == ERROR_SERVICE_SPECIFIC_ERROR.0
+                && s.dwServiceSpecificExitCode == UPDATED
+        }
+        _ => false,
+    })
 }
 
 fn status(service: &Handle) -> Result<SERVICE_STATUS> {
@@ -471,11 +490,11 @@ unsafe extern "system" fn service_main(_: u32, _: *mut PWSTR) {
         Err(e) => return tracing::error!("the service: {e}"),
     }
     report(SERVICE_RUNNING, 0);
-    let result = watch();
-    if let Err(e) = &result {
-        tracing::warn!("the service ends to be started again: {e}");
-    }
-    report(SERVICE_STOPPED, result.is_err() as u32);
+    let code = watch().unwrap_or_else(|e| {
+        tracing::error!("the service: {e}");
+        FAILED
+    });
+    report(SERVICE_STOPPED, code);
 }
 
 fn report(state: SERVICE_STATUS_CURRENT_STATE, failure: u32) {
@@ -534,8 +553,8 @@ fn login_session() -> Option<u32> {
     at_login(console)?.then_some(console)
 }
 
-/// Runs until the service is stopped; an error means that it has to be started again.
-fn watch() -> Result<()> {
+/// Runs until the service is stopped (0) or has to be started again.
+fn watch() -> Result<u32> {
     let wake = WAKE.get().ok_or_else(|| failed("not started"))?;
     let events = Events::new()?;
     let base = super::base_dir();
@@ -556,10 +575,11 @@ fn watch() -> Result<()> {
             crashes = 0;
         }
         if stopping {
-            return Ok(());
+            return Ok(0);
         }
         if host.is_none() && version() != running {
-            return Err(failed("the login screen host updated the service"));
+            tracing::info!("the login screen host updated the service, starting again");
+            return Ok(UPDATED);
         }
 
         let now = Instant::now();

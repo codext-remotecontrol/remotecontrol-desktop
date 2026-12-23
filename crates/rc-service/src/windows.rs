@@ -7,8 +7,11 @@ use std::io::{Read, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, PathBuf, Prefix};
+use std::time::Duration;
 
-use ::windows::Win32::Foundation::{ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, HANDLE, HWND};
+use ::windows::Win32::Foundation::{
+    ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, HANDLE, HWND, WAIT_TIMEOUT,
+};
 use ::windows::Win32::Security::SE_SHUTDOWN_NAME;
 use ::windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_TYPE_DISK, GetFileType,
@@ -26,7 +29,7 @@ use ::windows::Win32::System::RemoteDesktop::{
 };
 use ::windows::Win32::System::Shutdown::{InitiateSystemShutdownExW, SHTDN_REASON_FLAG_PLANNED};
 use ::windows::Win32::System::Threading::{
-    GetCurrentProcessId, GetExitCodeProcess, INFINITE, WaitForSingleObject,
+    GetCurrentProcessId, GetExitCodeProcess, WaitForSingleObject,
 };
 use ::windows::Win32::UI::Shell::{
     FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC,
@@ -35,7 +38,7 @@ use ::windows::Win32::UI::Shell::{
 use ::windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 use ::windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
-use crate::{Error, Layout, Note, Result, Session, failed, newer, seal};
+use crate::{Error, Installed, Layout, Note, Result, Session, failed, newer, seal};
 
 #[path = "windows/security.rs"]
 mod security;
@@ -44,10 +47,11 @@ mod service;
 #[path = "windows/signature.rs"]
 mod signature;
 
-pub use service::{prepare_login_host, registered, run as run_service, secure_attention};
+pub use service::{prepare_login_host, registered, run as run_service, running, secure_attention};
 
 const EXE: &str = "remotecontrol.exe";
 const NEW_EXE: &str = "new.exe";
+const OLD_EXE: &str = "old-";
 /// Only our own signed app may replace the service's copy without the administrator.
 const PUBLISHER: &str = "Codext GmbH";
 const MAX_EXE: u64 = 512 * 1024 * 1024;
@@ -91,10 +95,6 @@ pub fn user_id() -> String {
     security::user_sid().unwrap_or_default()
 }
 
-pub fn running() -> bool {
-    true
-}
-
 pub fn notes() -> Vec<Note> {
     vec![]
 }
@@ -135,18 +135,17 @@ pub fn session() -> Session {
 
 // ------------------------------------------------------------------------------------------------ installation
 
-/// The administrator prompt hands no output back, so the reason of a failure goes into the service's folder: only
-/// administrators can have written it.
+/// The administrator prompt hands no output back. So the reason of a failure is in the service's folder for a moment,
+/// where only administrators can have written it; [`elevate`] looks for it while it waits.
 fn error_file() -> PathBuf {
     base_dir().join("error.txt")
 }
 
-fn reported(done: Result<()>) -> Result<()> {
-    let _ = match &done {
-        Ok(()) => std::fs::remove_file(error_file()),
-        Err(e) => std::fs::write(error_file(), e.to_string()),
-    };
-    done
+fn explain(e: &Error) {
+    if std::fs::write(error_file(), e.to_string()).is_ok() {
+        std::thread::sleep(Duration::from_secs(1));
+        let _ = std::fs::remove_file(error_file());
+    }
 }
 
 pub fn elevate(exe: &Path, args: &[&str], _prompt: &str) -> Result<()> {
@@ -164,7 +163,7 @@ pub fn elevate(exe: &Path, args: &[&str], _prompt: &str) -> Result<()> {
         nShow: SW_HIDE.0,
         ..Default::default()
     };
-    let mut code = 0;
+    let (mut code, mut reason) = (0, None);
     unsafe {
         let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         let started = ShellExecuteExW(&mut run);
@@ -176,29 +175,41 @@ pub fn elevate(exe: &Path, args: &[&str], _prompt: &str) -> Result<()> {
             _ => win("administrator rights")(e),
         })?;
         let process = own(run.hProcess);
-        WaitForSingleObject(raw(&process), INFINITE);
+        while WaitForSingleObject(raw(&process), 100) == WAIT_TIMEOUT {
+            reason = std::fs::read_to_string(error_file()).ok().or(reason);
+        }
         GetExitCodeProcess(raw(&process), &mut code).map_err(win("administrator rights"))?;
     }
     if code == 0 {
         return Ok(());
     }
-    let reason = std::fs::read_to_string(error_file());
-    Err(failed(reason.unwrap_or_else(|_| {
+    Err(failed(reason.unwrap_or_else(|| {
         format!("RemoteControl ended with error {code:#x} as administrator")
     })))
 }
 
 pub fn install(owner: &str, version: &str) -> Result<()> {
-    reported(install_for(owner, version))
-}
-
-fn install_for(owner: &str, version: &str) -> Result<()> {
     security::own_as_administrators().map_err(win("administrator rights are needed"))?;
     let owner = security::account_sid(owner).ok_or_else(|| failed("unknown user"))?;
-    let exe = std::env::current_exe().map_err(|e| Error::Io("this app".into(), e))?;
     let layout = Layout::system();
-    let base = &layout.base;
+    let before = layout
+        .installed()
+        .filter(|i| i.owner == owner && service::registered());
+    put_in_place(&layout, &owner, version, before.is_some()).inspect_err(|e| {
+        explain(e);
+        let undone = match &before {
+            Some(before) => restore(&layout, before),
+            None => remove_service(&layout),
+        };
+        if let Err(e) = undone {
+            tracing::warn!("{e}");
+        }
+    })
+}
 
+fn put_in_place(layout: &Layout, owner: &str, version: &str, keep_inbox: bool) -> Result<()> {
+    let exe = std::env::current_exe().map_err(|e| Error::Io("this app".into(), e))?;
+    let base = &layout.base;
     let folder = |path: &Path, rights: &str| {
         security::folder(path, rights).map_err(win(&path.to_string_lossy()))
     };
@@ -206,36 +217,50 @@ fn install_for(owner: &str, version: &str) -> Result<()> {
     folder(&layout.state(), security::PRIVATE)?;
     // Made anew for another owner, or when its owner has turned it into a link.
     let inbox = layout.inbox();
-    let same_owner = layout.installed().is_some_and(|i| i.owner == owner);
-    if !(same_owner && std::fs::symlink_metadata(&inbox).is_ok_and(|m| m.is_dir())) {
+    if !(keep_inbox && std::fs::symlink_metadata(&inbox).is_ok_and(|m| m.is_dir())) {
         // Should this end halfway, the next try has to know that the folder is not the old owner's any more.
         let _ = std::fs::remove_file(layout.install_file());
         remove(&inbox)?;
-        folder(&inbox, &security::inbox(&owner))?;
+        folder(&inbox, &security::inbox(owner))?;
     }
     private_key(&layout.key_file())?;
 
     let new = base.join(NEW_EXE);
     std::fs::copy(&exe, &new).map_err(io(&new))?;
     service::stop(base)?;
-    swap_exe(base)?;
     remove_old_copies(base);
-    layout.write_install(&owner, version)?;
-    allow_secure_attention(&layout)?;
+    swap_exe(base)?;
+    layout.write_install(owner, version)?;
+    allow_secure_attention(layout)?;
     service::register(&base.join(EXE))?;
+    service::start()?;
+    remove_old_copies(base);
+    Ok(())
+}
+
+/// Installing over a working service failed: it goes on with the copy it had.
+fn restore(layout: &Layout, before: &Installed) -> Result<()> {
+    let (base, exe) = (&layout.base, layout.base.join(EXE));
+    service::stop(base)?;
+    if let Some(old) = old_copies(base).next() {
+        let _ = std::fs::remove_file(&exe);
+        std::fs::rename(old, &exe).map_err(io(&exe))?;
+    }
+    let _ = std::fs::remove_file(base.join(NEW_EXE));
+    layout.write_install(&before.owner, &before.version)?;
+    service::register(&exe)?;
     service::start()
 }
 
 pub fn uninstall() -> Result<()> {
-    reported(remove_service())
+    security::own_as_administrators().map_err(win("administrator rights are needed"))?;
+    remove_service(&Layout::system()).inspect_err(explain)
 }
 
-fn remove_service() -> Result<()> {
-    security::own_as_administrators().map_err(win("administrator rights are needed"))?;
-    let layout = Layout::system();
+fn remove_service(layout: &Layout) -> Result<()> {
     service::stop(&layout.base)?;
     service::delete()?;
-    forbid_secure_attention(&layout)?;
+    forbid_secure_attention(layout)?;
     // A virus scanner may still look at what just ended.
     let mut tries = 0;
     while let Err(e) = remove(&layout.base) {
@@ -243,7 +268,7 @@ fn remove_service() -> Result<()> {
         if tries == 20 {
             return Err(e);
         }
-        std::thread::sleep(std::time::Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(250));
     }
     Ok(())
 }
@@ -268,7 +293,7 @@ fn private_key(path: &Path) -> Result<()> {
 /// Puts the new copy in the place of the current one, which may still be running and therefore only moves aside.
 fn swap_exe(base: &Path) -> Result<()> {
     let (exe, new) = (base.join(EXE), base.join(NEW_EXE));
-    let old = base.join(format!("old-{:08x}.exe", rand::random::<u32>()));
+    let old = base.join(format!("{OLD_EXE}{:08x}.exe", rand::random::<u32>()));
     let replaces = exe.exists();
     if replaces {
         std::fs::rename(&exe, &old).map_err(io(&exe))?;
@@ -281,12 +306,16 @@ fn swap_exe(base: &Path) -> Result<()> {
     })
 }
 
+fn old_copies(base: &Path) -> impl Iterator<Item = PathBuf> {
+    let entries = std::fs::read_dir(base).into_iter().flatten().flatten();
+    entries
+        .filter(|e| e.file_name().to_string_lossy().starts_with(OLD_EXE))
+        .map(|e| e.path())
+}
+
 fn remove_old_copies(base: &Path) {
-    for entry in std::fs::read_dir(base).into_iter().flatten().flatten() {
-        let name = entry.file_name();
-        if name.to_string_lossy().starts_with("old-") {
-            let _ = std::fs::remove_file(entry.path());
-        }
+    for old in old_copies(base) {
+        let _ = std::fs::remove_file(old);
     }
 }
 

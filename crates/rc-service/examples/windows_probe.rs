@@ -26,6 +26,9 @@ fn main() -> ExitCode {
                 .init();
         }
     }
+    if command == rc_service::SERVICE_ARG && is_broken() {
+        return ExitCode::FAILURE;
+    }
     if let Some(code) = rc_service::handle_args(VERSION, login_host) {
         return code;
     }
@@ -61,6 +64,12 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// A copy that ends with this word installs like any other, but doesn't work as a service.
+fn is_broken() -> bool {
+    let me = std::env::current_exe().and_then(std::fs::read);
+    me.is_ok_and(|me| me.ends_with(b"BROKEN"))
 }
 
 fn login_host(stop: Stop) -> ExitCode {
