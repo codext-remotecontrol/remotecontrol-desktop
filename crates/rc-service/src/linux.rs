@@ -75,7 +75,7 @@ fn only_root_can_change(path: &Path) -> bool {
 
 pub fn unsupported() -> Option<&'static str> {
     if !Path::new("/run/systemd/system").is_dir() {
-        Some("This needs a system that runs systemd")
+        Some("This needs a Linux system with systemd")
     } else if program().is_none() {
         Some("Only the installed app can do this")
     } else if !Path::new(PKEXEC).exists() {
@@ -102,19 +102,19 @@ fn put_in_place(owner: &str, version: &str) -> Result<()> {
     let program = program().ok_or_else(|| failed("Only the installed app can do this"))?;
     let layout = Layout::system();
     folders(&layout, owner)?;
-    let _ = run("systemctl", &["stop", UNIT]);
-    remove_unpacked(&layout);
     let copy = layout.base.join(APPIMAGE);
     let unit = match &program {
-        Program::Package(exe) => {
-            let _ = std::fs::remove_file(copy);
-            unit(exe, false)
-        }
+        Program::Package(exe) => unit(exe, false),
         Program::AppImage(file) => {
             copy_appimage(file, &copy)?;
             unit(&copy, true)
         }
     };
+    let _ = run("systemctl", &["stop", UNIT]);
+    remove_unpacked(&layout);
+    if matches!(program, Program::Package(_)) {
+        let _ = std::fs::remove_file(copy);
+    }
     layout.write_install(owner, version)?;
     store::write_file(Path::new(UNIT_FILE), unit.as_bytes(), 0o644)?;
     start().inspect_err(|_| drop(remove()))
