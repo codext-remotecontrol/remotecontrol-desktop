@@ -265,10 +265,10 @@ pub(crate) fn spawn(
     let depth_bytes = Arc::new(AtomicUsize::new(0));
     let drained = Arc::new(Notify::new());
 
-    let relay_tasks = link::spawn(relay, RELAY, link_tx.clone());
+    let (relay_tx, relay_tasks) = link::spawn(relay, RELAY, link_tx.clone());
     let _ = tx_cmd.send(TxCmd::AddLink {
         id: RELAY,
-        tx: relay_tasks.tx.clone(),
+        tx: relay_tx,
         kind: PathKind::Relay,
     });
     let mut links = HashMap::new();
@@ -832,16 +832,19 @@ impl Receiver {
         self.deliver(ChannelEvent::Closed(cause));
     }
 
-    /// Lets the sender flush (and say `Bye`), then waits briefly for the writers to finish.
+    /// Lets the sender flush (and say `Bye`), then waits briefly for both sides to close: a socket closed with
+    /// unread data is reset, and that could swallow the `Bye`.
     async fn shutdown(&mut self, bye: Option<String>) {
         self.shut = true;
         let (done_tx, done_rx) = oneshot::channel();
         if self.tx.send(TxCmd::Close { bye, done: done_tx }).is_ok() {
             let _ = tokio::time::timeout(Duration::from_secs(3), done_rx).await;
         }
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        for l in self.links.values_mut() {
-            let _ = tokio::time::timeout_at(deadline, &mut l.tasks.writer).await;
+        // Only the links' tasks hold senders now, so the queue ends with the last of them.
+        self.link_tx = mpsc::channel(1).0;
+        let closed = async { while self.link_rx.recv().await.is_some() {} };
+        let _ = tokio::time::timeout(Duration::from_secs(2), closed).await;
+        for l in self.links.values() {
             l.tasks.abort();
         }
     }
@@ -933,12 +936,8 @@ impl Receiver {
         }
         let id = self.next_id;
         self.next_id += 1;
-        let tasks = link::spawn(Link::Direct(stream), id, self.link_tx.clone());
-        let _ = self.tx.send(TxCmd::AddLink {
-            id,
-            tx: tasks.tx.clone(),
-            kind,
-        });
+        let (tx, tasks) = link::spawn(Link::Direct(stream), id, self.link_tx.clone());
+        let _ = self.tx.send(TxCmd::AddLink { id, tx, kind });
         let mut l = RxLink::new(kind, tasks, Some(Opener::new(&probe_key(&self.recv_key))));
         let nonce = rand::random::<u64>() | (1 << 63);
         l.probe = Some(Probe {

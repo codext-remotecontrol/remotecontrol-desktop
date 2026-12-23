@@ -78,8 +78,13 @@ async fn the_viewer_follows_a_logout_and_a_login() {
     .await;
 
     // Logged in again.
+    let left = Instant::now();
     login.service.hand_over().await;
     wait_status(&mut v, SessionStatus::Switching).await;
+    assert!(
+        left.elapsed() < Duration::from_secs(1),
+        "both sides close at once"
+    );
     app.service.resume();
     wait_status(&mut v, SessionStatus::Connected).await;
     assert_eq!(app.service.sessions().len(), 1);
