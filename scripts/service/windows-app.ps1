@@ -66,7 +66,10 @@ try {
   $data = "$env:APPDATA\de.codext.remotecontrol"
   New-Item -ItemType Directory -Force $data | Out-Null
   @{ relayUrl = $relay; autoUpdate = $false; language = 'en' } | ConvertTo-Json | Set-Content "$data\settings.json"
-  $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
+  # The environment variable for this does not count for elevated programs.
+  $webview = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+  New-Item -Force $webview | Out-Null
+  Set-ItemProperty $webview 'remotecontrol.exe' '--remote-debugging-port=9333'
   $env:RUST_LOG = 'info'
   Start-Process $app -RedirectStandardError "$Out\app.log" -RedirectStandardOutput "$Out\app.out"
   $r = Until 'the app is online' 60 { $r = App-State; if ($r.relay.status -eq 'online') { $r } }
@@ -146,6 +149,5 @@ try {
   Get-Content "$Out\app.log" -Tail 40 -ErrorAction Ignore | Write-Host
   App-State | ConvertTo-Json -Depth 5 | Write-Host
   Write-Host "$trouble"
-  Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Select-Object -First 1 -ExpandProperty CommandLine | Write-Host
   exit 1
 }
