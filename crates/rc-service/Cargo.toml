@@ -50,4 +50,5 @@ windows = { version = "0.101", features = [
 ] }
 
 [dev-dependencies]
+tracing-subscriber.workspace = true
 tempfile = "3"
