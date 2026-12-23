@@ -1,4 +1,5 @@
 import { authenticateAsync } from 'expo-local-authentication'
+import { router } from 'expo-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState, Platform, StyleSheet, View } from 'react-native'
 import { FullWindowOverlay } from 'react-native-screens'
@@ -6,6 +7,7 @@ import { FullWindowOverlay } from 'react-native-screens'
 import { RemoteEngine } from '@/engine'
 import { t } from '@/i18n'
 import { useLock } from '@/state/lock'
+import { usePendingLink } from '@/state/pending-link'
 import { useSettings } from '@/state/settings'
 import { Button } from '@/ui/Button'
 import { Icon } from '@/ui/Icon'
@@ -26,8 +28,9 @@ export function AppLock() {
     setFailed(false)
     const result = await authenticateAsync({ promptMessage: t('lock.prompt'), cancelLabel: t('common.cancel') })
     asking.current = false
-    if (result.success) useLock.setState({ locked: false })
-    else setFailed(true)
+    if (!result.success) return setFailed(true)
+    useLock.setState({ locked: false })
+    if (usePendingLink.getState().target) router.push('/connect')
   }, [])
 
   useEffect(() => {
