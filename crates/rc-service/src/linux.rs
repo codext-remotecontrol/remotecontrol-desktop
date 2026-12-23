@@ -5,7 +5,7 @@
 //! `sd_session_get_class` and the like read, so the keys used here have to stay, and reading two small files is cheap
 //! enough to do every second.
 
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -89,6 +89,13 @@ pub fn registered() -> bool {
     Path::new(UNIT_FILE).exists()
 }
 
+/// The service's cgroup exists while it starts and runs (cgroup v2, or v1 beside it).
+pub fn running() -> bool {
+    ["/sys/fs/cgroup", "/sys/fs/cgroup/systemd"]
+        .iter()
+        .any(|root| Path::new(root).join("system.slice").join(UNIT).is_dir())
+}
+
 // --------------------------------------------------------------------------------------------- install, uninstall
 
 pub fn install(owner: &str, version: &str) -> Result<()> {
@@ -107,6 +114,9 @@ fn put_in_place(owner: &str, version: &str) -> Result<()> {
         Program::Package(exe) => unit(exe, false),
         Program::AppImage(file) => {
             copy_appimage(file, &copy)?;
+            if !only_root_can_change(&copy) {
+                return Err(failed(format!("{BASE} is not safe from changes")));
+            }
             unit(&copy, true)
         }
     };
@@ -197,6 +207,7 @@ WantedBy=graphical.target
     )
 }
 
+/// Takes over the contents only: no setuid bit, write rights or owner of the user's file.
 fn copy_appimage(from: &Path, to: &Path) -> Result<()> {
     let new = to.with_extension("new");
     let _ = std::fs::remove_file(&new);
@@ -205,9 +216,10 @@ fn copy_appimage(from: &Path, to: &Path) -> Result<()> {
         let mut target = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(0o755)
+            .mode(0o700)
             .open(&new)?;
         std::io::copy(&mut source, &mut target)?;
+        target.set_permissions(std::fs::Permissions::from_mode(0o755))?;
         target.sync_all()?;
         drop(target);
         std::fs::rename(&new, to)
@@ -301,10 +313,6 @@ fn outcome(code: Option<i32>, stdout: &str, stderr: &str) -> Result<()> {
 }
 
 // ------------------------------------------------------------------------------------------------- notes
-
-pub fn running() -> bool {
-    true
-}
 
 pub fn notes() -> Vec<Note> {
     let mut notes = vec![];
@@ -633,7 +641,9 @@ pub fn run_service() -> Result<()> {
             if host.is_none() && Instant::now() >= next {
                 if stamp(&exe) != started_as {
                     tracing::info!("the app was updated, starting again");
-                    return Ok(());
+                    // In place: seen from the app, the service is there all the time.
+                    let e = Command::new(&exe).arg(crate::SERVICE_ARG).exec();
+                    return Err(Error::Io(exe.display().to_string(), e));
                 }
                 match screen_of(greeter) {
                     Some(screen) => {
@@ -782,6 +792,21 @@ mod tests {
         let copy = unit(Path::new("/var/lib/x/100%.AppImage"), true);
         assert!(copy.contains("100%%.AppImage"));
         assert!(copy.contains("\nEnvironment=APPIMAGE_EXTRACT_AND_RUN=1\nRestart=always\n"));
+    }
+
+    #[test]
+    fn the_copy_of_an_appimage_has_its_own_rights() {
+        let dir = tree(&[("app", "contents")]);
+        let (from, to) = (dir.path().join("app"), dir.path().join("copy"));
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().mode() & 0o7777;
+        let set = |mode| std::fs::set_permissions(&from, std::fs::Permissions::from_mode(mode));
+        set(0o6777).unwrap();
+        assert_eq!(mode(&from), 0o6777);
+        copy_appimage(&from, &to).unwrap();
+        assert_eq!(mode(&to), 0o755);
+        assert_eq!(std::fs::read(&to).unwrap(), b"contents");
+        std::os::unix::fs::symlink(&from, dir.path().join("link")).unwrap();
+        assert!(copy_appimage(&dir.path().join("link"), &to).is_err());
     }
 
     #[test]
