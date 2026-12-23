@@ -57,6 +57,7 @@ struct Shared {
 /// Longest wait for a session to be created and tested, and for any other call.
 const OPEN_LIMIT: Duration = Duration::from_secs(5);
 const CALL_LIMIT: Duration = Duration::from_secs(2);
+const LATE_OUTPUT: Duration = Duration::from_millis(500);
 /// How long `open_encoder` skips VideoToolbox after a call missed its deadline.
 const REST: Duration = Duration::from_secs(600);
 
@@ -702,6 +703,13 @@ impl Core {
                 unsafe { s.session.complete_frames(pts) };
             }
             out = self.shared.out.lock();
+            // A busy Mac hands it over later still. On a still screen no other call would fetch it.
+            let deadline = Instant::now() + LATE_OUTPUT;
+            while out.len() < self.pending {
+                if self.shared.cond.wait_until(&mut out, deadline).timed_out() {
+                    break;
+                }
+            }
         }
         let res = out.pop_front();
         drop(out);
