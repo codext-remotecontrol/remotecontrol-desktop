@@ -1,0 +1,5 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": { "modules": ["RemoteEngineModule"] },
+  "android": { "modules": ["de.codext.remotecontrol.engine.RemoteEngineModule"] }
+}

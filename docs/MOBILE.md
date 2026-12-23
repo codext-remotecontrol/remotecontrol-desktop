@@ -1,0 +1,62 @@
+# Phone apps (iOS, iPadOS, Android)
+
+`apps/mobile` is one Expo app for iPhone, iPad and Android. It views and controls computers that run RemoteControl;
+it never shares the phone's own screen.
+
+```
+apps/mobile/src                         screens and controls (React Native, expo-router)
+apps/mobile/modules/remote-engine       Expo module: types.ts, src/engine.ts and src/RemoteScreen.tsx are the contract
+  ios/       Swift: decode (VideoToolbox), draw, touch, keyboards, sound
+  android/   Kotlin: decode (MediaCodec), draw, touch, keyboards, sound
+crates/rc-mobile                        rc-engine's viewer for phones: C API (include/rc_mobile.h) and JNI
+crates/rc-engine                        the same viewer engine as on the desktop
+```
+
+## What never touches JavaScript
+
+Video, pointer, touch, scrolling, typing and sound go straight between the engine and the native view. React draws the
+controls around the picture and gets session events (status, host, stats, files, chat). So a busy JavaScript thread
+never delays the picture or a click.
+
+* **Video**: the engine hands over H.264 (Annex B) access units on its own threads; the view decodes in hardware and
+  shows each picture as soon as it is ready, without a playout buffer. After a decode error, a lost surface or a return
+  from the background the view asks for a key frame (`{"t":"keyframe"}`).
+* **Pointer**: drawn by the view at once, before the computer answers. The computer's `cursor` events correct it only
+  while the person is not moving it.
+* **Sound**: the engine decodes Opus to 48 kHz stereo; the view plays it with about 60 ms of buffer.
+
+## Touch
+
+| | Touch mode | Trackpad mode |
+|---|---|---|
+| Tap | click there | click at the pointer |
+| Two-finger tap | right click there | right click at the pointer |
+| Long press | right click there; keep holding and move: drag | - |
+| Double tap, hold and move | - | drag |
+| One finger moves | moves the picture while zoomed in, else drags the pointer | moves the pointer |
+| Two fingers move | scroll, with momentum | scroll, with momentum |
+| Pinch | zoom, 1x to 8x | zoom; the picture follows the pointer |
+| Three-finger tap | show or hide the controls | same |
+
+A mouse, a trackpad, an Apple Pencil and a hardware keyboard work as on a computer: hover moves the pointer, all
+buttons and wheels are passed on, keys go as positions (`KeyboardEvent.code`).
+
+## Connect links
+
+`https://codext.de/remotecontrol/connect#id=123456789&pw=ab12cd` and `remotecontrol://connect?id=...&pw=...`. The first is
+what the computer shows as a QR code: the part after `#` never reaches a server. Scanned inside the app it connects at
+once; opened from outside it fills in the connect sheet and waits for a tap.
+
+`&relay=wss%3A%2F%2F...` names the computer's own relay; without it the link means the Codext Relay. If a link would move a
+computer the phone already knows to another relay, the app asks first.
+
+## Build
+
+```
+cd apps/mobile
+bun install
+scripts/build-engine.sh ios        # or android; needs Rust, Xcode or the Android NDK
+bunx expo prebuild -p ios && bunx expo run:ios
+```
+
+`rc-cli host --synthetic --password test1234` is a host with a moving test pattern (real H.264, no input injected).

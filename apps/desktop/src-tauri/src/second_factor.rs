@@ -9,16 +9,21 @@ use rc_engine::totp;
 use crate::backend::{BackendError, BackendResult};
 use crate::types::SecondFactorSetup;
 
-/// A new secret and how to show it. `account` labels the entry in the app.
-pub fn setup(account: &str) -> BackendResult<(Vec<u8>, SecondFactorSetup)> {
-    let secret = totp::generate_secret();
-    let uri = totp::uri(&secret, account);
-    let qr_svg = QrCode::new(uri.as_bytes())
+/// A QR code as an SVG document.
+pub fn qr_svg(text: &str) -> BackendResult<String> {
+    Ok(QrCode::new(text.as_bytes())
         .map_err(|e| BackendError::internal(format!("QR code: {e}")))?
         .render::<svg::Color>()
         .min_dimensions(220, 220)
         .quiet_zone(true)
-        .build();
+        .build())
+}
+
+/// A new secret and how to show it. `account` labels the entry in the app.
+pub fn setup(account: &str) -> BackendResult<(Vec<u8>, SecondFactorSetup)> {
+    let secret = totp::generate_secret();
+    let uri = totp::uri(&secret, account);
+    let qr_svg = qr_svg(&uri)?;
     let base32 = totp::encode_secret(&secret);
     let grouped = base32
         .as_bytes()

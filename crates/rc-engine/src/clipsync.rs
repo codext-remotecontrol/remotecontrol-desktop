@@ -5,7 +5,7 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 use rc_proto::msg::{ClipboardData, Msg};
@@ -28,14 +28,14 @@ fn fingerprint(d: &ClipboardData) -> u64 {
     h.finish()
 }
 
-fn kind(d: &ClipboardData) -> ClipboardKind {
+pub(crate) fn kind(d: &ClipboardData) -> ClipboardKind {
     match d {
         ClipboardData::Text(_) => ClipboardKind::Text,
         ClipboardData::Image(_) => ClipboardKind::Image,
     }
 }
 
-fn fits(d: &ClipboardData) -> bool {
+pub(crate) fn fits(d: &ClipboardData) -> bool {
     match d {
         ClipboardData::Text(t) => !t.is_empty() && t.len() <= MAX_TEXT,
         ClipboardData::Image(png) => !png.is_empty() && png.len() <= MAX_IMAGE,
@@ -56,6 +56,9 @@ pub(crate) struct ClipSync {
     /// Content from the peer waiting to be written.
     remote: Mutex<Option<ClipboardData>>,
     wake: Condvar,
+    /// Content from the peer is not on the clipboard yet.
+    writing: AtomicBool,
+    written: Condvar,
     enabled: AtomicBool,
     stop: AtomicBool,
 }
@@ -67,6 +70,8 @@ impl ClipSync {
             seen: Mutex::new(Seen::default()),
             remote: Mutex::new(None),
             wake: Condvar::new(),
+            writing: AtomicBool::new(false),
+            written: Condvar::new(),
             enabled: AtomicBool::new(enabled),
             stop: AtomicBool::new(false),
         })
@@ -83,6 +88,7 @@ impl ClipSync {
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
         self.wake.notify_all();
+        self.written.notify_all();
     }
 
     /// Queues content from the peer; it replaces older content that was not written yet.
@@ -90,8 +96,24 @@ impl ClipSync {
         if !self.enabled() || !fits(&data) {
             return;
         }
-        *self.remote.lock() = Some(data);
+        let mut remote = self.remote.lock();
+        *remote = Some(data);
+        self.writing.store(true, Ordering::Relaxed);
         self.wake.notify_all();
+    }
+
+    /// Keys pressed after the peer sent its clipboard may paste it, so they wait until it is there.
+    pub fn wait_written(&self, at_most: Duration) {
+        if !self.writing.load(Ordering::Relaxed) {
+            return;
+        }
+        let until = Instant::now() + at_most;
+        let mut remote = self.remote.lock();
+        while self.writing.load(Ordering::Relaxed) && !self.stop.load(Ordering::Relaxed) {
+            if self.written.wait_until(&mut remote, until).timed_out() {
+                return;
+            }
+        }
     }
 
     fn read(&self) -> Option<ClipboardData> {
@@ -129,7 +151,13 @@ impl ClipSync {
                         return;
                     }
                     if let Some(data) = remote {
-                        if me.write(&data) {
+                        let ok = me.write(&data);
+                        {
+                            let remote = me.remote.lock();
+                            me.writing.store(remote.is_some(), Ordering::Relaxed);
+                            me.written.notify_all();
+                        }
+                        if ok {
                             on_received(kind(&data));
                         }
                         continue;

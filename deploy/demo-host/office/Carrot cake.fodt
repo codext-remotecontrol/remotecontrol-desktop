@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2" office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
+<office:font-face-decls><style:font-face style:name="Inter" svg:font-family="Inter"/></office:font-face-decls>
+<office:automatic-styles><style:style style:name="T" style:family="paragraph"><style:paragraph-properties fo:margin-bottom="0.3cm"/><style:text-properties style:font-name="Inter" fo:font-size="26pt" fo:font-weight="bold" fo:color="#24506b"/></style:style>
+<style:style style:name="H" style:family="paragraph"><style:paragraph-properties fo:margin-top="0.5cm" fo:margin-bottom="0.2cm"/><style:text-properties style:font-name="Inter" fo:font-size="15pt" fo:font-weight="bold" fo:color="#2f7f9e"/></style:style>
+<style:style style:name="P" style:family="paragraph"><style:paragraph-properties fo:margin-bottom="0.15cm" fo:line-height="130%"/><style:text-properties style:font-name="Inter" fo:font-size="12pt"/></style:style></office:automatic-styles>
+<office:body><office:text>
+<text:p text:style-name="T">Carrot cake</text:p>
+<text:p text:style-name="P">For 12 slices. Ready in about 75 minutes.</text:p>
+<text:p text:style-name="H">Ingredients</text:p>
+<text:p text:style-name="P">•  300 g carrots, finely grated</text:p>
+<text:p text:style-name="P">•  4 eggs</text:p>
+<text:p text:style-name="P">•  200 g sugar</text:p>
+<text:p text:style-name="P">•  200 ml sunflower oil</text:p>
+<text:p text:style-name="P">•  250 g flour</text:p>
+<text:p text:style-name="P">•  100 g chopped walnuts</text:p>
+<text:p text:style-name="P">•  2 teaspoons baking powder</text:p>
+<text:p text:style-name="P">•  1 teaspoon cinnamon, a pinch of salt</text:p>
+<text:p text:style-name="H">Steps</text:p>
+<text:p text:style-name="P">1.  Heat the oven to 180 °C and grease a 24 cm tin.</text:p>
+<text:p text:style-name="P">2.  Beat the eggs and the sugar until pale, then stir in the oil.</text:p>
+<text:p text:style-name="P">3.  Fold in the flour, baking powder, cinnamon, salt, walnuts and carrots.</text:p>
+<text:p text:style-name="P">4.  Bake for 45 to 50 minutes and let the cake cool down in the tin.</text:p>
+<text:p text:style-name="P">5.  For the icing, mix 200 g cream cheese with 60 g icing sugar and a little lemon juice.</text:p>
+</office:text></office:body></office:document>

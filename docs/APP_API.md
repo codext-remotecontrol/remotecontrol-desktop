@@ -144,6 +144,7 @@ type FileTransfer = {
 | `request_permission` | `{ kind: 'screenRecording' \| 'accessibility' }` | - |
 | `open_permission_settings` | `{ kind }` | - |
 | `copy_text` | `{ text: string }` | - |
+| `qr_code` | `{ text: string }` | `string` (SVG document; the "Connect a phone" dialog) |
 | `second_factor_setup` | - | `{ secret: string; uri: string; qrSvg: string }` (new secret, not active yet; `secret` is base32 in groups of 4, `uri` is `otpauth://totp/...`) |
 | `second_factor_enable` | `{ code: string }` | - (activates the secret from the last setup when the code is right, else `invalid-argument`) |
 | `second_factor_disable` | - | - |

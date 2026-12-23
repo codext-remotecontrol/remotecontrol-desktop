@@ -4,21 +4,27 @@
 //! of the content elsewhere. Our own writes don't count as changes, so a value received from the peer is not echoed
 //! back.
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use std::borrow::Cow;
 
 pub use rc_proto::msg::ClipboardData;
 
 use crate::{MediaError, Result};
 
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub use crate::mobile::Clipboard;
+
 fn err(e: impl Into<anyhow::Error>) -> MediaError {
     MediaError::Other(e.into())
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub struct Clipboard {
     cb: arboard::Clipboard,
     last: Option<u64>,
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 impl Clipboard {
     pub fn new() -> Result<Self> {
         let cb = arboard::Clipboard::new().map_err(err)?;

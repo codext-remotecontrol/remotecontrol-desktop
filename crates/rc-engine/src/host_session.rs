@@ -68,13 +68,16 @@ enum InputCmd {
     SecureAttention,
 }
 
+/// How long a key waits for the viewer's clipboard, a large picture takes a moment to decode.
+const PASTE_WAIT: Duration = Duration::from_secs(2);
+
 /// Input injection on its own thread so slow OS calls never block the session.
 struct InputWorker {
     tx: std::sync::mpsc::Sender<InputCmd>,
 }
 
 impl InputWorker {
-    fn spawn(platform: &Platform, shared: Arc<Shared>) -> Self {
+    fn spawn(platform: &Platform, shared: Arc<Shared>, clip: Arc<ClipSync>) -> Self {
         let (tx, rx) = std::sync::mpsc::channel::<InputCmd>();
         let open = platform.open_injector.clone();
         let r = std::thread::Builder::new()
@@ -97,7 +100,10 @@ impl InputWorker {
                         },
                         InputCmd::Button(b, down) => inj.mouse_button(b, down),
                         InputCmd::Wheel(dx, dy) => inj.wheel(dx, dy),
-                        InputCmd::Key(code, down) => inj.key(&code, down),
+                        InputCmd::Key(code, down) => {
+                            clip.wait_written(PASTE_WAIT);
+                            inj.key(&code, down)
+                        }
                         InputCmd::Text(t) => inj.text(&t),
                         InputCmd::ReleaseAll => inj.release_all(),
                         InputCmd::SecureAttention => inj.secure_attention(),
@@ -309,9 +315,9 @@ pub(crate) async fn run(
     let mut audio_wanted = false;
     let mut audio: Option<crate::audio::AudioStream> = None;
     spawn_cursor(&platform, outbox.clone(), shared.clone());
-    let input = InputWorker::spawn(&platform, shared.clone());
     let clip = ClipSync::new(platform.clipboard.clone(), info.permissions.clipboard);
     clip.spawn(outbox.clone(), |_| {}, |_| {});
+    let input = InputWorker::spawn(&platform, shared.clone(), clip.clone());
     let mut files = {
         let inner = inner.clone();
         let sid = sid.clone();

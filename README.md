@@ -36,6 +36,15 @@ signed build provenance attestation (`gh attestation verify <file> -R codext-rem
 The app updates itself. Linux: X11 sessions are fully supported; on Wayland, log in with an X11 session to share
 your screen.
 
+### On the phone
+
+The app for iPhone, iPad and Android controls the same computers: choose "Connect a phone" next to your ID and scan the
+code, or enter ID and password. It lives in [apps/mobile](apps/mobile) ([how it is built](docs/MOBILE.md)).
+
+<p align="center">
+  <img src="docs/screenshots/phone-app.jpg" width="720" alt="The phone app: the list of computers, a session, the keyboard with the computer's keys, and its files">
+</p>
+
 ## How it works
 
 1. On the computer that needs help: open RemoteControl and share its 9-digit ID and one-time password.

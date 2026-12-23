@@ -33,5 +33,6 @@ pub use platform::{
     ClipboardAccess, MemoryClipboard, Platform, PowerAction, SYNTHETIC_MACS, SyntheticFrameInfo,
     SyntheticHandles, SyntheticOptions, synthetic_frame_info,
 };
+pub use rc_proto::msg::ClipboardData;
 pub use relay::{PresenceInfo, RelayCheck};
 pub use viewer::{EventSink, VideoSink, ViewerOptions, ViewerSession};

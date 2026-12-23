@@ -1,0 +1,7 @@
+[user]
+pinned=/usr/share/applications/thunar.desktop;/usr/share/applications/org.xfce.mousepad.desktop;/usr/share/applications/libreoffice-calc.desktop;/usr/share/applications/libreoffice-writer.desktop;/usr/share/applications/com.github.maoschanz.drawing.desktop;/usr/share/applications/org.gnome.Calculator.desktop;/usr/share/applications/xfce4-terminal.desktop;
+forceIconSize=true
+iconSize=46
+showPreviews=false
+showWindowCount=false
+noWindowsListIfSingle=true

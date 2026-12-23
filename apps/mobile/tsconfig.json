@@ -1,0 +1,10 @@
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true,
+    "types": ["bun"],
+    "noUncheckedIndexedAccess": true,
+    "paths": { "@/*": ["./src/*"], "@/engine": ["./modules/remote-engine"], "@/engine/types": ["./modules/remote-engine/types"] }
+  },
+  "include": ["**/*.ts", "**/*.tsx", ".expo/types/**/*.ts", "expo-env.d.ts"]
+}

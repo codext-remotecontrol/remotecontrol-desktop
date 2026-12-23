@@ -213,6 +213,7 @@ pub fn run() {
             commands::host_session_update,
             commands::host_session_disconnect,
             commands::host_chat,
+            commands::qr_code,
             commands::second_factor_setup,
             commands::second_factor_enable,
             commands::second_factor_disable,

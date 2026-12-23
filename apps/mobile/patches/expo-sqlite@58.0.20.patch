@@ -1,0 +1,14 @@
+diff --git a/build/SQLiteDatabase.js b/build/SQLiteDatabase.js
+index 95045b9678438c81ec39df8ad60b0ade385b50fd..6a6e69e3e56e0d774b5383daf27c99c99666ea96 100644
+--- a/build/SQLiteDatabase.js
++++ b/build/SQLiteDatabase.js
+@@ -413,7 +413,8 @@ import { createDatabasePath } from './pathUtils';
+  */ export const defaultDatabaseDirectory = ExpoSQLite.defaultDatabaseDirectory;
+ /**
+  * The pre-bundled SQLite extensions.
+- */ export const bundledExtensions = ExpoSQLite.bundledExtensions;
++ */ // Patched: asking iOS for the extension we don't use takes half a second of every start.
++export const bundledExtensions = {};
+ /**
+  * Open a database.
+  *

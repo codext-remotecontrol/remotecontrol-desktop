@@ -1,0 +1,30 @@
+# Run from the repository root:
+#   RC_PASSWORD=... docker compose --project-directory . -f deploy/demo-host/docker-compose.yml up -d --build
+services:
+  demo:
+    build:
+      context: .
+      dockerfile: deploy/demo-host/Dockerfile
+    hostname: demo-computer
+    restart: always
+    environment:
+      RC_PASSWORD: ${RC_PASSWORD} # the entrypoint refuses to start without it
+    volumes:
+      - identity:/data # id and key: keep it, or the id changes
+    read_only: true
+    tmpfs:
+      - /run:mode=755,size=16m,nosuid,nodev,noexec
+      - /tmp:mode=1777,size=128m,nosuid,nodev,noexec
+      - /home/demo:mode=700,size=256m,nosuid,nodev,noexec
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    # For the entrypoint only: net_admin and setpcap go once the firewall stands, the desktop's user gets none.
+    cap_add: [NET_ADMIN, SETPCAP, SETUID, SETGID, KILL, CHOWN, DAC_OVERRIDE, FOWNER, IPC_OWNER]
+    cpus: 2
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    pids_limit: 256
+    stop_grace_period: 15s
+volumes:
+  identity:

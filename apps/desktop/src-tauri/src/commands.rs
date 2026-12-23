@@ -289,6 +289,11 @@ pub async fn host_chat(backend: Backends<'_>, session_id: String, text: String) 
 }
 
 #[tauri::command]
+pub fn qr_code(text: String) -> Result<String> {
+    crate::second_factor::qr_svg(&text)
+}
+
+#[tauri::command]
 pub async fn second_factor_setup(backend: Backends<'_>) -> Result<SecondFactorSetup> {
     refuse_while_shared(&**backend).await?;
     backend.second_factor_setup().await

@@ -1,0 +1,7 @@
+/* Room around the text in the editor and the terminal; dark labels on the light wallpaper. */
+textview { padding: 16px 20px; background-color: #ffffff; }
+vte-terminal { padding: 8px 12px; }
+XfdesktopIconView.view { color: #1f3a4d; text-shadow: 0 1px 2px rgba(255, 255, 255, .7); }
+XfdesktopIconView.view:selected { color: #ffffff; text-shadow: none; }
+.xfce4-panel #clock-button { padding: 0 16px; }
+.xfce4-panel #whiskermenu-button { padding: 0 14px; }

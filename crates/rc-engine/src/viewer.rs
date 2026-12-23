@@ -11,14 +11,14 @@ use base64::engine::general_purpose::STANDARD as B64;
 use parking_lot::Mutex;
 use rc_proto::cipher::Role;
 use rc_proto::handshake::{HandshakeError, PeerInfo};
-use rc_proto::msg::{FileDest, Msg, Permissions, feature};
+use rc_proto::msg::{ClipboardData, FileDest, Msg, Permissions, feature};
 use rc_proto::relay::ServerMsg;
 use rc_proto::{ViewerHandshake, relay::close};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::api::*;
 use crate::channel::{self, ChannelEvent, ChannelEvents, ChannelHandle, CloseCause, Outbox};
-use crate::clipsync::ClipSync;
+use crate::clipsync::{self, ClipSync};
 use crate::files::{self, Files};
 use crate::host_session::HANDOVER;
 use crate::identity::{Identity, KnownHosts, display_name};
@@ -112,6 +112,8 @@ enum ViewerCmd {
     Command(SessionCommand),
     RetryWithPassword(String),
     AcceptHostKey,
+    /// The answer: whether it left for the host.
+    Clipboard(ClipboardData, oneshot::Sender<bool>),
     Attached,
     KillDirect,
 }
@@ -375,6 +377,14 @@ impl ViewerSession {
     /// `session_input`: one batch per animation frame.
     pub fn input(&self, events: Vec<InputEvent>) {
         let _ = self.inner.cmd.send(ViewerCmd::Input(events));
+    }
+
+    /// Puts this on the host's clipboard, also without clipboard sync. Resolves to false when it can't: not connected,
+    /// not allowed or too large. Keys sent after that arrive after it.
+    pub fn send_clipboard(&self, data: ClipboardData) -> oneshot::Receiver<bool> {
+        let (tx, rx) = oneshot::channel();
+        let _ = self.inner.cmd.send(ViewerCmd::Clipboard(data, tx));
+        rx
     }
 
     /// `session_command`. Recording starts and stops in any state, also while reconnecting.
@@ -1633,6 +1643,16 @@ impl Live {
                 }
             }
             ViewerCmd::KillDirect => self.channel.kill_direct(),
+            ViewerCmd::Clipboard(data, sent) => {
+                let ok = self.permissions.clipboard && clipsync::fits(&data);
+                let kind = clipsync::kind(&data);
+                let ok = ok && self.outbox.send(Msg::Clipboard(data)).await;
+                if ok {
+                    let direction = ClipboardDirection::Sent;
+                    self.me.emit(SessionEvent::Clipboard { direction, kind });
+                }
+                let _ = sent.send(ok);
+            }
             ViewerCmd::RetryWithPassword(_) | ViewerCmd::AcceptHostKey => {}
             ViewerCmd::Command(cmd) => return self.command(cmd).await,
         }

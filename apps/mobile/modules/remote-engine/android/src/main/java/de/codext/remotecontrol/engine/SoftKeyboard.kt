@@ -1,0 +1,195 @@
+package de.codext.remotecontrol.engine
+
+import android.content.Context
+import android.icu.text.BreakIterator
+import android.provider.Settings
+import android.text.InputType
+import android.view.KeyEvent
+import android.view.View
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+
+/** The on-screen keyboard. What it types goes to the computer letter by letter, also while it composes a word. */
+internal class SoftKeyboard(private val view: View, private val input: InputSender, private val onClosed: () -> Unit) {
+  private val manager = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+
+  var wanted = false
+    private set
+  private var seen = false
+  private var connection: Connection? = null
+  private val giveUp = Runnable { if (!seen) closed() }
+
+  fun setWanted(on: Boolean) {
+    if (on == wanted) return
+    wanted = on
+    if (on) {
+      show()
+    } else {
+      manager.hideSoftInputFromWindow(view.windowToken, 0)
+      manager.restartInput(view)
+    }
+  }
+
+  private fun show() {
+    seen = false
+    view.requestFocus()
+    manager.restartInput(view)
+    view.post { if (wanted) manager.showSoftInput(view, 0) }
+    // With a real keyboard attached the system may keep the on-screen one hidden.
+    view.removeCallbacks(giveUp)
+    view.postDelayed(giveUp, APPEAR_MS)
+  }
+
+  fun onInsets() {
+    if (!wanted) return
+    val visible = ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) ?: return
+    if (visible) seen = true else if (seen) closed()
+  }
+
+  /** The system hides the keyboard while the app is away. */
+  fun onWindowFocus() {
+    if (wanted) show()
+  }
+
+  fun onFocusLost() {
+    if (wanted && view.hasWindowFocus()) closed()
+  }
+
+  private fun closed() {
+    if (!wanted || !view.hasWindowFocus()) return
+    wanted = false
+    onClosed()
+  }
+
+  /** Something else than typing may have moved the cursor on the computer: a correction would delete other text there. */
+  fun endWord() {
+    connection?.endWord()
+  }
+
+  fun connect(info: EditorInfo): InputConnection? {
+    if (!wanted) return null
+    info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+    // Others go on correcting words, which ruins commands, unless they take it for a password. Google's keyboard
+    // listens, and as a password field it would hide its emoji and voice keys.
+    if (!usesGoogleKeyboard()) info.inputType = info.inputType or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+    info.imeOptions = EditorInfo.IME_ACTION_NONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+      EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+    info.initialSelStart = 0
+    info.initialSelEnd = 0
+    return Connection().also { connection = it }
+  }
+
+  private fun usesGoogleKeyboard() =
+    Settings.Secure.getString(view.context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+      ?.startsWith("com.google.android.inputmethod.latin/") == true
+
+  /**
+   * To the keyboard this is a field that holds only the word being composed. A change of that word reaches the
+   * computer as backspaces and the new ending, so autocorrection and gliding work and nothing arrives twice.
+   */
+  private inner class Connection : BaseInputConnection(view, true) {
+    private var composing = ""
+
+    override fun setComposingText(text: CharSequence, newCursorPosition: Int): Boolean {
+      super.setComposingText(text, newCursorPosition)
+      replaceComposing(text.toString())
+      return true
+    }
+
+    override fun commitText(text: CharSequence, newCursorPosition: Int): Boolean {
+      super.commitText(text, newCursorPosition)
+      replaceComposing(text.toString())
+      endComposing()
+      return true
+    }
+
+    override fun finishComposingText(): Boolean {
+      super.finishComposingText()
+      endComposing()
+      return true
+    }
+
+    override fun closeConnection() {
+      endComposing()
+      super.closeConnection()
+    }
+
+    override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+      repeat(beforeLength) { input.tapKey("Backspace") }
+      repeat(afterLength) { input.tapKey("Delete") }
+      return true
+    }
+
+    override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int) =
+      deleteSurroundingText(beforeLength, afterLength)
+
+    override fun performEditorAction(actionCode: Int): Boolean {
+      input.tapKey("Enter")
+      return true
+    }
+
+    @Suppress("DEPRECATION")
+    override fun sendKeyEvent(event: KeyEvent): Boolean {
+      val down = event.action == KeyEvent.ACTION_DOWN
+      if (event.action == KeyEvent.ACTION_MULTIPLE) {
+        event.characters?.let(input::text)
+      } else if (event.keyCode == KeyEvent.KEYCODE_DEL) {
+        if (down) backspace()
+      } else if (event.unicodeChar and Character.MIN_SUPPLEMENTARY_CODE_POINT.inv() >= ' '.code) {
+        // A character, not a position: on the computer's keyboard it may sit elsewhere.
+        if (down) input.text(String(Character.toChars(event.unicodeChar)))
+      } else {
+        input.key(domCode(event) ?: return super.sendKeyEvent(event), down)
+      }
+      return true
+    }
+
+    private fun backspace() {
+      input.tapKey("Backspace")
+      if (composing.isEmpty()) return
+      composing = composing.substring(0, boundaries(composing).preceding(composing.length))
+      super.setComposingText(composing, 1)
+    }
+
+    private fun replaceComposing(text: String) {
+      val kept = commonStart(composing, text)
+      val removed = composing.substring(kept)
+      if (removed.isNotEmpty()) {
+        val ends = boundaries(removed)
+        while (ends.next() != BreakIterator.DONE) input.tapKey("Backspace", withModifiers = false)
+      }
+      composing = text
+      // The computer got a shortcut instead of a letter, so there is no word to go on with.
+      if (input.text(text.substring(kept))) endWord()
+    }
+
+    fun endWord() {
+      if (composing.isEmpty()) return
+      endComposing()
+      manager.restartInput(view)
+    }
+
+    private fun endComposing() {
+      composing = ""
+      editable?.clear()
+    }
+
+    private fun commonStart(a: String, b: String): Int {
+      val same = a.commonPrefixWith(b).length
+      if (same == a.length || same == 0) return same
+      val ends = boundaries(a)
+      return if (ends.isBoundary(same)) same else ends.preceding(same)
+    }
+
+    /** What a backspace removes at once, such as an emoji of several code points. */
+    private fun boundaries(s: String) = BreakIterator.getCharacterInstance().apply { setText(s) }
+  }
+
+  private companion object {
+    const val APPEAR_MS = 4000L
+  }
+}

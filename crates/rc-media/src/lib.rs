@@ -205,6 +205,12 @@ mod linux;
 #[cfg(target_os = "linux")]
 use linux as platform;
 
+/// Phones only view: they have no backends of their own.
+#[cfg(any(target_os = "ios", target_os = "android"))]
+mod mobile;
+#[cfg(any(target_os = "ios", target_os = "android"))]
+use mobile as platform;
+
 #[cfg(feature = "openh264")]
 pub mod openh264_codec;
 
@@ -234,11 +240,15 @@ pub fn open_encoder(cfg: &EncoderConfig) -> Result<Box<dyn VideoEncoder>> {
 }
 
 pub fn open_decoder() -> Result<Box<dyn VideoDecoder>> {
-    #[cfg(feature = "openh264")]
+    // Phones decode in the app; leaving this out keeps OpenH264 out of the app binary.
+    #[cfg(all(
+        feature = "openh264",
+        not(any(target_os = "ios", target_os = "android"))
+    ))]
     {
         Ok(Box::new(openh264_codec::OpenH264Decoder::new()?))
     }
-    #[cfg(not(feature = "openh264"))]
+    #[cfg(any(not(feature = "openh264"), target_os = "ios", target_os = "android"))]
     {
         Err(MediaError::Unsupported("software decoder"))
     }
@@ -284,9 +294,10 @@ pub fn device_name() -> String {
 }
 
 /// Raises the calling thread's priority for latency-critical video work (capture, encoding, decoding), so other
-/// busy processes delay frames less: user-interactive QoS on macOS, above normal on Windows, unchanged on Linux.
+/// busy processes delay frames less: user-interactive QoS on macOS and iOS, above normal on Windows, display priority
+/// on Android, unchanged on Linux.
 pub fn prioritize_current_thread() {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
         unsafe extern "C" {
@@ -296,7 +307,14 @@ pub fn prioritize_current_thread() {
     }
     #[cfg(target_os = "windows")]
     unsafe {
-        use ::windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
+        use ::windows::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+        };
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
+    #[cfg(target_os = "android")]
+    unsafe {
+        const URGENT_DISPLAY: libc::c_int = -8;
+        libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as _, URGENT_DISPLAY);
     }
 }

@@ -1,0 +1,9 @@
+node_modules/
+.expo/
+expo-env.d.ts
+/ios/
+/android/
+dist/
+modules/remote-engine/ios/RcMobile.xcframework/
+modules/remote-engine/android/src/main/jniLibs/
+modules/remote-engine/android/build/

@@ -1,0 +1,28 @@
+[org/xfce/mousepad/preferences/view]
+use-default-monospace-font=false
+font-name='Inter 13'
+word-wrap=true
+match-braces=false
+show-line-numbers=false
+
+[org/xfce/mousepad/preferences/window]
+statusbar-visible=false
+toolbar-visible=false
+path-in-title=false
+
+[org/gnome/calculator]
+button-mode='basic'
+window-size=(420, 640)
+
+[org/gtk/settings/file-chooser]
+sort-directories-first=true
+
+[com/github/maoschanz/drawing]
+last-version='1.0.2'
+deco-type='hg'
+big-icons=true
+disabled-tools=@as []
+
+[com/github/maoschanz/drawing/tools-options]
+last-size=8
+last-left-rgba=['0.12', '0.45', '0.75', '1.0']
