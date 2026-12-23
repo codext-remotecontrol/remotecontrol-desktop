@@ -89,6 +89,18 @@ const config: ExpoConfig = {
     './plugins/with-release-signing',
     './plugins/without-mlkit',
   ],
+  locales: {
+    de: {
+      ios: {
+        NSCameraUsageDescription: 'Scannen Sie den Code auf Ihrem Computer, um sich mit ihm zu verbinden.',
+        NSFaceIDUsageDescription: 'Entsperren Sie RemoteControl mit Face ID.',
+        NSLocalNetworkUsageDescription:
+          'RemoteControl verbindet sich direkt mit Ihrem Computer, wenn beide im selben Netzwerk sind. So kommt das Bild schneller an.',
+        NSPhotoLibraryAddUsageDescription: 'Sichern Sie Bildschirmfotos Ihres Computers in Fotos.',
+        NSPhotoLibraryUsageDescription: 'Wählen Sie Fotos aus, die Sie an Ihren Computer senden möchten.',
+      },
+    },
+  },
   experiments: { typedRoutes: true, reactCompiler: true },
 }
 
