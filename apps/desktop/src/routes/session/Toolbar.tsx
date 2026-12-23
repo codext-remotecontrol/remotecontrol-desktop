@@ -636,10 +636,8 @@ function RestartDialog({
           <AlertDialogCancel asChild>
             <Button variant="secondary">{t('common.cancel')}</Button>
           </AlertDialogCancel>
-          <AlertDialogAction asChild>
-            <Button variant="destructive" onClick={onConfirm}>
-              {t('restart.confirm')}
-            </Button>
+          <AlertDialogAction variant="destructive" onClick={onConfirm}>
+            {t('restart.confirm')}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

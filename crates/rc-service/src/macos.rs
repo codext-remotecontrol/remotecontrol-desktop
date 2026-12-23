@@ -327,7 +327,7 @@ pub fn elevate(exe: &Path, args: &[&str], prompt: &str) -> Result<()> {
     }
     let execute: ExecuteFn = unsafe { std::mem::transmute(sym) };
 
-    let text = CString::new(format!("{prompt}\n\n")).unwrap_or_default();
+    let text = CString::new(prompt).unwrap_or_default();
     let env = [AuthItem {
         name: c"prompt".as_ptr(),
         len: text.as_bytes().len(),

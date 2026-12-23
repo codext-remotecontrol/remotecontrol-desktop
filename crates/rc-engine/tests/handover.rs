@@ -40,6 +40,19 @@ async fn the_viewer_follows_a_logout_and_a_login() {
     let mut v = connect(&relay, &app.id, with_password);
     assert!(details(&mut v).await.features.iter().any(|f| f == "lock"));
 
+    v.session.command(SessionCommand::Quality {
+        quality: Quality::Balanced,
+        max_fps: 15,
+    });
+    let h = app.handles.clone();
+    wait_until(T, move || {
+        h.capturers_opened
+            .lock()
+            .last()
+            .is_some_and(|o| o.fps == 15)
+    })
+    .await;
+
     // Switched to the login screen: the app steps back, the other host comes up.
     app.service.set_paused(true);
     wait_status(&mut v, SessionStatus::Switching).await;
@@ -54,6 +67,14 @@ async fn the_viewer_follows_a_logout_and_a_login() {
     let shared = login.service.sessions()[0].permissions;
     assert!(shared.control && !shared.files && !shared.clipboard && !shared.audio);
     next_frame(&mut v).await;
+    let h = login.handles.clone();
+    wait_until(T, move || {
+        h.capturers_opened
+            .lock()
+            .last()
+            .is_some_and(|o| o.fps == 15)
+    })
+    .await;
 
     // Logged in again.
     login.service.hand_over().await;

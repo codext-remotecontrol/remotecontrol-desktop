@@ -126,6 +126,10 @@ struct ViewState {
     stats: Option<SessionEvent>,
     /// The viewer asked for sound (kept across reconnects).
     audio_on: bool,
+    /// What the viewer changed in the session, kept across reconnects.
+    quality: Option<(Quality, u32)>,
+    clipboard_sync: Option<bool>,
+    decode_mode: Option<DecodeMode>,
     audio_config: Option<SessionEvent>,
     /// Lock the host when we end the session.
     lock_on_end: bool,
@@ -290,6 +294,9 @@ impl ViewerSession {
                     reason: None,
                     stats: None,
                     audio_on: false,
+                    quality: None,
+                    clipboard_sync: None,
+                    decode_mode: None,
                     audio_config: None,
                     lock_on_end: false,
                     recording: None,
@@ -568,6 +575,12 @@ async fn run_session(
             None => SessionStatus::Connecting,
         });
         let mut connected = None;
+        {
+            let state = &me.shared.lock().state;
+            (opts.quality, opts.max_fps) = state.quality.unwrap_or((opts.quality, opts.max_fps));
+            opts.clipboard_sync = state.clipboard_sync.unwrap_or(opts.clipboard_sync);
+            opts.decode_mode = state.decode_mode.unwrap_or(opts.decode_mode);
+        }
         let attempt_opts = if otp_used {
             ViewerOptions {
                 password: None,
@@ -1695,6 +1708,7 @@ impl Live {
                 self.outbox.send(Msg::SelectDisplay { id }).await;
             }
             SessionCommand::Quality { quality, max_fps } => {
+                self.me.shared.lock().state.quality = Some((quality, max_fps));
                 self.outbox
                     .send(Msg::SetQuality {
                         quality: quality.into(),
@@ -1705,12 +1719,16 @@ impl Live {
             SessionCommand::Keyframe => {
                 self.outbox.send(Msg::RequestKeyframe).await;
             }
-            SessionCommand::DecodeMode { mode } => self.set_mode(mode).await,
+            SessionCommand::DecodeMode { mode } => {
+                self.me.shared.lock().state.decode_mode = Some(mode);
+                self.set_mode(mode).await;
+            }
             SessionCommand::Audio { enabled } => {
                 self.me.shared.lock().state.audio_on = enabled;
                 self.outbox.send(Msg::SetAudio { enabled }).await;
             }
             SessionCommand::ClipboardSync { enabled } => {
+                self.me.shared.lock().state.clipboard_sync = Some(enabled);
                 self.clip_wanted = enabled;
                 self.clip.set_enabled(enabled && self.permissions.clipboard);
             }

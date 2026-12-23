@@ -192,13 +192,11 @@ export function SecuritySection() {
             <AlertDialogCancel asChild>
               <Button variant="secondary">{t('common.cancel')}</Button>
             </AlertDialogCancel>
-            <AlertDialogAction asChild>
-              <Button
-                variant="destructive"
-                onClick={() => void api.secondFactorDisable().catch((e) => toast(String(e?.message ?? e), 'error'))}
-              >
-                {t('security.twoFactorOff')}
-              </Button>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => void api.secondFactorDisable().catch((e) => toast(String(e?.message ?? e), 'error'))}
+            >
+              {t('security.twoFactorOff')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -216,15 +214,11 @@ export function SecuritySection() {
             <AlertDialogCancel asChild>
               <Button variant="secondary">{t('common.cancel')}</Button>
             </AlertDialogCancel>
-            <AlertDialogAction asChild>
-              <Button
-                variant="destructive"
-                onClick={() =>
-                  void api.setPermanentPassword(null).catch((e) => toast(String(e?.message ?? e), 'error'))
-                }
-              >
-                {t('common.remove')}
-              </Button>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => void api.setPermanentPassword(null).catch((e) => toast(String(e?.message ?? e), 'error'))}
+            >
+              {t('common.remove')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
