@@ -1,0 +1,139 @@
+package de.codext.remotecontrol.engine
+
+import android.content.Context
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import expo.modules.kotlin.Promise
+import expo.modules.kotlin.exception.CodedException
+import expo.modules.kotlin.exception.Exceptions
+import expo.modules.kotlin.modules.Module
+import expo.modules.kotlin.modules.ModuleDefinition
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+private const val SESSION_EVENT = "onSessionEvent"
+
+private class EngineException(message: String) : CodedException("ERR_REMOTE_ENGINE", message, null)
+
+class RemoteEngineModule : Module() {
+  private val context: Context
+    get() = appContext.reactContext?.applicationContext ?: throw Exceptions.ReactContextLost()
+
+  override fun definition() = ModuleDefinition {
+    Name("RemoteEngine")
+    Events(SESSION_EVENT)
+
+    Function("initialize") { options: Map<String, Any?> ->
+      val folder = File(context.noBackupFilesDir, "remotecontrol").apply { mkdirs() }
+      Native.init(JSONObject(options).put("dataDir", folder.path).toString())
+    }
+    Function("fingerprint") { Native.fingerprint().orEmpty() }
+    Function("hostFingerprint") { deviceId: String -> Native.hostFingerprint(deviceId) }
+    Function("forgetHost") { deviceId: String -> Native.forgetHost(deviceId) }
+
+    AsyncFunction("presence") { deviceIds: List<String>, relayUrl: String?, promise: Promise ->
+      Native.presence(relayUrl, JSONArray(deviceIds).toString()) { json ->
+        promise.answer(json) { it.getJSONObject("devices").toMap() }
+      }
+    }
+    AsyncFunction("checkRelay") { url: String, promise: Promise ->
+      Native.checkRelay(url) { json ->
+        val r = JSONObject(json).toMap().filterValues { it != null }.toMutableMap()
+        r.remove("latency_ms")?.let { r["latencyMs"] = it }
+        promise.resolve(r)
+      }
+    }
+    AsyncFunction("wake") { macs: List<String>, promise: Promise ->
+      Native.wake(JSONArray(macs).toString()) { json -> promise.answer(json) { it.getInt("sent") } }
+    }
+
+    Function("connect") { options: Map<String, Any?> ->
+      val o = JSONObject(options.filterValues { it != null })
+      o.pathFromUri("downloadsDir")
+      Sessions.connect(context, o.toString()) { id, event ->
+        sendEvent(SESSION_EVENT, mapOf("session" to id, "event" to event))
+      }?.id ?: throw EngineException("These connection options are not valid")
+    }
+    Function("disconnect") { session: String -> Sessions.disconnect(session) }
+    Function("command") { session: String, command: Map<String, Any?> ->
+      val c = JSONObject(command)
+      when (c.optString("t")) {
+        "send-files" -> c.optJSONArray("paths")?.let { paths ->
+          c.put("paths", JSONArray(List(paths.length()) { pathFromUri(paths.getString(it)) }))
+        }
+        "fetch-file" -> c.pathFromUri("saveDir")
+        "record" -> c.pathFromUri("dir")
+      }
+      if (Sessions[session]?.command(c.toString()) == false) throw EngineException("Not a command: $c")
+    }
+    Function("retryWithPassword") { session: String, password: String -> Sessions[session]?.retry(password) }
+    Function("acceptHostKey") { session: String -> Sessions[session]?.acceptHostKey() }
+    Function("offeredFingerprint") { session: String -> Sessions[session]?.offeredFingerprint() }
+
+    Function("text") { session: String, text: String -> Sessions[session]?.text(text) }
+    Function("tapKey") { session: String, modifiers: Int, code: String -> Sessions[session]?.tapKey(modifiers, code) }
+    Function("keyDown") { session: String, code: String -> Sessions[session]?.key(code, true) }
+    Function("keyUp") { session: String, code: String -> Sessions[session]?.key(code, false) }
+
+    AsyncFunction("sendClipboard") { session: String, options: Map<String, Any?> ->
+      Sessions[session]?.sendClipboard(options["paste"] == true) ?: "empty"
+    }
+    AsyncFunction("snapshot") { session: String, options: Map<String, Any?>, promise: Promise ->
+      val maxWidth = (options["maxWidth"] as? Number)?.toInt() ?: Int.MAX_VALUE
+      Handler(Looper.getMainLooper()).post {
+        val screen = Sessions[session]?.screen
+        if (screen == null) promise.resolve(null) else screen.snapshot(maxWidth, options["format"] == "png", promise::resolve)
+      }
+    }
+
+    OnActivityEntersBackground { Sessions.setInBackground(true) }
+    OnActivityEntersForeground { Sessions.setInBackground(false) }
+    // The JavaScript that knew the handles is gone, for example after a reload.
+    OnDestroy { Sessions.closeAll() }
+
+    // The first view is the one requireNativeView finds without a name.
+    View(RemoteScreenView::class) {
+      Events(
+        "onFirstFrame",
+        "onModifiersUsed",
+        "onKeyboardClosed",
+        "onZoomChange",
+        "onToggleControls",
+        "onInteraction",
+      )
+      Prop("session") { view: RemoteScreenView, id: String -> view.setSession(id) }
+      Prop("pointerMode") { view: RemoteScreenView, mode: String -> view.setTrackpad(mode == "trackpad") }
+      Prop("keyboard") { view: RemoteScreenView, shown: Boolean -> view.setKeyboard(shown) }
+      Prop("modifiers") { view: RemoteScreenView, bits: Int -> view.setModifiers(bits) }
+      Prop("naturalScrolling") { view: RemoteScreenView, on: Boolean -> view.settings.naturalScrolling = on }
+      Prop("pointerSpeed") { view: RemoteScreenView, speed: Float -> view.settings.pointerSpeed = speed }
+      Prop("scrollSpeed") { view: RemoteScreenView, speed: Float -> view.settings.scrollSpeed = speed }
+      Prop("haptics") { view: RemoteScreenView, on: Boolean -> view.settings.haptics = on }
+      Prop("obscured") { view: RemoteScreenView, sides: Map<String, Float> ->
+        view.setObscured(sides["left"] ?: 0f, sides["top"] ?: 0f, sides["right"] ?: 0f, sides["bottom"] ?: 0f)
+      }
+      AsyncFunction("resetZoom") { view: RemoteScreenView -> view.resetZoom() }
+      OnViewDestroys { view: RemoteScreenView -> view.destroy() }
+    }
+
+    View(QrScannerView::class) {
+      Name("QrScannerView")
+      Events("onCode")
+      OnViewDestroys { view: QrScannerView -> view.destroy() }
+    }
+  }
+
+  private fun Promise.answer(json: String, result: (JSONObject) -> Any?) {
+    val answer = JSONObject(json)
+    val error = answer.optString("error")
+    if (error.isEmpty()) resolve(result(answer)) else reject(EngineException(error))
+  }
+
+  private fun JSONObject.pathFromUri(key: String) {
+    if (has(key)) put(key, pathFromUri(getString(key)))
+  }
+
+  private fun pathFromUri(s: String) = if (s.startsWith("file:")) Uri.parse(s).path ?: s else s
+}
