@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 
 /// Where the picture is on the screen: fitted into the free area, zoomed around the fingers, moved with momentum and
-/// rubber bands. Pure geometry; the view draws `current`.
+/// rubber bands. Pure geometry; the view draws `current`. The app has the same rules in src/session/layout.ts.
 struct Viewport {
   /// The picture's top left corner in the view and how many points one of its pixels takes.
   struct Placement: Equatable {
@@ -15,6 +15,8 @@ struct Viewport {
 
   private(set) var picture = CGSize.zero
   private(set) var area = CGRect.zero
+  /// Portrait: the picture sits at the top, so the room below it is one trackpad.
+  private(set) var sitsOnTop = false
   private(set) var current = Placement()
   private(set) var isMoving = false
 
@@ -69,17 +71,19 @@ struct Viewport {
     settle(placement(center: relative ?? CGPoint(x: 0.5, y: 0.5), scale: fit * zoom), animated: false)
   }
 
-  /// Keeps what is in the middle there, and a zoomed picture at its size. `keep` (0...1 of the picture) stays visible.
-  mutating func setArea(_ new: CGRect, keep: CGPoint?, animated: Bool) {
-    guard new != area else { return }
+  /// Keeps what is in the middle there, and a zoomed picture at its size; with `keepsSize` any picture. The point
+  /// `visible` (0...1 of the picture) stays on the screen.
+  mutating func setArea(_ new: CGRect, sitsOnTop: Bool, keepsSize: Bool, visible: CGPoint, animated: Bool) {
+    guard new != area || sitsOnTop != self.sitsOnTop else { return }
     let wasReady = isReady
     let center = wasReady ? center(of: target) : CGPoint(x: 0.5, y: 0.5)
-    let scale = isZoomed ? target.scale : 0
+    let scale = isZoomed || keepsSize ? target.scale : 0
     area = new
+    self.sitsOnTop = sitsOnTop
     guard isReady else { return }
     held = nil
     var to = placement(center: center, scale: scale)
-    if let keep, scale > 0 { to = revealing(keep, in: to) }
+    if scale > 0 { to = revealing(visible, in: to) }
     settle(to, animated: animated && wasReady)
   }
 
@@ -96,12 +100,13 @@ struct Viewport {
         x: area.midX - center.x * picture.width * s, y: area.midY - center.y * picture.height * s, scale: s))
   }
 
-  /// No empty space beside a picture that is larger than the area; a smaller one is centred.
+  /// No empty space beside a picture that is larger than the area; a smaller one is centred, or on top.
   private func inBounds(_ p: Placement) -> Placement {
+    let low = CGPoint(x: area.maxX - picture.width * p.scale, y: area.maxY - picture.height * p.scale)
     // An empty range clamps to its middle.
-    Placement(
-      x: p.x.clamped(area.maxX - picture.width * p.scale, area.minX),
-      y: p.y.clamped(area.maxY - picture.height * p.scale, area.minY), scale: p.scale)
+    return Placement(
+      x: p.x.clamped(low.x, area.minX),
+      y: sitsOnTop && low.y > area.minY ? area.minY : p.y.clamped(low.y, area.minY), scale: p.scale)
   }
 
   /// The nearest placement to rest at, with the point `anchor` standing still while the scale changes.

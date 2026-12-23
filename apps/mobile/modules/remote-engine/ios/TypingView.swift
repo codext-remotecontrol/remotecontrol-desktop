@@ -37,6 +37,7 @@ final class TypingView: UITextView, UITextViewDelegate {
     smartInsertDeleteType = .no
     if #available(iOS 17, *) { inlinePredictionType = .no }
     if #available(iOS 18, *) { writingToolsBehavior = .none }
+    keyboardAppearance = .dark
     inputAssistantItem.leadingBarButtonGroups = []
     inputAssistantItem.trailingBarButtonGroups = []
   }
@@ -82,9 +83,11 @@ final class TypingView: UITextView, UITextViewDelegate {
     if markedTextRange == nil, refill { forget() }
   }
 
-  /// The keyboard's space bar can move the caret, which the computer would not see.
+  /// The keyboard's space bar can move the caret, which the computer would not see. Selections are the keyboard's own:
+  /// it deletes words that way.
   func textViewDidChangeSelection(_: UITextView) {
-    guard markedTextRange == nil, let selected = selectedTextRange, selected.start != endOfDocument else { return }
+    guard markedTextRange == nil, let selected = selectedTextRange, selected.isEmpty, selected.end != endOfDocument
+    else { return }
     selectedTextRange = textRange(from: endOfDocument, to: endOfDocument)
   }
 

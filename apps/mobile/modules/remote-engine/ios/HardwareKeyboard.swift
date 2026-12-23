@@ -31,20 +31,6 @@ final class HardwareKeyboard {
     return !codes.isEmpty
   }
 
-  /// A shortcut that iOS delivers as a command instead of as key presses.
-  func tap(_ code: String, _ flags: UIKeyModifierFlags) {
-    guard !pressed.contains(code) else { return }
-    let held = [
-      (UIKeyModifierFlags.control, "Control"), (.alternate, "Alt"), (.shift, "Shift"), (.command, "Meta"),
-    ].filter { flag, name in
-      flags.contains(flag) && !pressed.contains(name + "Left") && !pressed.contains(name + "Right")
-    }.map { $0.1 + "Left" }
-    for m in held { send(m, true) }
-    send(code, true)
-    send(code, false)
-    for m in held.reversed() { send(m, false) }
-  }
-
   /// Forgets everything without telling the computer; the caller releases all keys there.
   func reset() {
     pressed = []

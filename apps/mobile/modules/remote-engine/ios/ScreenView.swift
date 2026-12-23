@@ -66,6 +66,7 @@ final class ScreenView: ExpoView {
   private var steppedAt: CFTimeInterval = 0
   private var pictureShown = false
   private var renderedWidth: CGFloat = 0
+  private var keyboardEdge: CGFloat = 0
   private var reportedZoom: (scale: CGFloat, at: CFTimeInterval) = (1, 0)
   private var devices: PointingDevices?
 
@@ -94,6 +95,7 @@ final class ScreenView: ExpoView {
     super.willMove(toWindow: window)
     if window == nil {
       letGo()
+      EdgeGestures.release(self)
       link?.invalidate()
       link = nil
     }
@@ -102,6 +104,7 @@ final class ScreenView: ExpoView {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     guard window != nil else { return }
+    EdgeGestures.claim(for: self)
     updateFocus()
     wake()
   }
@@ -193,8 +196,13 @@ final class ScreenView: ExpoView {
   private func layOut(animated: Bool) {
     let area = bounds.inset(by: obscured)
     guard area.width > 0, area.height > 0 else { return }
-    let visible = pointerMode == .trackpad || CACurrentMediaTime() - pointerMovedAt < 60
-    viewport.setArea(area, keep: visible ? pointer : nil, animated: animated && window != nil)
+    let landscape = bounds.width > bounds.height
+    // A keyboard leaves little height in landscape. The picture stays as large as it was and shows the part with the
+    // pointer.
+    let keyboardMoved = animated && landscape && abs(obscured.bottom - keyboardEdge) > 100
+    keyboardEdge = obscured.bottom
+    viewport.setArea(
+      area, sitsOnTop: !landscape, keepsSize: keyboardMoved, visible: pointer, animated: animated && window != nil)
     place()
     if viewport.isMoving { wake() }
   }
