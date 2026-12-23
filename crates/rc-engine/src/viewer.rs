@@ -20,6 +20,7 @@ use crate::api::*;
 use crate::channel::{self, ChannelEvent, ChannelEvents, ChannelHandle, CloseCause, Outbox};
 use crate::clipsync::{self, ClipSync};
 use crate::files::{self, Files};
+use crate::host_session::HANDOVER;
 use crate::identity::{Identity, KnownHosts, display_name};
 use crate::link::Link;
 use crate::platform::Platform;
@@ -36,6 +37,11 @@ const MAX_RECONNECTS: u32 = 6;
 const RESTART_DROP_WINDOW: Duration = Duration::from_secs(120);
 /// How long the host may stay online after confirming a restart before we assume it did not restart.
 const RESTART_OFFLINE_WAIT: Duration = Duration::from_secs(90);
+/// The next host may be online before we notice that the last one left.
+const HANDOVER_OFFLINE_WAIT: Duration = Duration::from_secs(3);
+/// Such a change mostly takes seconds, so ask more often at first. Not for long: the relay limits how often.
+const SWITCHING_POLL: Duration = Duration::from_secs(1);
+const SWITCHING_POLL_FOR: Duration = Duration::from_secs(10);
 
 pub type EventSink = Arc<dyn Fn(SessionEvent) + Send + Sync>;
 pub type VideoSink = Arc<dyn Fn(Vec<u8>) + Send + Sync>;
@@ -69,7 +75,9 @@ pub struct ViewerOptions {
     pub reconnect: bool,
     /// After `restart`: how long to wait for the computer to come back.
     pub restart_wait: Duration,
-    /// After `restart`: how often to ask the relay whether the computer is back.
+    /// When someone logs in or out there: how long to wait for the other host.
+    pub handover_wait: Duration,
+    /// How often to ask the relay whether the computer is back.
     pub presence_every: Duration,
 }
 
@@ -93,6 +101,7 @@ impl ViewerOptions {
             downloads_dir: None,
             reconnect: true,
             restart_wait: Duration::from_secs(10 * 60),
+            handover_wait: Duration::from_secs(3 * 60),
             presence_every: Duration::from_secs(4),
         }
     }
@@ -120,6 +129,10 @@ struct ViewState {
     stats: Option<SessionEvent>,
     /// The viewer asked for sound (kept across reconnects).
     audio_on: bool,
+    /// What the viewer changed in the session, kept across reconnects.
+    quality: Option<(Quality, u32)>,
+    clipboard_sync: Option<bool>,
+    decode_mode: Option<DecodeMode>,
     audio_config: Option<SessionEvent>,
     /// Lock the host when we end the session.
     lock_on_end: bool,
@@ -284,6 +297,9 @@ impl ViewerSession {
                     reason: None,
                     stats: None,
                     audio_on: false,
+                    quality: None,
+                    clipboard_sync: None,
+                    decode_mode: None,
                     audio_config: None,
                     lock_on_end: false,
                     recording: None,
@@ -431,12 +447,15 @@ impl ViewerSession {
 struct Closed {
     code: CloseCode,
     reason: String,
+    /// The computer goes on with another host process.
+    handover: bool,
 }
 
 fn closed(code: CloseCode, reason: impl Into<String>) -> Closed {
     Closed {
         code,
         reason: reason.into(),
+        handover: false,
     }
 }
 
@@ -501,6 +520,10 @@ fn bye_code(reason: &str) -> Closed {
         return closed(CloseCode::ClosedByHost, message);
     }
     match reason {
+        HANDOVER => Closed {
+            handover: true,
+            ..closed(CloseCode::PeerLeft, "the computer changed its session")
+        },
         "denied" => closed(CloseCode::Denied, "the session was declined"),
         "timeout" => closed(CloseCode::Timeout, "nobody answered the request"),
         _ => closed(CloseCode::ClosedByHost, "the other side ended the session"),
@@ -553,18 +576,22 @@ async fn run_session(
     let mut retry_since: Option<Instant> = None;
     // A one-time password works once; reconnects after it ask the host for approval instead.
     let mut otp_used = false;
-    // Set while we wait for a computer we restarted.
-    let mut restart_until: Option<Instant> = None;
+    // Set while we wait for the computer to come back from a restart or a change of its session.
+    let mut away: Option<Away> = None;
     loop {
         let Some(me) = inner.upgrade() else { break };
-        me.status(if restart_until.is_some() {
-            SessionStatus::Restarting
-        } else if ever_connected {
-            SessionStatus::Reconnecting
-        } else {
-            SessionStatus::Connecting
+        me.status(match &away {
+            Some(a) => a.status,
+            None if ever_connected => SessionStatus::Reconnecting,
+            None => SessionStatus::Connecting,
         });
         let mut connected = None;
+        {
+            let state = &me.shared.lock().state;
+            (opts.quality, opts.max_fps) = state.quality.unwrap_or((opts.quality, opts.max_fps));
+            opts.clipboard_sync = state.clipboard_sync.unwrap_or(opts.clipboard_sync);
+            opts.decode_mode = state.decode_mode.unwrap_or(opts.decode_mode);
+        }
         let attempt_opts = if otp_used {
             ViewerOptions {
                 password: None,
@@ -579,37 +606,61 @@ async fn run_session(
             ever_connected = true;
             retries = 0;
             retry_since = None;
-            restart_until = None;
+            away = None;
             otp_used = mode == AuthMode::OneTimePassword;
         }
         let confirmed = me.shared.lock().restart_confirmed.take();
-        let mut offline_first = false;
+        let mut offline_first = None;
         if opts.reconnect
             && restart_explains(result.code)
             && confirmed.is_some_and(|t| t.elapsed() < RESTART_DROP_WINDOW)
         {
-            restart_until = Some(Instant::now() + opts.restart_wait);
-            offline_first = true;
-        }
-        if let Some(until) = restart_until
-            && restart_explains(result.code)
-        {
-            tracing::info!(reason = %result.reason, "waiting for the restarted computer");
-            me.emit(SessionEvent::Status {
+            away = Some(Away {
                 status: SessionStatus::Restarting,
+                often_until: Instant::now(),
+                until: Instant::now() + opts.restart_wait,
+            });
+            offline_first = Some(RESTART_OFFLINE_WAIT);
+        } else if opts.reconnect && result.handover && away.is_none() {
+            away = Some(Away {
+                status: SessionStatus::Switching,
+                often_until: Instant::now() + SWITCHING_POLL_FOR,
+                until: Instant::now() + opts.handover_wait,
+            });
+            offline_first = Some(HANDOVER_OFFLINE_WAIT);
+        }
+        if let Some(Away {
+            status,
+            until,
+            often_until,
+        }) = away
+            && match status {
+                SessionStatus::Switching => retryable(result.code),
+                _ => restart_explains(result.code),
+            }
+        {
+            tracing::info!(reason = %result.reason, ?status, "waiting for the computer to come back");
+            me.emit(SessionEvent::Status {
+                status,
                 sas: None,
                 reason: None,
                 code: None,
             });
             drop(me);
-            match wait_for_host(&opts, inner, &mut cmd_rx, until, offline_first).await {
+            match wait_for_host(&opts, inner, &mut cmd_rx, until, offline_first, often_until).await
+            {
                 HostWait::Back => continue,
                 HostWait::Stop => break,
                 HostWait::GaveUp => {
-                    restart_until = None;
+                    away = None;
                     result = closed(
                         CloseCode::Timeout,
-                        "the computer did not come back after the restart",
+                        match status {
+                            SessionStatus::Restarting => {
+                                "the computer did not come back after the restart"
+                            }
+                            _ => "the computer did not come back",
+                        },
                     );
                 }
             }
@@ -622,7 +673,7 @@ async fn run_session(
             retry_since = None;
             continue;
         }
-        restart_until = None;
+        away = None;
         let can_retry = opts.reconnect
             && ever_connected
             && retryable(result.code)
@@ -700,6 +751,14 @@ async fn wait_for_retry(
     }
 }
 
+/// Why the computer is away and until when we wait for it.
+#[derive(Clone, Copy)]
+struct Away {
+    status: SessionStatus,
+    often_until: Instant,
+    until: Instant,
+}
+
 enum HostWait {
     Back,
     Stop,
@@ -707,18 +766,19 @@ enum HostWait {
 }
 
 /// Asks the relay until the host is online again. With `offline_first` it first waits for the host to go offline
-/// (the app may still be quitting), at most [`RESTART_OFFLINE_WAIT`].
+/// (the app may still be quitting), at most that long.
 async fn wait_for_host(
     opts: &ViewerOptions,
     inner: &std::sync::Weak<ViewerInner>,
     cmd_rx: &mut mpsc::UnboundedReceiver<ViewerCmd>,
     until: Instant,
-    mut offline_first: bool,
+    mut offline_first: Option<Duration>,
+    often_until: Instant,
 ) -> HostWait {
     let Some(id) = inner.upgrade().map(|me| me.device_id.clone()) else {
         return HostWait::Stop;
     };
-    let offline_by = Instant::now() + RESTART_OFFLINE_WAIT;
+    let started = Instant::now();
     loop {
         if Instant::now() >= until {
             return HostWait::GaveUp;
@@ -729,12 +789,17 @@ async fn wait_for_host(
             _ = until_disconnect(cmd_rx) => return HostWait::Stop,
         };
         match online {
-            Some(false) => offline_first = false,
-            Some(true) if !offline_first => return HostWait::Back,
-            Some(true) if Instant::now() >= offline_by => return HostWait::Back,
+            Some(false) => offline_first = None,
+            Some(true) if offline_first.is_none_or(|max| started.elapsed() >= max) => {
+                return HostWait::Back;
+            }
             _ => {}
         }
-        match wait_or_cmd(cmd_rx, opts.presence_every).await {
+        let every = match Instant::now() < often_until {
+            true => opts.presence_every.min(SWITCHING_POLL),
+            false => opts.presence_every,
+        };
+        match wait_or_cmd(cmd_rx, every).await {
             WaitEnd::Stop => return HostWait::Stop,
             WaitEnd::Elapsed | WaitEnd::Cmd(_) => {}
         }
@@ -1675,6 +1740,7 @@ impl Live {
                 self.outbox.send(Msg::SelectDisplay { id }).await;
             }
             SessionCommand::Quality { quality, max_fps } => {
+                self.me.shared.lock().state.quality = Some((quality, max_fps));
                 self.outbox
                     .send(Msg::SetQuality {
                         quality: quality.into(),
@@ -1685,12 +1751,16 @@ impl Live {
             SessionCommand::Keyframe => {
                 self.outbox.send(Msg::RequestKeyframe).await;
             }
-            SessionCommand::DecodeMode { mode } => self.set_mode(mode).await,
+            SessionCommand::DecodeMode { mode } => {
+                self.me.shared.lock().state.decode_mode = Some(mode);
+                self.set_mode(mode).await;
+            }
             SessionCommand::Audio { enabled } => {
                 self.me.shared.lock().state.audio_on = enabled;
                 self.outbox.send(Msg::SetAudio { enabled }).await;
             }
             SessionCommand::ClipboardSync { enabled } => {
+                self.me.shared.lock().state.clipboard_sync = Some(enabled);
                 self.clip_wanted = enabled;
                 self.clip.set_enabled(enabled && self.permissions.clipboard);
             }

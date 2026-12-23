@@ -161,6 +161,8 @@ export class DesktopScene {
     readonly height: number,
     readonly os: Os,
     readonly hostName: string,
+    /** The login screen instead of a desktop. */
+    readonly login = false,
   ) {
     this.canvas = makeCanvas(width, height)
     const ctx = this.canvas.getContext('2d', { willReadFrequently: true, alpha: false })
@@ -199,6 +201,11 @@ export class DesktopScene {
 
   private drawAll(now: Date) {
     this.drawWallpaper()
+    if (this.login) {
+      this.drawLogin()
+      this.drawLoginClock(now)
+      return this.markDirty(this.fullRect)
+    }
     this.drawBackWindow()
     this.drawEditor()
     this.drawChrome(now)
@@ -231,6 +238,57 @@ export class DesktopScene {
     }
     glow(w * 0.82, h * 0.85, w * 0.45, 'rgba(255,190,200,0.35)')
     glow(w * 0.15, h * 0.1, w * 0.4, 'rgba(140,200,255,0.30)')
+  }
+
+  /** Who logs in, with a password field that shows a dot per typed character. */
+  private drawLogin() {
+    const { ctx } = this
+    const cx = this.width / 2
+    const area = { x: cx - this.p(150), y: this.p(590), w: this.p(300), h: this.p(210) }
+    this.redrawWallpaperRegion(area)
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = 'rgba(255,255,255,0.28)'
+    ctx.beginPath()
+    ctx.arc(cx, area.y + this.p(48), this.p(40), 0, Math.PI * 2)
+    ctx.fill()
+    ctx.fillStyle = '#ffffff'
+    ctx.font = `500 ${this.p(34)}px -apple-system, "Segoe UI", Inter, sans-serif`
+    ctx.fillText('A', cx, area.y + this.p(50))
+    ctx.font = `600 ${this.p(17)}px -apple-system, "Segoe UI", Inter, sans-serif`
+    ctx.fillText('Anna', cx, area.y + this.p(116))
+    ctx.fillStyle = 'rgba(255,255,255,0.22)'
+    rr(
+      ctx,
+      cx - this.p(95),
+      area.y + this.p(144),
+      this.p(190),
+      this.p(32),
+      this.os === 'windows' ? this.p(5) : this.p(16),
+    )
+    ctx.fill()
+    ctx.fillStyle = this.typed ? '#ffffff' : 'rgba(255,255,255,0.72)'
+    ctx.font = `400 ${this.p(13)}px -apple-system, "Segoe UI", Inter, sans-serif`
+    ctx.fillText(this.typed ? '•'.repeat(Math.min(this.typed.length, 20)) : 'Password', cx, area.y + this.p(160))
+    ctx.textAlign = 'left'
+    this.markDirty(area)
+  }
+
+  private drawLoginClock(now: Date) {
+    const { ctx } = this
+    const area = { x: this.width / 2 - this.p(260), y: this.p(80), w: this.p(520), h: this.p(180) }
+    this.redrawWallpaperRegion(area)
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = 'rgba(255,255,255,0.9)'
+    ctx.font = `500 ${this.p(24)}px -apple-system, "Segoe UI", Inter, sans-serif`
+    const date = now.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })
+    ctx.fillText(date, this.width / 2, area.y + this.p(28))
+    ctx.font = `600 ${this.p(108)}px -apple-system, "Segoe UI", Inter, sans-serif`
+    const time = now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+    ctx.fillText(time, this.width / 2, area.y + this.p(108))
+    ctx.textAlign = 'left'
+    this.markDirty(area)
   }
 
   private windowFrame(x: number, y: number, w: number, h: number, dark: boolean, title: string) {
@@ -611,8 +669,10 @@ export class DesktopScene {
     const sec = Math.floor(nowMs / 1000)
     if (sec !== this.lastSecond) {
       this.lastSecond = sec
-      this.drawClock(now)
+      if (!this.login) this.drawClock(now)
+      else if (now.getSeconds() === 0) this.drawLoginClock(now)
     }
+    if (this.login) return
     if (nowMs - this.lastChart > 120) {
       this.lastChart = nowMs
       this.chart.shift()
@@ -633,11 +693,16 @@ export class DesktopScene {
     else if (code === 'Enter') this.typed = ''
     else changed = false
     if (this.typed.length > 48) this.typed = this.typed.slice(-48)
-    if (changed) this.drawCode()
+    if (changed) this.drawTyped()
   }
 
   text(t: string) {
     this.typed = (this.typed + t).slice(-48)
-    this.drawCode()
+    this.drawTyped()
+  }
+
+  private drawTyped() {
+    if (this.login) this.drawLogin()
+    else this.drawCode()
   }
 }

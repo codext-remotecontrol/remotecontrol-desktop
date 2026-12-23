@@ -79,6 +79,7 @@ struct State {
     approved: Vec<ApprovedDevice>,
     /// Devices sent a wake-up, with when.
     woken: HashMap<String, u64>,
+    login_screen: LoginScreen,
 }
 
 pub(crate) struct Inner {
@@ -150,6 +151,7 @@ impl MockBackend {
                     approved_at: now_ms() - 3 * 24 * 3600 * 1000,
                 }],
                 woken: HashMap::new(),
+                login_screen: LoginScreen::default(),
             }),
             history: Mutex::new(history),
         });
@@ -211,6 +213,7 @@ impl Inner {
                 host_error: None,
                 second_factor: st.data.second_factor.is_some(),
                 trusted_devices: 0,
+                login_screen: st.login_screen.clone(),
             };
             let names: HashMap<String, String> = st
                 .data
@@ -1087,6 +1090,22 @@ impl Backend for MockBackend {
     async fn second_factor_disable(&self) -> BackendResult<()> {
         self.inner.st.lock().data.second_factor = None;
         self.inner.persist();
+        self.inner.emit_app_state();
+        Ok(())
+    }
+
+    async fn set_login_screen(&self, on: bool, _language: Language) -> BackendResult<()> {
+        if on && !self.inner.st.lock().data.permanent_password_set {
+            return Err(BackendError::new(
+                BackendError::PASSWORD_NEEDED,
+                "Set a permanent password first",
+            ));
+        }
+        sleep(1_000).await;
+        self.inner.st.lock().login_screen.state = match on {
+            true => LoginScreenState::On,
+            false => LoginScreenState::Off,
+        };
         self.inner.emit_app_state();
         Ok(())
     }

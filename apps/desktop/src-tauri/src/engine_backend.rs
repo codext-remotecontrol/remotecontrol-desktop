@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 
 use crate::backend::{AppEvent, Backend, BackendError, BackendResult, SessionSink, Shell};
 use crate::history::{self, History, HistoryEntry, IncomingSession};
+use crate::login_screen::{self, LoginScreenService};
 use crate::secrets::{self, Secrets};
 use crate::types::*;
 
@@ -156,6 +157,7 @@ struct Inner {
     tx: mpsc::UnboundedSender<Internal>,
     /// Secret of an authenticator setup that waits for its first code.
     pending_second_factor: Mutex<Option<Vec<u8>>>,
+    login_screen: Arc<LoginScreenService>,
 }
 
 pub struct EngineBackend {
@@ -211,8 +213,13 @@ impl EngineBackend {
             history: Mutex::new(history),
             tx,
             pending_second_factor: Mutex::new(None),
+            login_screen: Arc::default(),
         });
         inner.save_settings();
+        let state_tx = inner.tx.clone();
+        inner.login_screen.watch(inner.host.clone(), move || {
+            let _ = state_tx.send(Internal::State);
+        });
         tokio::spawn(event_loop(Arc::downgrade(&inner), rx));
         Ok(Self { inner })
     }
@@ -276,7 +283,7 @@ fn host_config(
         },
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         lock_on_session_end: settings.lock_on_session_end,
-        autostart: settings.launch_at_login,
+        autostart: settings.launch_at_login || login_screen::is_on(),
         second_factor,
         approved_only: settings.approved_devices_only,
         ..Default::default()
@@ -360,6 +367,7 @@ impl Inner {
             host_error: None,
             second_factor: hs.second_factor,
             trusted_devices: hs.trusted_devices,
+            login_screen: self.login_screen.state(),
         }
     }
 
@@ -1198,6 +1206,19 @@ impl Backend for EngineBackend {
         }
     }
 
+    async fn set_login_screen(&self, on: bool, language: Language) -> BackendResult<()> {
+        let inner = self.inner.clone();
+        tokio::task::spawn_blocking(move || match on {
+            true => inner.login_screen.enable(&inner.host, language),
+            false => inner.login_screen.disable(language),
+        })
+        .await
+        .map_err(|e| BackendError::internal(e.to_string()))??;
+        self.inner.apply_host_config();
+        self.inner.emit_state();
+        Ok(())
+    }
+
     async fn shutdown(&self) {
         let viewers: Vec<engine::ViewerSession> = self
             .inner
@@ -1217,7 +1238,15 @@ impl Backend for EngineBackend {
             }
         };
         let _ = tokio::time::timeout(Duration::from_secs(4), async {
-            tokio::join!(self.inner.host.shutdown(), viewers_ended)
+            let host = async {
+                if login_screen::is_on() && !crate::QUIT.load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    self.inner.host.hand_over().await;
+                } else {
+                    self.inner.host.shutdown().await;
+                }
+            };
+            tokio::join!(host, viewers_ended)
         })
         .await;
         self.inner.history.lock().finish_open(now_ms());

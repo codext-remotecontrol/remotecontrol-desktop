@@ -54,6 +54,7 @@ RemoteControl switches to a direct connection by itself. You can run your own re
 - Full control with multiple monitors, cursor drawn locally for instant pointer feel
 - Approve requests with a matching 6-digit code, or connect with a one-time or permanent password
 - Unattended access, launch at login, tray app
+- Reachable before anyone logs in, for example after a restart (system service, off by default, [how it works](docs/SERVICE.md))
 - Optional code from an authenticator app (2FA) and "approved devices only" for unattended access
 - Restart the remote computer and reconnect automatically; lock it now or whenever a session ends
 - Wake saved computers on your network (Wake-on-LAN)
@@ -70,6 +71,8 @@ How it compares with TeamViewer, AnyDesk and RustDesk, feature by feature: [docs
 <p align="center">
   <img src="docs/screenshots/session-actions.png" width="360" alt="Session toolbar with the menu to lock or restart the remote computer">
   <img src="docs/screenshots/settings-two-factor.png" width="360" alt="Security settings with the code from an authenticator app turned on">
+  <img src="docs/screenshots/available-before-login.jpg" width="360" alt="General settings with Available before login turned on">
+  <img src="docs/screenshots/login-screen-session.jpg" width="360" alt="Session with a computer at its login screen">
 </p>
 
 ## Fast

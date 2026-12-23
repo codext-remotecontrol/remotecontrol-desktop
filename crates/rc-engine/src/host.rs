@@ -17,7 +17,7 @@ use rc_proto::handshake::{HandshakeError, HostAuth, HostAuthOutcome, PeerInfo};
 use rc_proto::msg::{Msg, Permissions, feature};
 use rc_proto::relay::{ClientMsg, ServerMsg};
 use rc_proto::{AuthMode as ProtoAuthMode, HostHandshake, HostPending};
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
@@ -97,6 +97,8 @@ pub struct HostConfig {
     /// The permanent password works only from viewer devices the user approved before; other devices are asked
     /// for like a request without a password.
     pub approved_only: bool,
+    /// Hosting the login screen: nobody is there to approve anything.
+    pub login_screen: bool,
 }
 
 impl Default for HostConfig {
@@ -116,6 +118,7 @@ impl Default for HostConfig {
             autostart: false,
             second_factor: None,
             approved_only: false,
+            login_screen: false,
         }
     }
 }
@@ -139,6 +142,7 @@ impl std::fmt::Debug for HostConfig {
             .field("lock_on_session_end", &self.lock_on_session_end)
             .field("autostart", &self.autostart)
             .field("approved_only", &self.approved_only)
+            .field("login_screen", &self.login_screen)
             .field(
                 "second_factor",
                 &self.second_factor.as_ref().map(|_| "<redacted>"),
@@ -296,10 +300,16 @@ pub(crate) struct HostInner {
     /// Held by the sessions; gone (all sockets closed) when none is left.
     listener: Mutex<std::sync::Weak<DirectListener>>,
     reconnect: Notify,
+    /// Another process hosts for now.
+    paused: watch::Sender<bool>,
     cancel: CancellationToken,
 }
 
 impl HostInner {
+    pub fn is_paused(&self) -> bool {
+        *self.paused.borrow()
+    }
+
     pub fn emit(&self, e: HostEvent) {
         (self.on_event)(e);
     }
@@ -422,6 +432,7 @@ impl HostService {
             lockout: Mutex::default(),
             listener: Mutex::default(),
             reconnect: Notify::new(),
+            paused: watch::Sender::new(false),
             cancel: CancellationToken::new(),
         });
         tokio::spawn(control_loop(inner.clone()));
@@ -623,15 +634,66 @@ impl HostService {
         rx.await.ok()
     }
 
+    /// Goes offline while another process hosts this computer under the same id. Sessions that don't `stay` end, and
+    /// their viewers wait for the other host.
+    pub fn pause(&self, stay: impl Fn(&HostSession) -> bool) {
+        if self.set_paused(true) {
+            self.inner.pending.lock().clear();
+            self.inner.close_listener();
+        }
+        for entry in self.inner.sessions.lock().values() {
+            if !stay(&entry.info) {
+                let _ = entry.cmd.send(SessionCmd::Handover);
+            }
+        }
+    }
+
+    pub fn resume(&self) {
+        self.set_paused(false);
+    }
+
+    fn set_paused(&self, paused: bool) -> bool {
+        // Only a real change may wake the relay loop out of its wait.
+        self.inner
+            .paused
+            .send_if_modified(|p| std::mem::replace(p, paused) != paused)
+    }
+
+    /// Another host of this computer accepted the authenticator code of this time step.
+    pub fn code_used(&self, step: u64) {
+        self.inner.used_codes.take(step);
+    }
+
+    /// Time step of the last authenticator code accepted here.
+    pub fn last_code_step(&self) -> u64 {
+        self.inner.used_codes.last()
+    }
+
+    pub fn is_shut_down(&self) -> bool {
+        self.inner.cancel.is_cancelled()
+    }
+
+    fn end_sessions(&self, cmd: fn() -> SessionCmd) {
+        for entry in self.inner.sessions.lock().values() {
+            let _ = entry.cmd.send(cmd());
+        }
+    }
+
     /// Ends every session (they get `Bye`) and goes offline.
     pub async fn shutdown(&self) {
+        self.shut_down(|| SessionCmd::Disconnect).await;
+    }
+
+    /// Like [`HostService::shutdown`], but viewers wait for the process that hosts this computer next.
+    pub async fn hand_over(&self) {
+        self.shut_down(|| SessionCmd::Handover).await;
+    }
+
+    async fn shut_down(&self, cmd: fn() -> SessionCmd) {
         self.inner.cancel.cancel();
         // Dropping the responders cancels pending approval prompts.
         self.inner.pending.lock().clear();
-        let ids: Vec<String> = self.inner.sessions.lock().keys().cloned().collect();
-        for id in &ids {
-            self.disconnect(id);
-        }
+        self.end_sessions(cmd);
         let deadline = Instant::now() + Duration::from_secs(3);
         while !self.inner.sessions.lock().is_empty() && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -666,10 +728,23 @@ enum ControlError {
     Net(String),
 }
 
+async fn until_paused(paused: &mut watch::Receiver<bool>, state: bool) {
+    let _ = paused.wait_for(|p| *p == state).await;
+}
+
 async fn control_loop(inner: Arc<HostInner>) {
     let mut attempt = 0u32;
     let mut id_changes = 0u32;
+    let mut paused = inner.paused.subscribe();
     loop {
+        if *paused.borrow_and_update() {
+            inner.set_relay(RelayState::Offline, None);
+            attempt = 0;
+            tokio::select! {
+                _ = until_paused(&mut paused, false) => {}
+                _ = inner.cancel.cancelled() => break,
+            }
+        }
         if inner.cancel.is_cancelled() {
             break;
         }
@@ -725,6 +800,7 @@ async fn control_loop(inner: Arc<HostInner>) {
         tokio::select! {
             _ = tokio::time::sleep(wait) => {}
             _ = inner.reconnect.notified() => {}
+            _ = paused.changed() => {}
             _ = inner.cancel.cancelled() => break,
         }
     }
@@ -754,6 +830,10 @@ async fn control_session(
         }
         Err(e) => return Err(ControlError::Net(e.to_string())),
     };
+    // Signing in would push the other host of this computer off the relay.
+    if inner.is_paused() {
+        return Ok(ControlEnd::Reconnect);
+    }
     let auth = ClientMsg::Auth {
         key: key.public_b64(),
         sig: key.sign_b64(&rc_proto::keys::relay_auth_message(
@@ -792,6 +872,7 @@ async fn control_session(
     *online = true;
     inner.set_relay(RelayState::Online, None);
 
+    let mut paused = inner.paused.subscribe();
     let mut ping = tokio::time::interval(PING_EVERY);
     ping.tick().await;
     let mut last_pong = Instant::now();
@@ -830,6 +911,10 @@ async fn control_session(
                 if !matches!(sent, Ok(Ok(()))) {
                     return Err(ControlError::Net("relay connection lost".into()));
                 }
+            }
+            _ = until_paused(&mut paused, true) => {
+                let _ = tokio::time::timeout(Duration::from_secs(2), WebSocketStream::close(&mut ws, None)).await;
+                return Ok(ControlEnd::Reconnect);
             }
             _ = inner.reconnect.notified() => {
                 let _ = tokio::time::timeout(Duration::from_secs(2), WebSocketStream::close(&mut ws, None)).await;
@@ -1172,6 +1257,11 @@ async fn approve_new_device(
     channel: &ChannelHandle,
     events: &mut ChannelEvents,
 ) -> Result<Permissions, String> {
+    if cfg.login_screen {
+        let why = "error: Nobody is logged in there to approve this device. Connect once while someone is.";
+        channel.close(Some(why.into())).await;
+        return Err("a new device at the login screen".into());
+    }
     let request_id = request.request_id.clone();
     let device_id = request.viewer_device_id.clone();
     let name = request.viewer_name.clone();

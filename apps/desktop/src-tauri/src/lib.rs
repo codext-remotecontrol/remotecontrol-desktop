@@ -5,6 +5,8 @@ pub mod commands;
 pub mod engine_backend;
 pub mod h264;
 pub mod history;
+pub mod login_host;
+pub mod login_screen;
 pub mod mock;
 pub mod second_factor;
 pub mod secrets;
@@ -21,6 +23,11 @@ use std::sync::Arc;
 use tauri::{Manager, RunEvent, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_window_state::StateFlags;
+#[cfg(target_os = "macos")]
+use {
+    objc2::{class, msg_send, rc::Retained, runtime::AnyObject},
+    objc2_foundation::{NSNotification, NSNotificationCenter, NSString},
+};
 
 use crate::commands::BackendState;
 use crate::types::SettingsPatch;
@@ -28,6 +35,9 @@ use crate::types::SettingsPatch;
 pub const BACKGROUND_ARG: &str = "--background";
 
 static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// The user quit the app; otherwise it ends with the login session and the login screen host takes over.
+pub static QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Time since the process started (startup measurements).
 pub fn uptime() -> std::time::Duration {
@@ -40,7 +50,9 @@ pub fn launched_in_background() -> bool {
 
 fn init_logging() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-        tracing_subscriber::EnvFilter::new("warn,remotecontrol=info,remotecontrol_lib=info")
+        tracing_subscriber::EnvFilter::new(
+            "warn,remotecontrol=info,remotecontrol_lib=info,rc_service=info",
+        )
     });
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -91,6 +103,8 @@ fn use_mock_backend() -> bool {
 }
 
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    watch_logout();
     let handle = app.handle().clone();
     let data_dir = app.path().app_data_dir().ok();
     let shell = Arc::new(shell::TauriShell::new(handle.clone()));
@@ -135,6 +149,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     tracing::info!(ms = uptime().as_millis() as u64, "setup done");
     Ok(())
+}
+
+/// The command lines of the login screen service; `None` starts the app.
+pub fn run_service() -> Option<std::process::ExitCode> {
+    rc_service::handle_args(env!("CARGO_PKG_VERSION"), login_host::run)
 }
 
 pub fn run() {
@@ -201,6 +220,8 @@ pub fn run() {
             commands::forget_trusted_devices,
             commands::list_approved_devices,
             commands::forget_approved_device,
+            commands::login_screen_enable,
+            commands::login_screen_disable,
             commands::debug_action,
             commands::ui_ready,
             commands::log_metric,
@@ -210,6 +231,24 @@ pub fn run() {
         .expect("error while building RemoteControl");
 
     app.run(on_run_event);
+}
+
+/// Every way to quit the app looks the same when it exits, so remember that the system announced a logout or shutdown.
+#[cfg(target_os = "macos")]
+fn watch_logout() {
+    let seen = block2::RcBlock::new(|_: std::ptr::NonNull<NSNotification>| {
+        QUIT.store(false, std::sync::atomic::Ordering::Relaxed);
+    });
+    QUIT.store(true, std::sync::atomic::Ordering::Relaxed);
+    let name = NSString::from_str("NSWorkspaceWillPowerOffNotification");
+    // SAFETY: both getters take nothing and return shared objects; the observer lives as long as the app.
+    unsafe {
+        let workspace: Retained<AnyObject> = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let center: Retained<NSNotificationCenter> = msg_send![&workspace, notificationCenter];
+        let observer =
+            center.addObserverForName_object_queue_usingBlock(Some(&name), None, None, &seen);
+        std::mem::forget(observer);
+    }
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
@@ -224,5 +263,41 @@ fn on_run_event(app: &tauri::AppHandle, event: RunEvent) {
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => windows::show_main(app),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Tauri refuses a command that is missing in build.rs or in the capabilities of every window, and only at
+    /// run time.
+    #[test]
+    fn every_command_may_be_called() {
+        let source = include_str!("lib.rs");
+        let handlers = source.split("generate_handler![").nth(1).unwrap();
+        let handlers = handlers.split(']').next().unwrap();
+        let capabilities = [
+            include_str!("../capabilities/main.json"),
+            include_str!("../capabilities/session.json"),
+            include_str!("../capabilities/incoming.json"),
+            include_str!("../capabilities/overlay.json"),
+        ]
+        .concat();
+        let mut count = 0;
+        for name in handlers
+            .split(',')
+            .filter_map(|c| c.trim().strip_prefix("commands::"))
+        {
+            assert!(
+                include_str!("../build.rs").contains(&format!("\"{name}\"")),
+                "{name} is missing in build.rs"
+            );
+            let permission = format!("\"allow-{}\"", name.replace('_', "-"));
+            assert!(
+                capabilities.contains(&permission),
+                "no window may call {name}"
+            );
+            count += 1;
+        }
+        assert!(count > 30);
     }
 }

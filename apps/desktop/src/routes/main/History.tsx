@@ -213,10 +213,8 @@ export function History({ switcher }: { switcher: React.ReactNode }) {
             <AlertDialogCancel asChild>
               <Button variant="secondary">{t('common.cancel')}</Button>
             </AlertDialogCancel>
-            <AlertDialogAction asChild>
-              <Button variant="destructive" onClick={() => void clear()}>
-                {t('history.clearButton')}
-              </Button>
+            <AlertDialogAction variant="destructive" onClick={() => void clear()}>
+              {t('history.clearButton')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

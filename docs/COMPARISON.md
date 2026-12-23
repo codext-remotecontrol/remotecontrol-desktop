@@ -39,7 +39,7 @@ the comparison.
 | **Connecting** | | | | |
 | Connect with ID and password | yes [[1]][s1] | yes [[2]][s2] | yes [[3]][s3] | yes (tested: `auth.rs one_time_and_permanent_password`) |
 | Host approves a request (no password) | yes [[4]][s4] | yes [[5]][s5] | yes [[6]][s6] | yes (tested: `auth.rs approval_accept_with_matching_sas_and_deny`) |
-| Unattended access | yes, with an account [[7]][s7] | yes [[8]][s8] | yes [[6]][s6] | yes (permanent password; tested: `auth.rs accept_modes`, `one_time_and_permanent_password`) |
+| Unattended access | yes, with an account [[7]][s7] | yes [[8]][s8] | yes [[6]][s6] | yes (permanent password; also at the login screen, new in 2.1.0, [SERVICE.md](SERVICE.md); tested: `auth.rs accept_modes`, `one_time_and_permanent_password`, `handover.rs`, `scripts/service`) |
 | Works behind NAT, no port forwarding | yes [[1]][s1] | yes [[9]][s9] [[10]][s10] | yes [[11]][s11] | yes (relay; tested: `with_rc_relay.rs passwords_approval_video_files_chat`) |
 | Direct connection in the LAN | partial, off by default, connect by IP [[12]][s12] | yes [[9]][s9] | yes, direct IP, unencrypted [[6]][s6] [[11]][s11] | yes (LAN and Tailscale, end-to-end encrypted, falls back to the relay; tested: `paths.rs direct_switch_keeps_message_order`, `falls_back_to_relay_when_direct_dies`) |
 | Find computers in the LAN | ? | yes [[9]][s9] | yes [[6]][s6] | no |
@@ -57,7 +57,7 @@ the comparison.
 | Remote sound | yes [[22]][s22] | yes [[32]][s32] | yes [[6]][s6] | partial (macOS hosts only; tested: `audio.rs audio_only_when_enabled_and_permitted`, `captures_system_audio_when_permitted`) |
 | Quality and speed settings | yes [[22]][s22] | yes [[33]][s33] | yes [[6]][s6] | yes (Speed, Balanced, Quality; tested: `video_input.rs video_flows_and_displays_switch`) |
 | View only | yes [[34]][s34] | yes [[31]][s31] | yes [[6]][s6] | yes (tested: `video_input.rs input_needs_control_and_permissions_change_live`) |
-| Ctrl+Alt+Del | yes [[22]][s22] | yes [[26]][s26] | yes, Windows service [[35]][s35] | partial (Windows accepts it only from a SYSTEM service, which is not shipped yet; tested: `windows_secure_attention_needs_the_service`) |
+| Ctrl+Alt+Del | yes [[22]][s22] | yes [[26]][s26] | yes, Windows service [[35]][s35] | partial: at the sign-in and lock screen, with "Available before login" on (new in 2.1.0; tested on a real lock screen: `scripts/service/windows.ps1`); not on the unlocked desktop |
 | Send key combinations | yes [[22]][s22] | yes [[9]][s9] | ? | yes (keyboard menu per host OS (Cmd+Tab, Alt+Tab, Win+L, ...), sent as ordinary key events (`InputController.sendCombo`); tested: `input.test.ts`, `video_input.rs input_needs_control_and_permissions_change_live`) |
 | Privacy screen (black screen on the host) | paid [[36]][s36] | yes [[37]][s37] | yes, Windows; macOS initial [[38]][s38] [[39]][s39] | no (skipped) |
 | Block the host's mouse and keyboard | yes [[22]][s22] | yes [[31]][s31] | partial, Windows [[6]][s6] | no (skipped) |
@@ -117,8 +117,8 @@ the comparison.
 * **Mass deployment** (an installer with preset settings): packaging work per OS, for a later release.
 * **Privacy screen and blocking the host's input**: need OS-specific capture exclusion and an input filter (a kernel
   or accessibility hook) on every platform, and change the capture path.
-* **A Windows service** (Ctrl+Alt+Del, the sign-in screen, UAC prompts): needs an installer-managed service running
-  as SYSTEM that hands sessions to the user's desktop; a larger piece of work of its own.
+* **UAC prompts on Windows**: the sign-in and lock screen and Ctrl+Alt+Del there are shared through the service
+  ([SERVICE.md](SERVICE.md)). A UAC prompt on the user's desktop still pauses the picture until someone answers it.
 * **Switch sides, tabs, whiteboard, voice and video calls, remote printing, terminal, TCP tunnels, LAN discovery,
   folder transfer, files on the clipboard**: lower value for the effort; candidates for later releases.
 * **Wayland**: capture needs the desktop portal and PipeWire; today a Wayland session is detected and the app explains

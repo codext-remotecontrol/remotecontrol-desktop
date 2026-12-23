@@ -1,0 +1,305 @@
+name: Service
+
+# The host at the login screen (docs/SERVICE.md) on machines where a service, sessions and a login screen are real.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "crates/rc-service/**"
+      - "crates/rc-engine/**"
+      - "crates/rc-media/**"
+      - "apps/desktop/src-tauri/**"
+      - "scripts/service/**"
+      - ".github/workflows/service.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: service-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  RUST_BACKTRACE: 1
+
+jobs:
+  # Unit tests, and what installing does: rights, settings, packages, AppImage.
+  linux:
+    name: Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p rc-service --locked
+      - run: cargo clippy -p rc-service --all-targets --locked -- -D warnings
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: apps/desktop/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - name: Packages with the probe as the app
+        run: scripts/service/linux.sh packages
+      - name: Install, update, remove
+        run: scripts/service/linux.sh install
+
+  linux-build:
+    name: Linux, build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y nasm
+      - run: cargo build --locked -p rc-cli -p rc-relay -p rc-service --bin rc-cli --bin rc-relay --example service_probe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: service-linux-bin
+          path: |
+            target/debug/rc-cli
+            target/debug/rc-relay
+            target/debug/examples/service_probe
+          retention-days: 3
+
+  # A real login screen on seat0, seen and used through a real session.
+  linux-login:
+    name: Linux, login screen (${{ matrix.dm }})
+    needs: linux-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        dm: [lightdm, sddm, gdm3, sddm-wayland]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: service-linux-bin
+          path: target/debug
+      - run: chmod +x target/debug/rc-cli target/debug/examples/service_probe
+      - run: scripts/service/linux.sh login ${{ matrix.dm }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: service-linux-${{ matrix.dm }}
+          path: out
+          retention-days: 14
+
+  linux-app-build:
+    name: Linux, build the app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: apps/desktop/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - name: Linux packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libx11-dev libxext-dev libxtst-dev libxfixes-dev libxrandr-dev libxcb1-dev libxcb-shm0-dev \
+            libxcb-xfixes0-dev libxcb-xtest0-dev libxcb-randr0-dev libpipewire-0.3-dev libclang-dev nasm \
+            libdbus-1-dev pkg-config
+      - run: pnpm install --frozen-lockfile && pnpm build
+      - run: cargo build --locked -p remotecontrol --features tauri/custom-protocol
+      - run: pnpm exec tauri bundle --ci --debug --bundles deb
+      - uses: actions/upload-artifact@v7
+        with:
+          name: service-linux-deb
+          path: target/debug/bundle/deb/*.deb
+          retention-days: 3
+
+  # The real app, installed from its package: a viewer follows from the desktop to the login screen and back.
+  linux-app:
+    name: Linux, the app at the login screen
+    needs: [linux-build, linux-app-build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: service-linux-bin
+          path: target/debug
+      - uses: actions/download-artifact@v8
+        with:
+          name: service-linux-deb
+          path: out
+      - run: chmod +x target/debug/rc-cli target/debug/rc-relay
+      - run: scripts/service/linux.sh app
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: service-linux-app
+          path: |
+            out
+            !out/*.deb
+          retention-days: 14
+
+  windows:
+    name: Windows (tests)
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test -p rc-service -- --nocapture --test-threads=1
+      - name: Clippy
+        run: cargo clippy -p rc-service --all-targets --no-deps -- -D warnings
+
+  windows-service:
+    name: Windows (service end to end)
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the probe
+        shell: pwsh
+        run: |
+          cargo build -p rc-service --example windows_probe
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item target/debug/examples/windows_probe.exe probe.exe
+      - name: Build an update of it, with a version Windows can read
+        shell: pwsh
+        env:
+          PROBE_VERSION: 2.2.0
+        run: |
+          Set-Content version.rc @'
+          1 VERSIONINFO
+          FILEVERSION 2,2,0,0
+          PRODUCTVERSION 2,2,0,0
+          BEGIN
+            BLOCK "StringFileInfo"
+            BEGIN
+              BLOCK "040904b0"
+              BEGIN
+                VALUE "ProductVersion", "2.2.0"
+              END
+            END
+            BLOCK "VarFileInfo"
+            BEGIN
+              VALUE "Translation", 0x409, 1200
+            END
+          END
+          '@
+          $rc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" | Sort-Object FullName | Select-Object -Last 1
+          & $rc /nologo /fo version.res version.rc
+          if ($LASTEXITCODE) { exit 1 }
+          cargo rustc -p rc-service --example windows_probe -- -C "link-arg=$PWD\version.res"
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item target/debug/examples/windows_probe.exe update.exe
+          (Get-Item update.exe).VersionInfo.ProductVersion
+      - name: Service
+        shell: pwsh
+        timeout-minutes: 10
+        run: scripts/service/windows.ps1 -Probe "$PWD\probe.exe" -Update "$PWD\update.exe" -Out "$PWD\out"
+      - name: Screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-service
+          path: out
+          if-no-files-found: ignore
+
+  # The real app on the real lock screen, seen and used through a real viewer.
+  windows-app:
+    name: Windows (the app at the lock screen)
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: apps/desktop/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - name: Build the app, a viewer and a relay
+        shell: bash
+        run: |
+          (cd apps/desktop && pnpm install --frozen-lockfile && pnpm build)
+          cargo build --locked -p remotecontrol -p rc-cli -p rc-relay --features tauri/custom-protocol
+      - name: Lock screen
+        shell: pwsh
+        timeout-minutes: 10
+        run: scripts/service/windows-app.ps1 -Bin "$PWD\target\debug" -Out "$PWD\out"
+      - name: Pictures and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-app
+          path: out
+          retention-days: 14
+          if-no-files-found: ignore
+
+  windows-installer:
+    name: Windows (uninstaller)
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the probe
+        run: cargo build -p rc-service --example windows_probe
+      - name: NSIS
+        shell: pwsh
+        run: if (-not (Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe')) { choco install nsis --no-progress -y }
+      - name: Uninstaller
+        shell: pwsh
+        timeout-minutes: 5
+        run: scripts/service/windows-installer.ps1 -Probe target/debug/examples/windows_probe.exe

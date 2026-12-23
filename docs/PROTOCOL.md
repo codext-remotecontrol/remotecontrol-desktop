@@ -233,6 +233,10 @@ fragments (first plaintext byte: 1 = more, 0 = last).
    * `autostart`: the host app starts with the user's login, so a viewer can reconnect after a restart. After a
      confirmed restart the viewer polls `/v1/presence` (every 4 s) until the host went offline and is online again,
      then connects as usual.
+   * `login-screen` (v2.1): nobody is logged in there. Only view and control; the host has no `lock`.
+   * Handover (v2.1): when the app and the login screen host of a computer take turns, the one that steps back ends
+     its sessions with `Bye { "handover" }`. The viewer polls the presence and connects again when the other one is
+     online under the same id and key. Older viewers show that the other side ended the session.
    * `wake-info`: the host sends `WakeInfo { macs }` after `Features` (see 9).
    * `second-factor` (viewer): it can answer `SecondFactorRequired` (see the handshake).
    * Hosts may lock their screen when the last session ends (a local setting, no message).

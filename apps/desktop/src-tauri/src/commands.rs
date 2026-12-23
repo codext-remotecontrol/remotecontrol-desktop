@@ -312,6 +312,30 @@ pub async fn second_factor_disable(backend: Backends<'_>) -> Result<()> {
 }
 
 #[tauri::command]
+pub async fn login_screen_enable(app: AppHandle, backend: Backends<'_>) -> Result<()> {
+    refuse_while_shared(&**backend).await?;
+    backend
+        .set_login_screen(true, tray::current_language(&app))
+        .await?;
+    // After the login the app has to be there to take over.
+    set_launch_at_login(&app, true).map_err(BackendError::internal)?;
+    let patch = SettingsPatch {
+        launch_at_login: Some(true),
+        ..Default::default()
+    };
+    backend.update_settings(patch).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn login_screen_disable(app: AppHandle, backend: Backends<'_>) -> Result<()> {
+    refuse_while_shared(&**backend).await?;
+    backend
+        .set_login_screen(false, tray::current_language(&app))
+        .await
+}
+
+#[tauri::command]
 pub async fn forget_trusted_devices(backend: Backends<'_>) -> Result<()> {
     backend.forget_trusted_devices().await
 }

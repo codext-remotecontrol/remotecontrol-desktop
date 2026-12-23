@@ -116,6 +116,9 @@ export const api = {
   secondFactorSetup: () => call<SecondFactorSetup>('second_factor_setup'),
   secondFactorEnable: (code: string) => call<void>('second_factor_enable', { code }),
   secondFactorDisable: () => call<void>('second_factor_disable'),
+  /** Both show the system's administrator prompt and return once it is answered. */
+  loginScreenEnable: () => call<void>('login_screen_enable'),
+  loginScreenDisable: () => call<void>('login_screen_disable'),
   forgetTrustedDevices: () => call<void>('forget_trusted_devices'),
   listApprovedDevices: () => call<ApprovedDevice[]>('list_approved_devices'),
   forgetApprovedDevice: (fingerprint: string) => call<void>('forget_approved_device', { fingerprint }),

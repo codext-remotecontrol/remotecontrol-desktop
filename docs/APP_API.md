@@ -40,6 +40,14 @@ type AppState = {
   hostError?: { sessionId: string | null; message: string }  // last host-side error (screen can't be shared), shown for ~10 s
   secondFactor: boolean            // the permanent password also needs a code from an authenticator app
   trustedDevices: number           // viewer devices that skip that code for now ("don't ask again for 30 days")
+  loginScreen: LoginScreen         // reachable before anyone logs in (docs/SERVICE.md)
+}
+
+type LoginScreen = {
+  state: 'unsupported' | 'off' | 'on' | 'foreign'   // foreign: turned on by another user of this computer
+  reason?: string                                   // why it is unsupported
+  notes: ('disk-encryption' | 'wayland-login')[]
+  error?: string                                    // what went wrong at the last login screen
 }
 
 type HostSession = {
@@ -142,6 +150,8 @@ type FileTransfer = {
 | `second_factor_disable` | - | - |
 | `forget_trusted_devices` | - | - (every device has to enter the code again) |
 | `list_approved_devices` | - | `ApprovedDevice[]` (devices approved in the incoming prompt on this computer, newest first) |
+| `login_screen_enable` | - | - (administrator prompt; also turns on launch at login; `password-needed` without a permanent password, `cancelled` when the prompt was closed) |
+| `login_screen_disable` | - | - (administrator prompt; `cancelled`) |
 | `forget_approved_device` | `{ fingerprint: string }` | - (the device asks again next time; `not-found` if unknown) |
 
 `second_factor_*` and the security-related settings are refused (`locked`) while someone is connected to this
@@ -211,6 +221,7 @@ type SessionStatus = 'connecting' | 'handshaking' | 'awaiting-approval'
   | 'awaiting-code'  // the host wants the code from its authenticator app (reason 'wrong-code' after a wrong one)
   | 'connected' | 'reconnecting'
   | 'restarting'   // the host restarts at our request; the session reconnects when it is back (up to 10 min)
+  | 'switching'    // someone logs in or out there; the session reconnects in a moment (up to 3 min)
   | 'closed'
 
 type SessionEvent =
@@ -253,8 +264,11 @@ missing it shows audio as unavailable.
 The UI acks nothing itself; Rust acks a frame when it hands it to the channel.
 
 `host.features` lists what the host offers beyond 2.0 (empty for 2.0 hosts): `restart`, `lock`, `autostart` (the
-host app starts with its login session, so a restart can reconnect), `wake-info`. The UI only offers actions the host
-supports.
+host comes back by itself after a restart), `wake-info`, `login-screen` (nobody is logged in there: view and control
+only, and no `lock`). The UI only offers actions the host supports.
+
+Login and logout: when the app and the login screen host take turns, the session goes to `switching`, waits up to
+3 minutes for the other one and reconnects like after a restart.
 
 Restart: after `{ type: 'action', action: 'restart', error: null }` the host restarts. When the connection drops
 within 2 minutes the session goes to `restarting`, waits until the relay reports the host offline and online again,
