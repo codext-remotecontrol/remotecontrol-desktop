@@ -1,8 +1,10 @@
 package de.codext.remotecontrol.engine
 
 /**
- * Where the picture is inside the view. At [zoom] 1 it just fits into the free area; ([centerX], [centerY]) is the
- * point of the picture (0..1) in the middle of that area, so a new size or area keeps what the person looks at.
+ * Where the picture is inside the view. At [zoom] 1 all of it is visible: at the top of the free area in portrait
+ * ([topAligned], the same as `fitPicture` in src/session/layout.ts), else in its middle. A side that is longer than
+ * the area shows [centerX] or [centerY], a point of the picture (0..1), in the middle, so a new size or area keeps
+ * what the person looks at.
  */
 internal class Viewport {
   var pictureWidth = 16f
@@ -10,6 +12,10 @@ internal class Viewport {
 
   /** The free area: left, top, right, bottom. */
   val area = floatArrayOf(0f, 0f, 1f, 1f)
+
+  /** Zoom 1 fits the picture between the top of the area and here, which is below the area while typing in landscape. */
+  var fitBottom = 1f
+  var topAligned = false
   var zoom = 1f
   var centerX = 0.5f
   var centerY = 0.5f
@@ -24,14 +30,21 @@ internal class Viewport {
   var height = 1f
     private set
 
-  val zoomed get() = zoom > ZOOMED
+  /** Whether there is more of the picture than fits. */
+  val movable get() = !fits(width, roomX) || !fits(height, roomY)
 
   fun pictureX(viewX: Float) = (viewX - x) / width
   fun pictureY(viewY: Float) = (viewY - y) / height
 
+  private val roomX get() = area[2] - area[0]
+  private val roomY get() = area[3] - area[1]
   private val middleX get() = (area[0] + area[2]) / 2
   private val middleY get() = (area[1] + area[3]) / 2
-  private val fit get() = minOf((area[2] - area[0]) / pictureWidth, (area[3] - area[1]) / pictureHeight).coerceAtLeast(1e-3f)
+  private val fit get() = minOf(roomX / pictureWidth, (fitBottom - area[1]) / pictureHeight).coerceAtLeast(1e-3f)
+
+  private fun fits(size: Float, room: Float) = size <= room + 0.5f
+  private fun restX(w: Float) = middleX - w / 2
+  private fun restY(h: Float) = if (topAligned) area[1] else middleY - h / 2
 
   /** With [elastic] the picture may leave its limits a little, as while fingers pull at it. */
   fun place(elastic: Boolean) {
@@ -39,11 +52,11 @@ internal class Viewport {
     val scale = fit * elasticZoom()
     width = pictureWidth * scale
     height = pictureHeight * scale
-    x = placeAxis(area[0], area[2], width, centerX, elastic)
-    y = placeAxis(area[1], area[3], height, centerY, elastic)
+    x = if (fits(width, roomX)) restX(width) else limit(middleX - centerX * width, area[2] - width, area[0], elastic)
+    y = if (fits(height, roomY)) restY(height) else limit(middleY - centerY * height, area[3] - height, area[1], elastic)
     if (!elastic) {
-      centerX = (middleX - x) / width
-      centerY = (middleY - y) / height
+      centerX = if (fits(width, roomX)) 0.5f else (middleX - x) / width
+      centerY = if (fits(height, roomY)) 0.5f else (middleY - y) / height
     }
   }
 
@@ -51,8 +64,8 @@ internal class Viewport {
   fun pinch(fromX: Float, fromY: Float, toX: Float, toY: Float, factor: Float) {
     val w = pictureWidth * fit * zoom
     val h = pictureHeight * fit * zoom
-    val u = centerX + (fromX - middleX) / w
-    val v = centerY + (fromY - middleY) / h
+    val u = (fromX - if (fits(w, roomX)) restX(w) else middleX - centerX * w) / w
+    val v = (fromY - if (fits(h, roomY)) restY(h) else middleY - centerY * h) / h
     zoom = (zoom * factor).coerceIn(MIN_RAW_ZOOM, MAX_RAW_ZOOM)
     centerX = u - (toX - middleX) / (pictureWidth * fit * zoom)
     centerY = v - (toY - middleY) / (pictureHeight * fit * zoom)
@@ -69,19 +82,15 @@ internal class Viewport {
     return at.coerceIn(from + m, to - m) - at
   }
 
-  private fun placeAxis(from: Float, to: Float, size: Float, center: Float, elastic: Boolean): Float {
-    val room = to - from
-    val wanted = (from + to) / 2 - center * size
-    val most = if (size <= room) from + (room - size) / 2 else from
-    val least = if (size <= room) most else to - size
-    return when {
-      wanted > most -> if (elastic) most + stretch(wanted - most, room) else most
-      wanted < least -> if (elastic) least - stretch(least - wanted, room) else least
-      else -> wanted
-    }
+  private fun limit(wanted: Float, least: Float, most: Float, elastic: Boolean): Float {
+    val at = wanted.coerceIn(least, most)
+    return if (elastic) at + stretch(wanted - at) else at
   }
 
-  private fun stretch(distance: Float, room: Float) = (1 - 1 / (distance * 0.35f / room + 1)) * room
+  private fun stretch(over: Float): Float {
+    val room = roomX
+    return if (over < 0) -stretch(-over) else (1 - 1 / (over * 0.35f / room + 1)) * room
+  }
 
   private fun elasticZoom() = when {
     zoom < 1 -> 1 - (1 - zoom) * 0.35f
@@ -91,7 +100,6 @@ internal class Viewport {
 
   companion object {
     const val MAX_ZOOM = 8f
-    private const val ZOOMED = 1.01f
     private const val MIN_RAW_ZOOM = 0.4f
     private const val MAX_RAW_ZOOM = 16f
   }

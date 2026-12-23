@@ -2,8 +2,10 @@ package de.codext.remotecontrol.engine
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.WindowManager
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.exception.Exceptions
@@ -12,12 +14,14 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import kotlin.concurrent.thread
 
 private const val SESSION_EVENT = "onSessionEvent"
 
 private class EngineException(message: String) : CodedException("ERR_REMOTE_ENGINE", message, null)
 
 class RemoteEngineModule : Module() {
+  private var isPrivate = false
   private val context: Context
     get() = appContext.reactContext?.applicationContext ?: throw Exceptions.ReactContextLost()
 
@@ -27,6 +31,7 @@ class RemoteEngineModule : Module() {
 
     Function("initialize") { options: Map<String, Any?> ->
       val folder = File(context.noBackupFilesDir, "remotecontrol").apply { mkdirs() }
+      thread(name = "rc-cleanup") { Snapshots(context).deleteAll() }
       Native.init(JSONObject(options).put("dataDir", folder.path).toString())
     }
     Function("fingerprint") { Native.fingerprint().orEmpty() }
@@ -51,8 +56,8 @@ class RemoteEngineModule : Module() {
 
     Function("connect") { options: Map<String, Any?> ->
       val o = JSONObject(options.filterValues { it != null })
-      o.pathFromUri("downloadsDir")
-      Sessions.connect(context, o.toString()) { id, event ->
+      o.uriToPath("downloadsDir")
+      Sessions.connect(context, o) { id, event ->
         sendEvent(SESSION_EVENT, mapOf("session" to id, "event" to event))
       }?.id ?: throw EngineException("These connection options are not valid")
     }
@@ -63,10 +68,10 @@ class RemoteEngineModule : Module() {
         "send-files" -> c.optJSONArray("paths")?.let { paths ->
           c.put("paths", JSONArray(List(paths.length()) { pathFromUri(paths.getString(it)) }))
         }
-        "fetch-file" -> c.pathFromUri("saveDir")
-        "record" -> c.pathFromUri("dir")
+        "fetch-file" -> c.uriToPath("saveDir")
+        "record" -> c.uriToPath("dir")
       }
-      if (Sessions[session]?.command(c.toString()) == false) throw EngineException("Not a command: $c")
+      if (Sessions[session]?.command(c) == false) throw EngineException("Not a command: $c")
     }
     Function("retryWithPassword") { session: String, password: String -> Sessions[session]?.retry(password) }
     Function("acceptHostKey") { session: String -> Sessions[session]?.acceptHostKey() }
@@ -77,8 +82,17 @@ class RemoteEngineModule : Module() {
     Function("keyDown") { session: String, code: String -> Sessions[session]?.key(code, true) }
     Function("keyUp") { session: String, code: String -> Sessions[session]?.key(code, false) }
 
-    AsyncFunction("sendClipboard") { session: String, options: Map<String, Any?> ->
-      Sessions[session]?.sendClipboard(options["paste"] == true) ?: "empty"
+    AsyncFunction("sendClipboard") { session: String, options: Map<String, Any?>, promise: Promise ->
+      val open = Sessions[session] ?: return@AsyncFunction promise.resolve("empty")
+      promise.answerFromThread("rc-clipboard") {
+        open.sendClipboard(options["paste"] == true) ?: throw EngineException("The clipboard was not sent")
+      }
+    }
+    AsyncFunction("saveToDownloads") { uri: String, mimeType: String?, promise: Promise ->
+      promise.answerFromThread("rc-downloads") {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) throw EngineException("Needs Android 10")
+        Downloads(context).take(File(pathFromUri(uri)), mimeType).toString()
+      }
     }
     AsyncFunction("snapshot") { session: String, options: Map<String, Any?>, promise: Promise ->
       val maxWidth = (options["maxWidth"] as? Number)?.toInt() ?: Int.MAX_VALUE
@@ -88,8 +102,16 @@ class RemoteEngineModule : Module() {
       }
     }
 
+    Function("setPrivate") { on: Boolean ->
+      isPrivate = on
+      Handler(Looper.getMainLooper()).post { applyPrivate() }
+    }
+
     OnActivityEntersBackground { Sessions.setInBackground(true) }
-    OnActivityEntersForeground { Sessions.setInBackground(false) }
+    OnActivityEntersForeground {
+      Sessions.setInBackground(false)
+      applyPrivate()
+    }
     // The JavaScript that knew the handles is gone, for example after a reload.
     OnDestroy { Sessions.closeAll() }
 
@@ -106,6 +128,7 @@ class RemoteEngineModule : Module() {
       Prop("session") { view: RemoteScreenView, id: String -> view.setSession(id) }
       Prop("pointerMode") { view: RemoteScreenView, mode: String -> view.setTrackpad(mode == "trackpad") }
       Prop("keyboard") { view: RemoteScreenView, shown: Boolean -> view.setKeyboard(shown) }
+      Prop("inputEnabled") { view: RemoteScreenView, on: Boolean? -> view.setInputEnabled(on ?: true) }
       Prop("modifiers") { view: RemoteScreenView, bits: Int -> view.setModifiers(bits) }
       Prop("naturalScrolling") { view: RemoteScreenView, on: Boolean -> view.settings.naturalScrolling = on }
       Prop("pointerSpeed") { view: RemoteScreenView, speed: Float -> view.settings.pointerSpeed = speed }
@@ -125,13 +148,37 @@ class RemoteEngineModule : Module() {
     }
   }
 
+  /** Keeps what the app shows out of the list of recent apps. */
+  private fun applyPrivate() {
+    val activity = appContext.currentActivity ?: return
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      activity.setRecentsScreenshotEnabled(!isPrivate)
+    } else if (isPrivate) {
+      // Older versions only know this, which also forbids screenshots.
+      activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    } else {
+      activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+  }
+
   private fun Promise.answer(json: String, result: (JSONObject) -> Any?) {
     val answer = JSONObject(json)
     val error = answer.optString("error")
     if (error.isEmpty()) resolve(result(answer)) else reject(EngineException(error))
   }
 
-  private fun JSONObject.pathFromUri(key: String) {
+  /** All other functions share one thread, which must not wait for something slow. */
+  private fun Promise.answerFromThread(name: String, answer: () -> Any?) {
+    thread(name = name) {
+      try {
+        resolve(answer())
+      } catch (e: Exception) {
+        reject(e as? CodedException ?: EngineException(e.message ?: e.toString()))
+      }
+    }
+  }
+
+  private fun JSONObject.uriToPath(key: String) {
     if (has(key)) put(key, pathFromUri(getString(key)))
   }
 

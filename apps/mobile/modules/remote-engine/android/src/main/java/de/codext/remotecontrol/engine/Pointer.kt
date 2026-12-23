@@ -76,6 +76,13 @@ internal class Pointer(private val view: PointerView, private val settings: Sett
   var y = 0.5f
     private set
 
+  /** Without a picture there is nothing to point at, and its scale is unknown. */
+  var hasPicture = false
+    set(value) {
+      field = value
+      updateVisibility()
+    }
+
   /** A finger covers it anyway. */
   var hiddenByFinger = false
     set(value) {
@@ -88,6 +95,10 @@ internal class Pointer(private val view: PointerView, private val settings: Sett
   private var viewport: Viewport? = null
   private var session: Session? = null
   private val catchUp = Runnable { adoptHost() }
+
+  init {
+    updateVisibility()
+  }
 
   fun setSession(s: Session?) {
     session = s
@@ -132,7 +143,7 @@ internal class Pointer(private val view: PointerView, private val settings: Sett
   }
 
   fun updateVisibility() {
-    val shown = settings.trackpad || (shownOnHost && !hiddenByFinger)
+    val shown = hasPicture && (settings.trackpad || (shownOnHost && !hiddenByFinger))
     view.visibility = if (shown) View.VISIBLE else View.INVISIBLE
   }
 

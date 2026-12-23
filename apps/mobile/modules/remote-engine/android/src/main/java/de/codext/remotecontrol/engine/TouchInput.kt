@@ -223,7 +223,7 @@ internal class TouchInput(
     tapAllowed = false
     view.removeCallbacks(longPress)
     state = when {
-      picture.viewport.zoomed -> State.PAN
+      picture.viewport.movable -> State.PAN
       picture.viewport.contains(startX, startY) -> State.MOVE
       else -> State.DONE
     }
@@ -277,7 +277,7 @@ internal class TouchInput(
         state = State.DONE
       }
       State.PINCH -> if (lifted == fingerId || lifted == secondId) {
-        if (direct && picture.viewport.zoomed) {
+        if (direct && picture.viewport.movable) {
           if (lifted == fingerId) fingerId = secondId
           val i = e.findPointerIndex(fingerId)
           start(e.getX(i), e.getY(i), e.eventTime)
@@ -299,7 +299,8 @@ internal class TouchInput(
   private fun up(e: MotionEvent) {
     view.removeCallbacks(longPress)
     when (state) {
-      State.TAP -> if (tapAllowed) click(e)
+      // A finger that rests on a trackpad doesn't click.
+      State.TAP -> if (tapAllowed && (direct || e.eventTime - downAt < TAP_MS)) click(e)
       State.LONG_PRESS -> rightClick(startX, startY)
       State.MOVE -> if (tapAllowed) {
         restorePointer()
@@ -381,7 +382,7 @@ internal class TouchInput(
   private fun panAtEdge() {
     if (state != State.DRAG) return
     val v = picture.viewport
-    if (v.zoomed) {
+    if (v.movable) {
       val dx = edge(lastX, v.area[0], v.area[2])
       val dy = edge(lastY, v.area[1], v.area[3])
       if (dx != 0f || dy != 0f) {

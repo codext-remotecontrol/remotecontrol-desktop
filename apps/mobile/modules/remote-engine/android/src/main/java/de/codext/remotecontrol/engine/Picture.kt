@@ -10,7 +10,12 @@ import kotlin.math.abs
  * Puts the video and the pointer where the [Viewport] says. The surface keeps one layout size for good and is only
  * scaled and moved, so zooming, rotating or a new resolution never make the system resize it or show it empty.
  */
-internal class Picture(private val surface: SurfaceView, private val pointer: Pointer, private val onZoom: (Float) -> Unit) {
+internal class Picture(
+  private val surface: SurfaceView,
+  private val pointer: Pointer,
+  private val isTyping: () -> Boolean,
+  private val onZoom: (Float) -> Unit,
+) {
   val viewport = Viewport()
 
   /** False until there is something to see: an empty surface is black. */
@@ -19,6 +24,7 @@ internal class Picture(private val surface: SurfaceView, private val pointer: Po
       if (field == value) return
       field = value
       apply(elastic = false)
+      pointer.hasPicture = value
     }
 
   private val margin = FOLLOW_MARGIN_DP * surface.resources.displayMetrics.density
@@ -28,8 +34,8 @@ internal class Picture(private val surface: SurfaceView, private val pointer: Po
   private var held = false
 
   /** Zoom, centre and free area at both ends of the animation. */
-  private val from = FloatArray(7)
-  private val to = FloatArray(7)
+  private val from = FloatArray(8)
+  private val to = FloatArray(8)
   private val animator = ValueAnimator.ofFloat(0f, 1f).apply {
     duration = ANIMATION_MS
     interpolator = DecelerateInterpolator(1.8f)
@@ -72,7 +78,7 @@ internal class Picture(private val surface: SurfaceView, private val pointer: Po
     } else {
       animate {
         viewport.place(elastic = false)
-        if (viewport.zoomed) viewport.follow(pointer.x, pointer.y, margin)
+        if (viewport.movable) viewport.follow(pointer.x, pointer.y, margin)
       }
     }
   }
@@ -119,9 +125,9 @@ internal class Picture(private val surface: SurfaceView, private val pointer: Po
     animate { viewport.zoom = 1f }
   }
 
-  /** Keeps the pointer in sight while zoomed in. */
+  /** Keeps the pointer in sight while only a part of the picture is visible. */
   fun follow() {
-    if (!viewport.zoomed || animator.isRunning) return pointer.place(viewport)
+    if (!viewport.movable || animator.isRunning) return pointer.place(viewport)
     glide.stop()
     viewport.follow(pointer.x, pointer.y, margin)
     apply(elastic = false)
@@ -149,14 +155,16 @@ internal class Picture(private val surface: SurfaceView, private val pointer: Po
     state[0] = viewport.zoom
     state[1] = viewport.centerX
     state[2] = viewport.centerY
-    viewport.area.copyInto(state, 3)
+    state[3] = viewport.fitBottom
+    viewport.area.copyInto(state, 4)
   }
 
   private inline fun load(state: (Int) -> Float) {
     viewport.zoom = state(0)
     viewport.centerX = state(1)
     viewport.centerY = state(2)
-    for (i in 0..3) viewport.area[i] = state(3 + i)
+    viewport.fitBottom = state(3)
+    for (i in 0..3) viewport.area[i] = state(4 + i)
   }
 
   private fun updateArea() {
@@ -164,6 +172,10 @@ internal class Picture(private val surface: SurfaceView, private val pointer: Po
     viewport.area[1] = obscured[1]
     viewport.area[2] = maxOf(viewWidth - obscured[2], obscured[0] + 1)
     viewport.area[3] = maxOf(viewHeight - obscured[3], obscured[1] + 1)
+    val landscape = viewWidth > viewHeight
+    viewport.topAligned = !landscape
+    // The keyboard leaves so little height in landscape that a whole picture would be tiny: it keeps its size there.
+    viewport.fitBottom = if (landscape && isTyping()) viewHeight.toFloat() else viewport.area[3]
   }
 
   private fun apply(elastic: Boolean) {

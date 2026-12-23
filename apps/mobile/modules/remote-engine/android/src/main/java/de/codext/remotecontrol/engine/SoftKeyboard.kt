@@ -2,6 +2,7 @@ package de.codext.remotecontrol.engine
 
 import android.content.Context
 import android.icu.text.BreakIterator
+import android.provider.Settings
 import android.text.InputType
 import android.view.KeyEvent
 import android.view.View
@@ -65,14 +66,20 @@ internal class SoftKeyboard(private val view: View, private val input: InputSend
 
   fun connect(info: EditorInfo): InputConnection? {
     if (!wanted) return null
-    info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
-      InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+    info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+    // Others go on correcting words, which ruins commands, unless they take it for a password. Google's keyboard
+    // listens, and as a password field it would hide its emoji and voice keys.
+    if (!usesGoogleKeyboard()) info.inputType = info.inputType or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
     info.imeOptions = EditorInfo.IME_ACTION_NONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or
       EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
     info.initialSelStart = 0
     info.initialSelEnd = 0
     return Connection()
   }
+
+  private fun usesGoogleKeyboard() =
+    Settings.Secure.getString(view.context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+      ?.startsWith("com.google.android.inputmethod.latin/") == true
 
   /**
    * To the keyboard this is a field that holds only the word being composed. A change of that word reaches the

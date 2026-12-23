@@ -28,8 +28,11 @@ internal object Native {
   @JvmStatic external fun text(session: Long, text: String)
   @JvmStatic external fun shortcut(session: Long, modifiers: Int, text: String)
   @JvmStatic external fun releaseAll(session: Long)
-  @JvmStatic external fun clipboardText(session: Long, text: String, paste: Boolean)
-  @JvmStatic external fun clipboardImage(session: Long, png: ByteArray, paste: Boolean)
+
+  /** Both wait until it is sent, for seconds if need be. False when nothing was sent. */
+  @JvmStatic external fun clipboardText(session: Long, text: String, paste: Boolean): Boolean
+  @JvmStatic external fun clipboardImage(session: Long, png: ByteArray, paste: Boolean): Boolean
+
   @JvmStatic external fun command(session: Long, json: String): Boolean
   @JvmStatic external fun retry(session: Long, password: String)
   @JvmStatic external fun acceptHostKey(session: Long)

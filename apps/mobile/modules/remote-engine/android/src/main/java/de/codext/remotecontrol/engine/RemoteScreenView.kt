@@ -3,8 +3,10 @@ package de.codext.remotecontrol.engine
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.Rect
-import android.net.Uri
+import android.graphics.RectF
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -24,7 +26,6 @@ import com.facebook.react.uimanager.events.NativeGestureUtil
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
-import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
@@ -44,9 +45,9 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
   private val surface = SurfaceView(context)
   private val pointerView = PointerView(context)
   private val pointer = Pointer(pointerView, settings)
-  private val picture = Picture(surface, pointer, ::zoomChanged)
   private val input = InputSender(this) { onModifiersUsed(Unit) }
   private val keyboard = SoftKeyboard(this, input) { onKeyboardClosed(Unit) }
+  private val picture = Picture(surface, pointer, { keyboard.wanted }, ::zoomChanged)
   private val mouse = MouseInput(picture, pointer, input, settings)
   private val touch = TouchInput(this, picture, pointer, input, settings, Actions())
   private val decoder = VideoDecoder(DecoderListener())
@@ -55,6 +56,12 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
   private var session: Session? = null
   private var surfaceReady = false
   private var firstFrameReported = false
+  private var keyboardShown = false
+  private var inputEnabled = true
+
+  /** The last picture, for the moments without a surface: leaving with an animation and coming back to the app. */
+  private var still: Bitmap? = null
+  private val stillPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
   init {
     isFocusable = true
@@ -74,6 +81,7 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
     touch.stop()
     pointer.setSession(s)
     picture.visible = false
+    still = null
     firstFrameReported = false
     connectSurface()
   }
@@ -89,7 +97,36 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
     pointer.updateVisibility()
   }
 
-  fun setKeyboard(shown: Boolean) = keyboard.setWanted(shown)
+  fun setKeyboard(shown: Boolean) {
+    keyboardShown = shown
+    keyboard.setWanted(shown && inputEnabled)
+  }
+
+  /** Off while something else covers the screen, such as the app's lock: nothing may reach the computer then. */
+  fun setInputEnabled(on: Boolean) {
+    if (on == inputEnabled) return
+    inputEnabled = on
+    if (!on) {
+      keyboard.setWanted(false)
+      cancelTouch()
+      input.releaseAll()
+    }
+    // Losing this also takes the focus away.
+    isFocusable = on
+    isFocusableInTouchMode = on
+    if (on) {
+      takeFreeFocus()
+      keyboard.setWanted(keyboardShown)
+    }
+  }
+
+  private fun cancelTouch() {
+    touch.stop()
+    val now = SystemClock.uptimeMillis()
+    val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
+    touch.onTouch(cancel)
+    cancel.recycle()
+  }
 
   fun setModifiers(bits: Int) {
     input.modifiers = bits
@@ -116,6 +153,14 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
   override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
     picture.layout(r - l, b - t)
     pointerView.fitLayout()
+  }
+
+  override fun dispatchDraw(canvas: Canvas) {
+    still?.takeUnless { picture.visible }?.let {
+      val v = picture.viewport
+      canvas.drawBitmap(it, null, RectF(v.x, v.y, v.x + v.width, v.y + v.height), stillPaint)
+    }
+    super.dispatchDraw(canvas)
   }
 
   override fun onAttachedToWindow() {
@@ -156,12 +201,13 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
 
   /** Before the on-screen keyboard, which would compose words from what a real one types. */
   override fun dispatchKeyEventPreIme(event: KeyEvent): Boolean {
-    val code = domCode(event) ?: return super.dispatchKeyEventPreIme(event)
+    val code = domCode(event)?.takeIf { inputEnabled } ?: return super.dispatchKeyEventPreIme(event)
     input.key(code, event.action == KeyEvent.ACTION_DOWN)
     return true
   }
 
   override fun onTouchEvent(event: MotionEvent): Boolean {
+    if (!inputEnabled && event.actionMasked == MotionEvent.ACTION_DOWN) return false
     when (event.actionMasked) {
       MotionEvent.ACTION_DOWN -> {
         requestFocus()
@@ -176,18 +222,20 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
         interaction(false)
       }
     }
+    if (!inputEnabled) return true
     if (mouse.handles(event)) mouse.onTouch(event) else touch.onTouch(event)
     return true
   }
 
   override fun onHoverEvent(event: MotionEvent): Boolean {
+    if (!inputEnabled) return false
     pointer.hiddenByFinger = false
     mouse.onHover(event)
     return true
   }
 
   override fun onGenericMotionEvent(event: MotionEvent) =
-    (mouse.handles(event) && mouse.onGenericMotion(event)) || super.onGenericMotionEvent(event)
+    (inputEnabled && mouse.handles(event) && mouse.onGenericMotion(event)) || super.onGenericMotionEvent(event)
 
   override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? =
     if (picture.visible) PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL) else super.onResolvePointerIcon(event, pointerIndex)
@@ -225,26 +273,20 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
   }
 
   /** The picture without the pointer, as a file in the cache folder. */
-  private fun snapshot(maxWidth: Int, png: Boolean, done: (String?) -> Unit) {
-    if (!picture.visible) return done(null)
+  private fun snapshot(maxWidth: Int, png: Boolean, done: (String?) -> Unit) = copyPicture(maxWidth) { bitmap ->
+    if (bitmap == null) return@copyPicture done(null)
+    thread(name = "rc-snapshot") { done(runCatching { Snapshots(context).save(bitmap, png) }.getOrNull()) }
+  }
+
+  private fun copyPicture(maxWidth: Int, done: (Bitmap?) -> Unit) {
+    if (!picture.visible) return done(still)
     val width = minOf(maxWidth, picture.viewport.pictureWidth.toInt()).coerceAtLeast(1)
     val height = (width * picture.viewport.pictureHeight / picture.viewport.pictureWidth).toInt().coerceAtLeast(1)
     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     PixelCopy.request(surface, bitmap, { result ->
-      if (result != PixelCopy.SUCCESS) return@request done(null)
-      thread(name = "rc-snapshot") { done(runCatching { save(bitmap, png) }.getOrNull()) }
+      if (result == PixelCopy.SUCCESS) still = bitmap
+      done(still)
     }, Handler(Looper.getMainLooper()))
-  }
-
-  private fun save(bitmap: Bitmap, png: Boolean): String {
-    val now = System.currentTimeMillis()
-    val folder = File(context.cacheDir, "remote-snapshots").apply { mkdirs() }
-    folder.listFiles()?.forEach { if (now - it.lastModified() > SNAPSHOT_LIFE_MS) it.delete() }
-    val file = File(folder, "$now.${if (png) "png" else "jpg"}")
-    file.outputStream().use {
-      bitmap.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it)
-    }
-    return Uri.fromFile(file).toString()
   }
 
   private inner class SurfaceEvents : SurfaceHolder.Callback {
@@ -259,6 +301,7 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
     override fun surfaceDestroyed(holder: SurfaceHolder) {
       surfaceReady = false
       picture.visible = false
+      invalidate()
       session?.hide(screen)
       decoder.clearSurface()
     }
@@ -283,6 +326,9 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
         if (!surfaceReady) return@post
         picture.setSize(width, height)
         picture.visible = true
+        // A picture that still arrives while the app goes away won't be there when it comes back.
+        if (session?.inBackground != true) still = null
+        invalidate()
         if (!firstFrameReported) {
           firstFrameReported = true
           onFirstFrame(Unit)
@@ -306,6 +352,8 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
 
     override fun snapshot(maxWidth: Int, png: Boolean, done: (String?) -> Unit) =
       this@RemoteScreenView.snapshot(maxWidth, png, done)
+
+    override fun keepPicture() = copyPicture(STILL_WIDTH) {}
 
     override fun onStatus(connected: Boolean) {
       if (connected) return
@@ -332,7 +380,6 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
   private companion object {
     const val IDLE_MS = 300L
     const val ZOOM_REPORT_MS = 100L
-    const val JPEG_QUALITY = 85
-    const val SNAPSHOT_LIFE_MS = 24 * 60 * 60 * 1000L
+    const val STILL_WIDTH = 1280
   }
 }

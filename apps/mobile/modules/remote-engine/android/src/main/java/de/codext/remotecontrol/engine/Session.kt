@@ -7,8 +7,11 @@ import android.os.Build
 import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.locks.ReentrantLock
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
+import kotlin.concurrent.thread
+import kotlin.concurrent.withLock
 import kotlin.concurrent.write
 
 /** What a [Session] shows on. Called on engine threads. */
@@ -16,6 +19,9 @@ internal interface SessionScreen {
   fun onVideo(data: ByteBuffer, key: Boolean)
   fun onCursor()
   fun onStatus(connected: Boolean)
+
+  /** On the main thread, before the app goes away: the surface with the picture won't survive that. */
+  fun keepPicture()
 
   /** On the main thread. Answers with a file:// URI, or null without a picture. */
   fun snapshot(maxWidth: Int, png: Boolean, done: (String?) -> Unit)
@@ -26,6 +32,9 @@ internal class Session(val id: String, private val context: Context, private val
   NativeCallbacks {
   private val lock = ReentrantReadWriteLock()
   private var pointer = 0L
+
+  /** Held while the clipboard is sent: that takes too long for [lock], which moves of the pointer need as well. */
+  private val sending = ReentrantLock()
 
   @Volatile var screen: SessionScreen? = null
     private set
@@ -55,8 +64,14 @@ internal class Session(val id: String, private val context: Context, private val
   private val clipboard = PhoneClipboard(context)
   private var wifi: WifiManager.WifiLock? = null
 
-  fun connect(options: String): Boolean {
-    val p = Native.connect(options, this)
+  private var quality = JSONObject()
+
+  @Volatile var inBackground = false
+    private set
+
+  fun connect(options: JSONObject): Boolean {
+    quality = qualityCommand(options.optString("quality", "balanced"), options.optInt("maxFps"))
+    val p = Native.connect(options.toString(), this)
     lock.write { pointer = p }
     return p != 0L
   }
@@ -65,10 +80,22 @@ internal class Session(val id: String, private val context: Context, private val
     open = false
     connected = false
     val p = lock.write { pointer.also { pointer = 0 } }
-    // Nobody can get at the pointer any more, so this needs no lock and can't wait for a callback that does.
-    if (p != 0L) Native.free(p)
+    if (p != 0L) free(p)
     if (audio.isInitialized()) audio.value.release()
     updateWifi()
+  }
+
+  /** Nobody can get at the pointer any more, so this needs no [lock] and can't wait for a callback that does. */
+  private fun free(p: Long) {
+    if (sending.tryLock()) {
+      try {
+        Native.free(p)
+      } finally {
+        sending.unlock()
+      }
+    } else {
+      thread(name = "rc-free") { sending.withLock { Native.free(p) } }
+    }
   }
 
   private inline fun <T> native(block: (Long) -> T): T? = lock.read { if (pointer == 0L) null else block(pointer) }
@@ -81,20 +108,32 @@ internal class Session(val id: String, private val context: Context, private val
   fun text(text: String) = native { Native.text(it, text) }
   fun shortcut(modifiers: Int, text: String) = native { Native.shortcut(it, modifiers, text) }
   fun releaseAll() = native { Native.releaseAll(it) }
-  fun command(json: String) = native { Native.command(it, json) } ?: false
-  fun requestKeyframe() = command("""{"t":"keyframe"}""")
+  fun requestKeyframe() = send(JSONObject().put("t", "keyframe"))
   fun retry(password: String) = native { Native.retry(it, password) }
   fun acceptHostKey() = native { Native.acceptHostKey(it) }
   fun offeredFingerprint() = native { Native.offeredFingerprint(it) }
 
-  /** What was sent, as JavaScript names it. */
-  fun sendClipboard(paste: Boolean): String {
-    when (val c = clipboard.read()) {
-      is PhoneClipboard.Content.Text -> native { Native.clipboardText(it, c.text, paste) }?.let { return "text" }
-      is PhoneClipboard.Content.Png -> native { Native.clipboardImage(it, c.data, paste) }?.let { return "image" }
-      null -> Unit
+  /** False when it is not a command. */
+  fun command(c: JSONObject): Boolean {
+    if (c.optString("t") == "quality") quality = c
+    return send(c)
+  }
+
+  private fun send(c: JSONObject) = native { Native.command(it, c.toString()) } ?: false
+
+  /** What was sent, as JavaScript names it, or null when that failed. Not for the main thread. */
+  fun sendClipboard(paste: Boolean): String? {
+    val content = clipboard.read() ?: return "empty"
+    val sent = sending.withLock {
+      val p = lock.read { pointer }
+      when {
+        p == 0L -> false
+        content is PhoneClipboard.Content.Text -> Native.clipboardText(p, content.text, paste)
+        content is PhoneClipboard.Content.Png -> Native.clipboardImage(p, content.data, paste)
+        else -> false
+      }
     }
-    return "empty"
+    return if (!sent) null else if (content is PhoneClipboard.Content.Text) "text" else "image"
   }
 
   fun show(on: SessionScreen) {
@@ -109,7 +148,12 @@ internal class Session(val id: String, private val context: Context, private val
   }
 
   fun setInBackground(background: Boolean) {
-    if (background) releaseAll()
+    inBackground = background
+    if (background) {
+      releaseAll()
+      screen?.keepPicture()
+    }
+    if (connected) send(if (background) BACKGROUND_QUALITY else quality)
     if (audio.isInitialized()) audio.value.setInBackground(background)
   }
 
@@ -142,6 +186,7 @@ internal class Session(val id: String, private val context: Context, private val
     when (event.optString("type")) {
       "status" -> {
         connected = event.optString("status") == "connected"
+        if (connected && inBackground) send(BACKGROUND_QUALITY)
         updateWifi()
         screen?.onStatus(connected)
       }
@@ -191,6 +236,14 @@ internal class Session(val id: String, private val context: Context, private val
   override fun onClipboardImage(png: ByteArray) {
     if (open) clipboard.setImage(png)
   }
+
+  private companion object {
+    fun qualityCommand(quality: String, maxFps: Int): JSONObject =
+      JSONObject().put("t", "quality").put("quality", quality).put("maxFps", maxFps)
+
+    /** The engine can't pause the picture, which would use up mobile data while nobody sees it. */
+    val BACKGROUND_QUALITY = qualityCommand("speed", 1)
+  }
 }
 
 /** The open connections by handle. */
@@ -201,7 +254,7 @@ internal object Sessions {
   operator fun get(id: String): Session? = open[id]
 
   @Synchronized
-  fun connect(context: Context, options: String, onEvent: (String, Map<String, Any?>) -> Unit): Session? {
+  fun connect(context: Context, options: JSONObject, onEvent: (String, Map<String, Any?>) -> Unit): Session? {
     val id = "s${++last}"
     val session = Session(id, context) { onEvent(id, it) }
     open[id] = session

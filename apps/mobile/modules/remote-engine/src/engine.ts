@@ -51,6 +51,11 @@ declare class RemoteEngineModule extends NativeModule<Events> {
   sendClipboard(session: string, options: { paste: boolean }): Promise<'text' | 'image' | 'empty'>
   /** The current picture as a file:// URI in the cache folder, at most `maxWidth` wide; null before the first frame. */
   snapshot(session: string, options: { maxWidth?: number; format: 'jpeg' | 'png' }): Promise<string | null>
+  /**
+   * Android 10 and later: moves a file:// URI into the phone's Downloads, folder "RemoteControl". Resolves with its new
+   * URI. Rejects, also for a video/mp4 that was not completed.
+   */
+  saveToDownloads?(uri: string, mimeType?: string): Promise<string>
 }
 
 export const RemoteEngine = requireNativeModule<RemoteEngineModule>('RemoteEngine')
