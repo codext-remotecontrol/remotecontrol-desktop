@@ -66,6 +66,9 @@ internal class Session(val id: String, private val context: Context, private val
 
   private var quality = JSONObject()
 
+  /** Whether the engine was last told [BACKGROUND_QUALITY], which it also uses for its next connection. */
+  private var throttled = false
+
   @Volatile var inBackground = false
     private set
 
@@ -115,8 +118,15 @@ internal class Session(val id: String, private val context: Context, private val
 
   /** False when it is not a command. */
   fun command(c: JSONObject): Boolean {
-    if (c.optString("t") == "quality") quality = c
-    return send(c)
+    if (c.optString("t") != "quality") return send(c)
+    quality = c
+    return sendQuality()
+  }
+
+  @Synchronized
+  private fun sendQuality(): Boolean {
+    throttled = inBackground
+    return send(if (inBackground) BACKGROUND_QUALITY else quality)
   }
 
   private fun send(c: JSONObject) = native { Native.command(it, c.toString()) } ?: false
@@ -153,7 +163,7 @@ internal class Session(val id: String, private val context: Context, private val
       releaseAll()
       screen?.keepPicture()
     }
-    if (connected) send(if (background) BACKGROUND_QUALITY else quality)
+    if (connected) sendQuality()
     if (audio.isInitialized()) audio.value.setInBackground(background)
   }
 
@@ -186,7 +196,7 @@ internal class Session(val id: String, private val context: Context, private val
     when (event.optString("type")) {
       "status" -> {
         connected = event.optString("status") == "connected"
-        if (connected && inBackground) send(BACKGROUND_QUALITY)
+        if (connected && (inBackground || throttled)) sendQuality()
         updateWifi()
         screen?.onStatus(connected)
       }
