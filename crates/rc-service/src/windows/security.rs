@@ -7,16 +7,15 @@ use std::path::Path;
 use ::windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GENERIC_WRITE, HANDLE, HLOCAL, LUID};
 use ::windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-    ConvertStringSidToSidW, SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+    ConvertStringSidToSidW, SDDL_REVISION_1,
 };
 use ::windows::Win32::Security::{
-    ACL, AdjustTokenPrivileges, CreateWellKnownSid, DACL_SECURITY_INFORMATION,
-    GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetTokenInformation,
+    AdjustTokenPrivileges, CreateWellKnownSid, DACL_SECURITY_INFORMATION, GetTokenInformation,
     LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, OWNER_SECURITY_INFORMATION,
     PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_PRIVILEGE_ENABLED,
-    SECURITY_ATTRIBUTES, SECURITY_MAX_SID_SIZE, SetTokenInformation, TOKEN_ACCESS_MASK,
-    TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_PRIVILEGES, TOKEN_OWNER, TOKEN_PRIVILEGES, TOKEN_QUERY,
-    TOKEN_USER, TokenOwner, TokenUser, WinBuiltinAdministratorsSid,
+    SECURITY_ATTRIBUTES, SECURITY_MAX_SID_SIZE, SetFileSecurityW, SetTokenInformation,
+    TOKEN_ACCESS_MASK, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_PRIVILEGES, TOKEN_OWNER,
+    TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenUser, WinBuiltinAdministratorsSid,
 };
 use ::windows::Win32::Storage::FileSystem::{
     CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_NONE,
@@ -81,7 +80,8 @@ pub fn private_file(path: &Path) -> Result<File> {
     .map(|h| own(h).into())
 }
 
-/// Creates a folder with these access rights, or gives them to the one that is there.
+/// Creates a folder with these access rights, or gives them to the one that is there. What is in that one keeps its
+/// own: passing them on would follow links.
 pub fn folder(path: &Path, sddl: &str) -> Result<()> {
     let name = HSTRING::from(path.as_os_str());
     let descriptor = Descriptor::parse(sddl)?;
@@ -93,22 +93,13 @@ pub fn folder(path: &Path, sddl: &str) -> Result<()> {
         }
         created => return created,
     }
-    let sd = PSECURITY_DESCRIPTOR(descriptor.0.0);
-    let (mut owner, mut dacl) = (PSID::default(), std::ptr::null_mut::<ACL>());
-    let (mut present, mut defaulted) = (BOOL(0), BOOL(0));
     unsafe {
-        GetSecurityDescriptorOwner(sd, &mut owner, &mut defaulted)?;
-        GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted)?;
-        SetNamedSecurityInfoW(
+        SetFileSecurityW(
             &name,
-            SE_FILE_OBJECT,
             OWNER_SECURITY_INFORMATION
                 | DACL_SECURITY_INFORMATION
                 | PROTECTED_DACL_SECURITY_INFORMATION,
-            Some(owner),
-            None,
-            Some(dacl),
-            None,
+            PSECURITY_DESCRIPTOR(descriptor.0.0),
         )
         .ok()
     }

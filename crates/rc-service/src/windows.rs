@@ -195,14 +195,17 @@ fn install_for(owner: &str, version: &str) -> Result<()> {
     let layout = Layout::system();
     let base = &layout.base;
 
-    // The owner may have turned this one into a link to another folder, which must not get these access rights.
-    remove(&layout.inbox())?;
-    for (path, rights) in [
-        (base, security::BASE.to_string()),
-        (&layout.state(), security::PRIVATE.to_string()),
-        (&layout.inbox(), security::inbox(&owner)),
-    ] {
-        security::folder(path, &rights).map_err(win(&path.to_string_lossy()))?;
+    let folder = |path: &Path, rights: &str| {
+        security::folder(path, rights).map_err(win(&path.to_string_lossy()))
+    };
+    folder(base, security::BASE)?;
+    folder(&layout.state(), security::PRIVATE)?;
+    // Made anew for another owner, or when its owner has turned it into a link.
+    let inbox = layout.inbox();
+    let same_owner = layout.installed().is_some_and(|i| i.owner == owner);
+    if !(same_owner && std::fs::symlink_metadata(&inbox).is_ok_and(|m| m.is_dir())) {
+        remove(&inbox)?;
+        folder(&inbox, &security::inbox(&owner))?;
     }
     private_key(&layout.key_file())?;
 

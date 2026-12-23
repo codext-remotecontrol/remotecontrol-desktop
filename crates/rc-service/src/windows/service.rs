@@ -553,6 +553,7 @@ fn watch() -> Result<()> {
         if let Some(old) = host.take_if(|h| Some(h.session) != session) {
             tracing::info!("ending the login screen host of session {}", old.session);
             old.stop(&events);
+            crashes = 0;
         }
         if stopping {
             return Ok(());
