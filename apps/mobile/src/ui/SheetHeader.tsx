@@ -6,6 +6,7 @@ import { t } from '@/i18n'
 
 import { IconButton } from './IconButton'
 import { Text } from './Text'
+import { SHEET_WIDTH } from './theme'
 
 type Props = { title: string; subtitle?: string; leading?: ReactNode; trailing?: ReactNode }
 
@@ -34,6 +35,9 @@ export function SheetHeader({ title, subtitle, leading, trailing }: Props) {
 
 const styles = StyleSheet.create({
   header: {
+    width: '100%',
+    maxWidth: SHEET_WIDTH,
+    alignSelf: 'center',
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 16,

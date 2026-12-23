@@ -1,6 +1,5 @@
 import { useState } from 'react'
-import { View } from 'react-native'
-import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { ScrollView, StyleSheet, View } from 'react-native'
 
 import type { PointerMode } from '@/engine'
 import { t } from '@/i18n'
@@ -9,14 +8,16 @@ import { useSession } from '@/session/store'
 import { Group, Row } from '@/ui/Group'
 import { Segmented } from '@/ui/Segmented'
 import { SheetHeader } from '@/ui/SheetHeader'
+import { GUTTER, SHEET_WIDTH } from '@/ui/theme'
+import { useSheetPadding } from '@/ui/useSheetPadding'
 
 export default function Gestures() {
-  const insets = useSafeAreaInsets()
+  const paddingBottom = useSheetPadding()
   const [mode, setMode] = useState<PointerMode>(() => useSession.getState().pointerMode)
   return (
-    <View style={{ paddingBottom: Math.max(insets.bottom, 20) }}>
+    <ScrollView alwaysBounceVertical={false} contentContainerStyle={{ paddingBottom }}>
       <SheetHeader title={t('gestures.title')} />
-      <View style={{ paddingHorizontal: 16, paddingTop: 6, gap: 16 }}>
+      <View style={styles.body}>
         <Segmented
           label={t('gestures.title')}
           value={mode}
@@ -32,6 +33,17 @@ export default function Gestures() {
           ))}
         </Group>
       </View>
-    </View>
+    </ScrollView>
   )
 }
+
+const styles = StyleSheet.create({
+  body: {
+    width: '100%',
+    maxWidth: SHEET_WIDTH,
+    alignSelf: 'center',
+    paddingHorizontal: GUTTER,
+    paddingTop: 6,
+    gap: 16,
+  },
+})

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ActivityIndicator, StyleSheet, Switch, View } from 'react-native'
+import { ActivityIndicator, StyleSheet, View } from 'react-native'
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated'
 
 import { RemoteEngine } from '@/engine'
@@ -9,6 +9,7 @@ import { Button } from '@/ui/Button'
 import { Field } from '@/ui/Field'
 import { Glass } from '@/ui/Glass'
 import { Text } from '@/ui/Text'
+import { Toggle } from '@/ui/Toggle'
 
 import { askThere, command, reconnect, retryWithPassword, trustNewKey } from './controller'
 import { Backdrop } from './LastPicture'
@@ -183,7 +184,7 @@ function Option({ label, value, onChange }: { label: string; value: boolean; onC
       <Text kind="callout" style={styles.optionLabel}>
         {label}
       </Text>
-      <Switch value={value} onValueChange={onChange} accessibilityLabel={label} />
+      <Toggle value={value} onValueChange={onChange} label={label} />
     </View>
   )
 }

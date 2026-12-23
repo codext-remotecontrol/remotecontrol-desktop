@@ -13,7 +13,16 @@ export function readPassword(id: string): string | null {
   }
 }
 
-export function writePassword(id: string, password: string | null): void {
-  if (password) SecureStore.setItem(key(id), password, options)
-  else void SecureStore.deleteItemAsync(key(id), options).catch(() => {})
+/** Tells whether a password is stored now. Without a safe place it is not kept at all. */
+export function writePassword(id: string, password: string | null): boolean {
+  if (!password) {
+    void SecureStore.deleteItemAsync(key(id), options).catch(() => {})
+    return false
+  }
+  try {
+    SecureStore.setItem(key(id), password, options)
+    return true
+  } catch {
+    return false
+  }
 }

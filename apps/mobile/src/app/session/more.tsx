@@ -1,6 +1,5 @@
 import { useRouter } from 'expo-router'
-import { Alert, ScrollView, StyleSheet, Switch, View } from 'react-native'
-import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { Alert, ScrollView, StyleSheet, View } from 'react-native'
 
 import { type HostInfo, Mod, type Quality, RemoteEngine } from '@/engine'
 import { t } from '@/i18n'
@@ -13,7 +12,9 @@ import { useNow } from '@/session/useNow'
 import { Group, Row } from '@/ui/Group'
 import { Segmented } from '@/ui/Segmented'
 import { SheetHeader } from '@/ui/SheetHeader'
-import { GUTTER } from '@/ui/theme'
+import { Toggle } from '@/ui/Toggle'
+import { GUTTER, SHEET_WIDTH } from '@/ui/theme'
+import { useSheetPadding } from '@/ui/useSheetPadding'
 
 const statsLine = ({ path, rttMs, fps }: Stats) =>
   [t(`path.${path}`), `${Math.max(1, Math.round(rttMs))} ms`, t('more.fps', { n: Math.round(fps) })].join(', ')
@@ -30,7 +31,7 @@ function confirmRestart(name: string, host: HostInfo) {
 
 export default function More() {
   const router = useRouter()
-  const insets = useSafeAreaInsets()
+  const paddingBottom = useSheetPadding()
   const name = useSessionName()
   const { host, permissions, stats, quality, sound, unread, recording, status, handle } = useSession()
   const now = useNow(!!recording)
@@ -44,7 +45,7 @@ export default function More() {
   }
 
   return (
-    <ScrollView alwaysBounceVertical={false} contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 20) }}>
+    <ScrollView alwaysBounceVertical={false} contentContainerStyle={{ paddingBottom }}>
       <SheetHeader title={name} subtitle={stats ? statsLine(stats) : undefined} />
       <View style={styles.body}>
         <View style={styles.tiles}>
@@ -109,11 +110,11 @@ export default function More() {
             label={t('more.sound')}
             disabled={off || !permissions?.audio}
             trailing={
-              <Switch
+              <Toggle
                 value={sound}
                 disabled={off || !permissions?.audio}
                 onValueChange={setSound}
-                accessibilityLabel={t('more.sound')}
+                label={t('more.sound')}
               />
             }
           />
@@ -147,6 +148,13 @@ export default function More() {
 }
 
 const styles = StyleSheet.create({
-  body: { paddingHorizontal: GUTTER, paddingTop: 6, gap: 16 },
+  body: {
+    width: '100%',
+    maxWidth: SHEET_WIDTH,
+    alignSelf: 'center',
+    paddingHorizontal: GUTTER,
+    paddingTop: 6,
+    gap: 16,
+  },
   tiles: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
 })

@@ -30,10 +30,10 @@ export function ComputerCard({ computer, compact }: { computer: Computer; compac
       onLongPress={Platform.OS === 'android' ? () => androidMenu.current?.show() : undefined}
       android_ripple={{ color: colors.press }}
       testID={`computer-${computer.id}`}
-      style={[styles.card, { backgroundColor: colors.card }]}
+      style={{ ...styles.card, backgroundColor: colors.card }}
     >
       <Link.AppleZoom>
-        <View style={[styles.picture, { backgroundColor: colors.fill }]}>
+        <View style={{ ...styles.picture, backgroundColor: colors.fill }}>
           {computer.picture ? (
             <Image
               source={pictureUri(computer.picture)}
@@ -59,7 +59,9 @@ export function ComputerCard({ computer, compact }: { computer: Computer; compac
           <Text kind="footnote" color="muted" numberOfLines={1} style={styles.nameText}>
             {status.text}
           </Text>
-          {!compact && <Icon name={osIcon(computer.os)} size={16} color={colors.muted} weight="regular" />}
+          {!compact && computer.picture && (
+            <Icon name={osIcon(computer.os)} size={16} color={colors.muted} weight="regular" />
+          )}
         </View>
       </View>
     </Pressable>

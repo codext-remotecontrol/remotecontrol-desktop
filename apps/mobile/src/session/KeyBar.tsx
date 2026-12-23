@@ -15,6 +15,8 @@ import { useSession, useSessionComputer } from './store'
 const KEY = 42
 const GAP = 6
 const PADDING = 7
+/** The bar reaches under the round corners of the keyboard. */
+const UNDER = 40
 const DOUBLE_TAP_MS = 320
 const REPEAT_AFTER_MS = 380
 const REPEAT_EVERY_MS = 55
@@ -82,7 +84,7 @@ export function KeyBar({ rows, sticky, onSticky, onHide, inset }: Props) {
   const arrows = keys.arrows.map((k) => cap(k, true))
 
   return (
-    <View style={[styles.bar, { height: keyBarHeight(rows), paddingHorizontal: Math.max(inset, PADDING) }]}>
+    <View style={[styles.bar, { height: keyBarHeight(rows) + UNDER, paddingHorizontal: Math.max(inset, PADDING) }]}>
       {rows === 1 ? (
         <View style={styles.row}>
           {system}
@@ -145,7 +147,7 @@ function Cap({ cap, sticky, fixed, onPress }: CapProps) {
       onPressOut={stop}
       style={({ pressed }) => [
         styles.key,
-        fixed ? styles.fixed : styles.loose,
+        fixed ? styles.cell : styles.loose,
         active && styles.active,
         pressed && !active && styles.pressed,
       ]}
@@ -185,10 +187,11 @@ function Tool({ icon, label, active = false, onPress }: ToolProps) {
 }
 
 const styles = StyleSheet.create({
-  bar: { backgroundColor: '#1c1c1f', paddingVertical: PADDING, gap: GAP },
+  bar: { backgroundColor: '#1c1c1f', paddingTop: PADDING, gap: GAP, marginBottom: -UNDER },
   row: { flexDirection: 'row', gap: GAP, height: KEY },
   gap: { width: 4 },
-  scroll: { flex: 1 },
+  // As wide as four keys and the gaps between them, so that both rows line up.
+  scroll: { flexGrow: 4, flexBasis: 3 * GAP },
   keys: { gap: GAP },
   key: {
     height: KEY,
@@ -198,19 +201,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: 'rgba(255,255,255,0.13)',
   },
-  fixed: { flexGrow: 1, flexBasis: 0, minWidth: 38, maxWidth: 62 },
+  cell: { flexGrow: 1, flexBasis: 0, minWidth: 36 },
   loose: { minWidth: 48, paddingHorizontal: 12 },
   active: { backgroundColor: '#ffffff' },
   pressed: { backgroundColor: 'rgba(255,255,255,0.28)' },
-  tool: {
-    flexGrow: 1,
-    flexBasis: 0,
-    minWidth: 38,
-    maxWidth: 62,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
+  tool: { flexGrow: 1, flexBasis: 0, minWidth: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   dim: { opacity: 0.5 },
   sign: { fontSize: 20, lineHeight: 26 },
   word: { fontSize: 15, lineHeight: 20, fontWeight: '500' },

@@ -1,7 +1,6 @@
 import { useRouter } from 'expo-router'
 import { useEffect, useState } from 'react'
-import { StyleSheet, Switch, View } from 'react-native'
-import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { StyleSheet, View } from 'react-native'
 
 import { t } from '@/i18n'
 import { formatId, idDigits, idProblem, ID_LENGTH } from '@/lib/id'
@@ -13,10 +12,13 @@ import { Button } from '@/ui/Button'
 import { Field } from '@/ui/Field'
 import { SheetHeader } from '@/ui/SheetHeader'
 import { Text } from '@/ui/Text'
+import { Toggle } from '@/ui/Toggle'
+import { SHEET_WIDTH } from '@/ui/theme'
+import { useSheetPadding } from '@/ui/useSheetPadding'
 
 export default function Connect() {
   const router = useRouter()
-  const insets = useSafeAreaInsets()
+  const paddingBottom = useSheetPadding()
   const openSession = useOpenSession()
   const pending = usePendingLink((s) => s.target)
   const [target, setTarget] = useState<ConnectTarget>(pending ?? { id: '' })
@@ -42,7 +44,7 @@ export default function Connect() {
         : t('connect.idHint')
 
   return (
-    <View style={{ paddingBottom: Math.max(insets.bottom, 20) }}>
+    <View style={{ paddingBottom }}>
       <SheetHeader title={t('connect.title')} />
       <View style={styles.body}>
         <View style={styles.block}>
@@ -80,7 +82,7 @@ export default function Connect() {
           {target.password ? (
             <View style={styles.remember}>
               <Text kind="callout">{t('connect.remember')}</Text>
-              <Switch value={remember} onValueChange={setRemember} accessibilityLabel={t('connect.remember')} />
+              <Toggle value={remember} onValueChange={setRemember} label={t('connect.remember')} />
             </View>
           ) : (
             <Text kind="footnote" color="muted" center>
@@ -109,7 +111,7 @@ export default function Connect() {
 }
 
 const styles = StyleSheet.create({
-  body: { paddingHorizontal: 20, paddingTop: 10, gap: 20, width: '100%', maxWidth: 520, alignSelf: 'center' },
+  body: { paddingHorizontal: 20, paddingTop: 10, gap: 20, width: '100%', maxWidth: SHEET_WIDTH, alignSelf: 'center' },
   block: { gap: 9 },
   remember: {
     flexDirection: 'row',

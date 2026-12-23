@@ -63,8 +63,7 @@ export function rememberHost(id: string, host: HostInfo, relay: string | null): 
 }
 
 export function savePassword(id: string, password: string | null): void {
-  writePassword(id, password)
-  updateComputer(id, { hasPassword: !!password })
+  updateComputer(id, { hasPassword: writePassword(id, password) })
 }
 
 export function savePicture(id: string, uri: string, aspect: number | null): void {

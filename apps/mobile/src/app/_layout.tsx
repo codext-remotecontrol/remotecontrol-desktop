@@ -19,7 +19,7 @@ import { t } from '@/i18n'
 import { type Colors, systemColors } from '@/ui/theme'
 import { Toast } from '@/ui/Toast'
 
-export const unstable_settings = { initialRouteName: 'index' }
+export const unstable_settings = { anchor: 'index' }
 
 const navigationTheme = (base: Theme, colors: Colors): Theme => ({
   ...base,
@@ -44,12 +44,15 @@ const sheet: NativeStackNavigationOptions = {
   sheetGrabberVisible: true,
   sheetCornerRadius: Platform.OS === 'android' ? 28 : undefined,
 }
-const fitted: NativeStackNavigationOptions = { ...sheet, sheetAllowedDetents: 'fitToContents' }
-const tall: NativeStackNavigationOptions = { ...sheet, sheetAllowedDetents: [0.65, 1] }
 
 export default function Layout() {
   const scheme = useColorScheme() === 'dark' ? 'dark' : 'light'
   const { background } = systemColors[scheme]
+
+  // Opaque: through glass the picture behind would make the text hard to read.
+  const contentStyle = { backgroundColor: background }
+  const fitted: NativeStackNavigationOptions = { ...sheet, contentStyle, sheetAllowedDetents: 'fitToContents' }
+  const tall: NativeStackNavigationOptions = { ...sheet, contentStyle, sheetAllowedDetents: [0.65, 1] }
 
   useEffect(() => void SystemUI.setBackgroundColorAsync(background), [background])
 

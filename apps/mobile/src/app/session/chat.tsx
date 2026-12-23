@@ -11,7 +11,7 @@ import { Field } from '@/ui/Field'
 import { IconButton } from '@/ui/IconButton'
 import { SheetHeader } from '@/ui/SheetHeader'
 import { Text } from '@/ui/Text'
-import { GUTTER, useColors } from '@/ui/theme'
+import { GUTTER, SHEET_WIDTH, useColors } from '@/ui/theme'
 
 function Bubble({ message }: { message: ChatMessage }) {
   const colors = useColors()
@@ -49,9 +49,14 @@ export default function Chat() {
   }
 
   return (
-    <View style={styles.page}>
+    <View style={styles.page} collapsable={false}>
       <SheetHeader title={t('chat.title')} subtitle={name} />
-      <KeyboardAvoidingView behavior="padding" style={styles.page} automaticOffset>
+      <KeyboardAvoidingView
+        behavior="padding"
+        style={styles.page}
+        automaticOffset
+        keyboardVerticalOffset={-Math.max(0, insets.bottom - 12)}
+      >
         <FlatList
           inverted
           data={[...chat].reverse()}
@@ -94,13 +99,22 @@ export default function Chat() {
 
 const styles = StyleSheet.create({
   page: { flex: 1 },
-  list: { padding: GUTTER, gap: 8, flexGrow: 1 },
+  list: { width: '100%', maxWidth: SHEET_WIDTH, alignSelf: 'center', padding: GUTTER, gap: 8, flexGrow: 1 },
   empty: { paddingHorizontal: 24, paddingVertical: 32 },
   bubble: { maxWidth: '80%', borderRadius: 20, borderCurve: 'continuous', paddingHorizontal: 15, paddingVertical: 9 },
   mine: { alignSelf: 'flex-end' },
   theirs: { alignSelf: 'flex-start' },
   mineText: { color: '#ffffff' },
-  compose: { flexDirection: 'row', alignItems: 'flex-end', gap: 10, paddingHorizontal: GUTTER, paddingTop: 8 },
+  compose: {
+    width: '100%',
+    maxWidth: SHEET_WIDTH,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 10,
+    paddingHorizontal: GUTTER,
+    paddingTop: 8,
+  },
   input: { flex: 1, minHeight: 44, maxHeight: 120, borderRadius: 22, paddingTop: 11, paddingBottom: 11 },
   send: { borderRadius: 22 },
 })

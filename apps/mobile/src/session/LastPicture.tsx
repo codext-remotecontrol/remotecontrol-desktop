@@ -38,7 +38,7 @@ export function Backdrop({ delayed }: { delayed: boolean }) {
         <Image
           source={pictureUri(picture)}
           contentFit="cover"
-          blurRadius={40}
+          blurRadius={60}
           style={StyleSheet.absoluteFill}
           accessible={false}
         />
@@ -50,5 +50,5 @@ export function Backdrop({ delayed }: { delayed: boolean }) {
 
 const styles = StyleSheet.create({
   backdrop: { backgroundColor: '#000000' },
-  shade: { backgroundColor: 'rgba(12,12,14,0.62)' },
+  shade: { backgroundColor: 'rgba(10,10,12,0.8)' },
 })

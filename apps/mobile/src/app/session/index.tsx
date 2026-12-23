@@ -1,5 +1,5 @@
 import { useKeepAwake } from 'expo-keep-awake'
-import { Link, Redirect, useRouter } from 'expo-router'
+import { Link, useRouter } from 'expo-router'
 import { StatusBar } from 'expo-status-bar'
 import { useEffect, useRef, useState } from 'react'
 import { BackHandler, StyleSheet, useWindowDimensions, View } from 'react-native'
@@ -25,10 +25,18 @@ import { ColorOverride, night } from '@/ui/theme'
 
 const LEAVE_WITHIN_MS = 250
 const EDGE = 12
+const opposite = { left: 'right', right: 'left' } as const
 
 export default function SessionScreen() {
   const deviceId = useSession((s) => s.deviceId)
-  return deviceId ? <LiveSession /> : <Redirect href="/" />
+  return deviceId ? <LiveSession /> : <NoSession />
+}
+
+/** Reached without a computer, for example through an old link. */
+function NoSession() {
+  const router = useRouter()
+  useEffect(() => router.dismissTo('/'), [router])
+  return null
 }
 
 function LiveSession() {
@@ -47,6 +55,7 @@ function LiveSession() {
   const [keyboard, setKeyboard] = useState(false)
   const [sticky, setSticky] = useState(NO_MODIFIERS)
   const [controls, setControls] = useState(true)
+  const [zoomed, setZoomed] = useState(false)
   const [docks, setDocks] = useState<{ portrait?: Dock; landscape?: Dock }>({})
 
   const orientation = view.width > view.height ? 'landscape' : 'portrait'
@@ -66,14 +75,14 @@ function LiveSession() {
   const working = overlay.kind === 'none' || overlay.kind === 'pill'
 
   // On a phone the controls go beside the picture, away from the camera; everywhere else to the bottom.
-  const dock = docks[orientation] ?? (landscapePhone ? (cameraSide === 'left' ? 'right' : 'left') : 'bottom')
+  const dock = docks[orientation] ?? (landscapePhone ? (cameraSide === 'right' ? 'left' : 'right') : 'bottom')
   const beside = dock === 'left' ? rect.x : view.width - rect.x - rect.width
   const offset =
     dock === 'bottom'
       ? Math.max(insets.bottom, EDGE)
-      : Math.max(dock === cameraSide && landscapePhone ? insets[dock] : EDGE, (beside - CONTROLS_SIZE) / 2)
-  const coversPicture =
-    dock === 'bottom' ? rect.y + rect.height > view.height - offset - CONTROLS_SIZE : beside < offset + CONTROLS_SIZE
+      : Math.max(landscapePhone && cameraSide !== opposite[dock] ? insets[dock] : EDGE, (beside - CONTROLS_SIZE) / 2)
+  const room = dock === 'bottom' ? view.height - rect.y - rect.height : beside
+  const coversPicture = zoomed || room < offset + CONTROLS_SIZE
 
   const leave = async () => {
     if (leaving.current) return
@@ -121,6 +130,7 @@ function LiveSession() {
             onFirstFrame={() => useSession.setState({ hasPicture: true, seen: true })}
             onModifiersUsed={() => setSticky(usedModifiers)}
             onKeyboardClosed={() => setKeyboard(false)}
+            onZoomChange={({ nativeEvent }) => setZoomed(nativeEvent.scale > 1.01)}
             onToggleControls={() => setControls((on) => !on)}
             onInteraction={({ nativeEvent }) => nativeEvent.active && coversPicture && setControls(false)}
             accessible
@@ -165,6 +175,8 @@ function LiveSession() {
             style={styles.keys}
             offset={{ closed: keyBarHeight(rows), opened: 0 }}
             pointerEvents={typing ? 'auto' : 'none'}
+            accessibilityElementsHidden={!typing}
+            importantForAccessibility={typing ? 'auto' : 'no-hide-descendants'}
           >
             <KeyBar
               rows={rows}

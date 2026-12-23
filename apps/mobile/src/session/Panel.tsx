@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
-import { StyleSheet, View } from 'react-native'
-import { KeyboardAwareScrollView } from 'react-native-keyboard-controller'
+import { ScrollView, StyleSheet, View } from 'react-native'
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller'
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
@@ -17,36 +17,39 @@ export function Panel({ title, body, delayed, children, actions }: Props) {
       exiting={FadeOut.duration(150)}
       style={StyleSheet.absoluteFill}
     >
-      <KeyboardAwareScrollView
-        keyboardShouldPersistTaps="handled"
-        bottomOffset={120}
-        contentContainerStyle={[
-          styles.page,
-          {
-            paddingTop: insets.top + 20,
-            paddingBottom: insets.bottom + 20,
-            paddingHorizontal: Math.max(insets.left, 28),
-          },
-        ]}
-      >
-        <View style={styles.column} accessibilityLiveRegion="polite">
-          <Text kind="title" center accessibilityRole="header" style={styles.title}>
-            {title}
-          </Text>
-          {body && (
-            <Text kind="callout" color="muted" center>
-              {body}
+      <KeyboardAvoidingView behavior="padding" style={styles.fill}>
+        <ScrollView
+          keyboardShouldPersistTaps="handled"
+          alwaysBounceVertical={false}
+          contentContainerStyle={[
+            styles.page,
+            {
+              paddingTop: insets.top + 20,
+              paddingBottom: insets.bottom + 20,
+              paddingHorizontal: Math.max(insets.left, 28),
+            },
+          ]}
+        >
+          <View style={styles.column} accessibilityLiveRegion="polite">
+            <Text kind="title" center accessibilityRole="header" style={styles.title}>
+              {title}
             </Text>
-          )}
-          {children}
-          <View style={styles.actions}>{actions}</View>
-        </View>
-      </KeyboardAwareScrollView>
+            {body && (
+              <Text kind="callout" color="muted" center>
+                {body}
+              </Text>
+            )}
+            {children}
+            <View style={styles.actions}>{actions}</View>
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
     </Animated.View>
   )
 }
 
 const styles = StyleSheet.create({
+  fill: { flex: 1 },
   page: { flexGrow: 1, justifyContent: 'center', alignItems: 'center' },
   column: { width: '100%', maxWidth: 340, gap: 8 },
   title: { fontSize: 24, lineHeight: 30, fontWeight: '700' },

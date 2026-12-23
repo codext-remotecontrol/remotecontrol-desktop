@@ -103,7 +103,7 @@ export const en = {
   'closed.denied.body': 'The person at {name} declined your request.',
   'closed.host-key-changed.title': 'The identity of {name} has changed',
   'closed.host-key-changed.body':
-    'This is normal after RemoteControl was reinstalled there. If it was not, someone may be intercepting the connection.',
+    'This is normal after RemoteControl was reinstalled there. Otherwise someone may be intercepting the connection.',
   'closed.timeout.title': 'No answer',
   'closed.timeout.body': '{name} did not respond in time.',
   'closed.version.title': 'Update required',
@@ -118,7 +118,7 @@ export const en = {
   'closed.closed-by-me.body': 'You ended the session with {name}.',
 
   'key.changed.details': 'Details',
-  'key.changed.before': 'Fingerprint so far',
+  'key.changed.before': 'Known fingerprint',
   'key.changed.now': 'New fingerprint',
   'key.changed.trust': 'Trust new identity',
 

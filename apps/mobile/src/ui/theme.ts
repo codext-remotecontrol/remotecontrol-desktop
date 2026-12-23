@@ -37,7 +37,8 @@ export const night: Colors = {
   background: '#000000',
   card: '#1e1e21',
   text: '#ffffff',
-  muted: 'rgba(255,255,255,0.66)',
+  muted: 'rgba(255,255,255,0.7)',
+  destructive: '#ff7b72',
   fill: 'rgba(255,255,255,0.14)',
   press: 'rgba(255,255,255,0.16)',
 }
@@ -51,3 +52,5 @@ export function useColors(): Colors {
 
 export const systemColors = { light, dark }
 export const GUTTER = 16
+/** Sheets fill the width of a phone in landscape; their content does not have to. */
+export const SHEET_WIDTH = 600

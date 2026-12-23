@@ -11,7 +11,7 @@ import {
 } from 'expo-local-authentication'
 import { openBrowserAsync } from 'expo-web-browser'
 import { useEffect, useState } from 'react'
-import { Alert, Platform, StyleSheet, Switch, TextInput } from 'react-native'
+import { Alert, Platform, StyleSheet, TextInput } from 'react-native'
 
 import { RemoteEngine } from '@/engine'
 import { t } from '@/i18n'
@@ -24,22 +24,17 @@ import { toast } from '@/state/toast'
 import { Choice } from '@/ui/Choice'
 import { Group, Row } from '@/ui/Group'
 import { Page } from '@/ui/Page'
+import { Toggle } from '@/ui/Toggle'
 import { useColors } from '@/ui/theme'
 
-type Flag = { [K in keyof Settings]: Settings[K] extends boolean ? K : never }[keyof Settings]
+type FlagName = { [K in keyof Settings]: Settings[K] extends boolean ? K : never }[keyof Settings]
 
-function Toggle({ name, label }: { name: Flag; label: MessageKey }) {
+function Flag({ name, label }: { name: FlagName; label: MessageKey }) {
   const value = useSettings((s) => s[name])
   return (
     <Row
       label={t(label)}
-      trailing={
-        <Switch
-          value={value}
-          onValueChange={(on) => void changeSettings({ [name]: on })}
-          accessibilityLabel={t(label)}
-        />
-      }
+      trailing={<Toggle value={value} onValueChange={(on) => void changeSettings({ [name]: on })} label={t(label)} />}
     />
   )
 }
@@ -111,14 +106,7 @@ function LockToggle() {
   return (
     <Row
       label={t(label)}
-      trailing={
-        <Switch
-          value={on}
-          onValueChange={(next) => void change(next)}
-          accessibilityLabel={t(label)}
-          testID="app-lock"
-        />
-      }
+      trailing={<Toggle value={on} onValueChange={(next) => void change(next)} label={t(label)} testID="app-lock" />}
     />
   )
 }
@@ -147,8 +135,8 @@ export default function SettingsPage() {
         />
         <Speed name="pointerSpeed" label="settings.pointerSpeed" />
         <Speed name="scrollSpeed" label="settings.scrollSpeed" />
-        <Toggle name="naturalScrolling" label="settings.naturalScrolling" />
-        <Toggle name="haptics" label="settings.haptics" />
+        <Flag name="naturalScrolling" label="settings.naturalScrolling" />
+        <Flag name="haptics" label="settings.haptics" />
       </Group>
 
       <Group footer={t('settings.layoutHint')}>
@@ -175,8 +163,8 @@ export default function SettingsPage() {
           ]}
           onChange={(quality) => changeSettings({ quality })}
         />
-        <Toggle name="sound" label="settings.sound" />
-        <Toggle name="clipboardSync" label="settings.clipboard" />
+        <Flag name="sound" label="settings.sound" />
+        <Flag name="clipboardSync" label="settings.clipboard" />
       </Group>
 
       <Group title={t('settings.app')}>

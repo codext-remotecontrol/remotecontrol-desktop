@@ -106,7 +106,7 @@ export const de: Record<MessageKey, string> = {
   'closed.denied.body': 'Die Person an {name} hat Ihre Anfrage abgelehnt.',
   'closed.host-key-changed.title': 'Die Identität von {name} hat sich geändert',
   'closed.host-key-changed.body':
-    'Das ist normal, wenn RemoteControl dort neu installiert wurde. Falls nicht, fängt vielleicht jemand die Verbindung ab.',
+    'Das ist normal, wenn RemoteControl dort neu installiert wurde. Sonst fängt vielleicht jemand die Verbindung ab.',
   'closed.timeout.title': 'Keine Antwort',
   'closed.timeout.body': '{name} hat nicht rechtzeitig geantwortet.',
   'closed.version.title': 'Update erforderlich',

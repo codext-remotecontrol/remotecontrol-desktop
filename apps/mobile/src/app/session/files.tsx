@@ -15,7 +15,7 @@ import { Icon } from '@/ui/Icon'
 import { IconButton } from '@/ui/IconButton'
 import { SheetHeader } from '@/ui/SheetHeader'
 import { Text } from '@/ui/Text'
-import { useColors } from '@/ui/theme'
+import { SHEET_WIDTH, useColors } from '@/ui/theme'
 
 /** The computer's name for the home folder. */
 const HOME = ''
@@ -59,7 +59,8 @@ export default function Files() {
   }
 
   return (
-    <View style={styles.page}>
+    // One view for the sheet: with several it would lay out the list over the header.
+    <View style={styles.page} collapsable={false}>
       <SheetHeader
         title={folder === HOME ? name : remoteName(folder)}
         leading={
@@ -121,7 +122,7 @@ function Entry({ entry, onPress }: { entry: DirEntry; onPress: () => void }) {
 
 const styles = StyleSheet.create({
   page: { flex: 1 },
-  list: { paddingHorizontal: 8, flexGrow: 1 },
+  list: { width: '100%', maxWidth: SHEET_WIDTH, alignSelf: 'center', paddingHorizontal: 8, flexGrow: 1 },
   empty: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 48 },
   entry: {
     flexDirection: 'row',

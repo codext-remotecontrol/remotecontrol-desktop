@@ -1,7 +1,6 @@
 import { Redirect, useLocalSearchParams, useRouter } from 'expo-router'
 import { useState } from 'react'
 import { StyleSheet, View } from 'react-native'
-import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { t } from '@/i18n'
 import { savePassword, updateComputer, useComputers } from '@/state/computers'
@@ -9,12 +8,14 @@ import { Button } from '@/ui/Button'
 import { Field } from '@/ui/Field'
 import { SheetHeader } from '@/ui/SheetHeader'
 import { Text } from '@/ui/Text'
+import { SHEET_WIDTH } from '@/ui/theme'
+import { useSheetPadding } from '@/ui/useSheetPadding'
 
 /** Changes the name or the saved password of a computer. */
 export default function Edit() {
   const { id, what } = useLocalSearchParams<{ id: string; what: 'name' | 'password' }>()
   const router = useRouter()
-  const insets = useSafeAreaInsets()
+  const paddingBottom = useSheetPadding()
   const computer = useComputers((s) => s.computers.find((c) => c.id === id))
   const naming = what === 'name'
   const [value, setValue] = useState(naming ? (computer?.name ?? '') : '')
@@ -28,7 +29,7 @@ export default function Edit() {
   }
 
   return (
-    <View style={{ paddingBottom: Math.max(insets.bottom, 20) }}>
+    <View style={{ paddingBottom }}>
       <SheetHeader title={naming ? t('menu.rename') : t('edit.passwordTitle', { name: computer.name })} />
       <View style={styles.body}>
         <Field
@@ -60,6 +61,6 @@ export default function Edit() {
 }
 
 const styles = StyleSheet.create({
-  body: { paddingHorizontal: 20, paddingTop: 10, gap: 16, width: '100%', maxWidth: 520, alignSelf: 'center' },
+  body: { paddingHorizontal: 20, paddingTop: 10, gap: 16, width: '100%', maxWidth: SHEET_WIDTH, alignSelf: 'center' },
   hint: { marginHorizontal: 4 },
 })
