@@ -370,11 +370,13 @@ pub fn elevate(exe: &Path, args: &[&str], prompt: &str) -> Result<()> {
     })?;
 
     let path = CString::new(exe.to_string_lossy().as_bytes()).map_err(|_| failed("bad path"))?;
-    let args: Vec<CString> = args.iter().filter_map(|a| CString::new(*a).ok()).collect();
-    let mut argv: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();
+    let c_args: Vec<CString> = args.iter().filter_map(|a| CString::new(*a).ok()).collect();
+    let mut argv: Vec<*const c_char> = c_args.iter().map(|a| a.as_ptr()).collect();
     argv.push(std::ptr::null());
     let mut pipe: *mut libc::FILE = std::ptr::null_mut();
-    check(unsafe { execute(auth.0, path.as_ptr(), 0, argv.as_ptr(), &mut pipe) })?;
+    if unsafe { execute(auth.0, path.as_ptr(), 0, argv.as_ptr(), &mut pipe) } != 0 {
+        return elevate_with_script(exe, args, prompt);
+    }
     match read_to_end(pipe).trim() {
         "" => Ok(()),
         message => Err(failed(message)),
