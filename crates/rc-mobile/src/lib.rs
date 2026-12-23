@@ -13,7 +13,6 @@ mod logging;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use base64::Engine;
@@ -22,14 +21,13 @@ use parking_lot::Mutex;
 use rc_engine::*;
 use serde::Deserialize;
 use tokio::runtime::Runtime;
-use tokio::sync::watch;
 
 use keys::Layout;
 
-/// How long a paste waits for the clipboard to leave before the shortcut follows.
-const PASTE_WAIT: Duration = Duration::from_millis(1500);
-/// The clipboard message and the shortcut travel in order, but the host writes its clipboard on another thread.
+const CLIPBOARD_WAIT: Duration = Duration::from_secs(3);
+/// Hosts up to 2.0.3 don't hold back the shortcut until their clipboard is written.
 const PASTE_SETTLE: Duration = Duration::from_millis(80);
+const PASTE_SETTLE_IMAGE: Duration = Duration::from_millis(400);
 /// 120 ms at 48 kHz, the longest Opus packet.
 const MAX_OPUS_FRAME: usize = 5760;
 
@@ -174,9 +172,8 @@ impl Core {
     }
 
     pub fn connect(&self, o: ConnectOptions, callbacks: Arc<dyn SessionCallbacks>) -> Session {
-        let clipboard = Arc::new(PhoneClipboard::new(callbacks.clone()));
         let mut platform = Platform::system();
-        platform.clipboard = clipboard.clone();
+        platform.clipboard = Arc::new(PhoneClipboard(callbacks.clone()));
 
         let mut v = ViewerOptions::new(&relay_or_default(o.relay_url), &o.device_id);
         v.password = o.password.filter(|p| !p.is_empty());
@@ -196,12 +193,9 @@ impl Core {
 
         let _in_runtime = self.rt.enter();
         let session = ViewerSession::connect(v, platform);
-        let (sent_tx, sent) = watch::channel(0u64);
-        attach(&session, callbacks, sent_tx);
+        attach(&session, callbacks);
         Session {
             session,
-            clipboard,
-            sent,
             layout: o.keyboard_layout,
             rt: self.rt.handle().clone(),
         }
@@ -222,7 +216,7 @@ fn error_json(e: &dyn std::fmt::Display) -> String {
     serde_json::json!({ "error": e.to_string() }).to_string()
 }
 
-fn forward(cb: &dyn SessionCallbacks, clip_sent: &watch::Sender<u64>, e: SessionEvent) {
+fn forward(cb: &dyn SessionCallbacks, e: SessionEvent) {
     match &e {
         SessionEvent::CursorPos { x, y, visible } => return cb.cursor(*x, *y, *visible),
         SessionEvent::CursorRef { id } => return cb.cursor_ref(*id),
@@ -239,10 +233,6 @@ fn forward(cb: &dyn SessionCallbacks, clip_sent: &watch::Sender<u64>, e: Session
             }
             return;
         }
-        SessionEvent::Clipboard {
-            direction: ClipboardDirection::Sent,
-            ..
-        } => clip_sent.send_modify(|n| *n += 1),
         _ => {}
     }
     if let Ok(json) = serde_json::to_string(&e) {
@@ -251,15 +241,14 @@ fn forward(cb: &dyn SessionCallbacks, clip_sent: &watch::Sender<u64>, e: Session
 }
 
 /// The session runs before anyone listens, so its state so far goes first, ahead of every later event.
-fn attach(session: &ViewerSession, cb: Arc<dyn SessionCallbacks>, clip_sent: watch::Sender<u64>) {
-    let clip_sent = Arc::new(clip_sent);
+fn attach(session: &ViewerSession, cb: Arc<dyn SessionCallbacks>) {
     let order = Arc::new(Mutex::new(()));
     let snapshot_first = order.lock();
     let events: EventSink = {
-        let (cb, order, clip_sent) = (cb.clone(), order.clone(), clip_sent.clone());
+        let (cb, order) = (cb.clone(), order.clone());
         Arc::new(move |e| {
             let _after_snapshot = order.lock();
-            forward(&*cb, &clip_sent, e);
+            forward(&*cb, e);
         })
     };
     let video: VideoSink = {
@@ -279,14 +268,13 @@ fn attach(session: &ViewerSession, cb: Arc<dyn SessionCallbacks>, clip_sent: wat
     };
     let snap = session.attach(events, video);
     if let Some(host) = snap.host {
-        forward(&*cb, &clip_sent, SessionEvent::Host(host));
+        forward(&*cb, SessionEvent::Host(host));
     }
     if let Some(v) = snap.video {
-        forward(&*cb, &clip_sent, SessionEvent::VideoConfig(v));
+        forward(&*cb, SessionEvent::VideoConfig(v));
     }
     forward(
         &*cb,
-        &clip_sent,
         SessionEvent::Status {
             status: snap.status,
             sas: snap.sas,
@@ -319,79 +307,37 @@ impl Sound {
     }
 }
 
-/// A phone's clipboard as the engine sees it: what the app handed over, never the system clipboard itself (iOS and
-/// Android tell the user about every read).
-struct PhoneClipboard {
-    callbacks: Arc<dyn SessionCallbacks>,
-    content: Mutex<Option<ClipContent>>,
-    token: AtomicU64,
-}
-
-#[derive(Clone, PartialEq)]
-enum ClipContent {
-    Text(String),
-    Png(Vec<u8>),
-}
-
-impl PhoneClipboard {
-    fn new(callbacks: Arc<dyn SessionCallbacks>) -> Self {
-        Self {
-            callbacks,
-            content: Mutex::new(None),
-            token: AtomicU64::new(0),
-        }
-    }
-
-    /// False when the computer already has exactly this content.
-    fn offer(&self, c: ClipContent) -> bool {
-        let mut cur = self.content.lock();
-        if cur.as_ref() == Some(&c) {
-            return false;
-        }
-        *cur = Some(c);
-        self.token.fetch_add(1, Ordering::Relaxed);
-        true
-    }
-}
+/// Only takes what the computer copies. The phone's own clipboard goes out through [`Session::send_clipboard`]: iOS and
+/// Android tell the user about every read.
+struct PhoneClipboard(Arc<dyn SessionCallbacks>);
 
 impl ClipboardAccess for PhoneClipboard {
     fn get_text(&self) -> Option<String> {
-        match &*self.content.lock() {
-            Some(ClipContent::Text(t)) => Some(t.clone()),
-            _ => None,
-        }
+        None
     }
 
     fn set_text(&self, text: &str) -> Result<(), String> {
-        self.offer(ClipContent::Text(text.into()));
-        self.callbacks.clipboard_text(text);
+        self.0.clipboard_text(text);
         Ok(())
     }
 
     fn get_image_png(&self) -> Option<Vec<u8>> {
-        match &*self.content.lock() {
-            Some(ClipContent::Png(p)) => Some(p.clone()),
-            _ => None,
-        }
+        None
     }
 
     fn set_image_png(&self, png: &[u8]) -> Result<(), String> {
-        self.offer(ClipContent::Png(png.into()));
-        self.callbacks.clipboard_image(png);
+        self.0.clipboard_image(png);
         Ok(())
     }
 
     fn change_token(&self) -> Option<u64> {
-        Some(self.token.load(Ordering::Relaxed))
+        Some(0)
     }
 }
 
 /// A connection to a computer. It ends when this is dropped.
 pub struct Session {
     session: ViewerSession,
-    clipboard: Arc<PhoneClipboard>,
-    /// Counts clipboard contents that left for the computer.
-    sent: watch::Receiver<u64>,
     layout: Layout,
     rt: tokio::runtime::Handle,
 }
@@ -404,11 +350,7 @@ fn key(code: impl Into<String>, down: bool) -> InputEvent {
 }
 
 /// Presses the modifiers, taps the key and lets go in reverse order.
-/// Windows only takes Ctrl+Alt+Del as a request of its own.
 fn chord(mods: u32, code: &str) -> Vec<InputEvent> {
-    if mods == keys::CTRL | keys::ALT && code == "Delete" {
-        return vec![InputEvent::SecureAttention];
-    }
     let mut v: Vec<_> = keys::modifiers(mods).map(|m| key(m, true)).collect();
     v.push(key(code, true));
     v.push(key(code, false));
@@ -473,14 +415,27 @@ impl Session {
     }
 
     /// A key by its `KeyboardEvent.code` with modifiers (see [`keys`]), pressed and released.
+    fn os(&self) -> Option<Os> {
+        self.session.snapshot().host.map(|h| h.os)
+    }
+
     pub fn tap_key(&self, mods: u32, code: &str) {
-        self.session.input(chord(mods, code));
+        // Windows takes this one only as a request of its own.
+        let events =
+            if mods == keys::CTRL | keys::ALT && code == "Delete" && self.os() == Some(Os::Windows)
+            {
+                vec![InputEvent::SecureAttention]
+            } else {
+                chord(mods, code)
+            };
+        self.session.input(events);
     }
 
     /// Characters from the on-screen keyboard while modifiers are active: "c" with [`keys::META`] is Cmd+C.
     pub fn shortcut(&self, mods: u32, text: &str) {
+        let mac = self.os() == Some(Os::Macos);
         for c in text.chars() {
-            match keys::key_for(c, self.layout) {
+            match keys::key_for(c, self.layout, mac) {
                 Some((code, shift)) => {
                     let mods = if shift { mods | keys::SHIFT } else { mods };
                     self.tap_key(mods, &code);
@@ -490,46 +445,37 @@ impl Session {
         }
     }
 
-    /// Puts text on the computer's clipboard and, with `paste`, pastes it there.
-    pub fn send_clipboard_text(&self, text: String, paste: bool) {
-        let allowed = self
-            .session
-            .snapshot()
-            .host
-            .is_none_or(|h| h.permissions.clipboard);
-        if !allowed {
-            if paste {
-                self.text(&text);
-            }
-            return;
+    /// Puts this on the computer's clipboard and, with `paste`, pastes it there. False when nothing was sent. Waits for
+    /// the connection, so not for the main thread.
+    pub fn send_clipboard(&self, content: ClipboardData, paste: bool) -> bool {
+        let now = self.session.snapshot();
+        if now.status != SessionStatus::Connected {
+            return false;
         }
-        self.send_clipboard(ClipContent::Text(text), paste);
-    }
-
-    pub fn send_clipboard_image(&self, png: Vec<u8>, paste: bool) {
-        self.send_clipboard(ClipContent::Png(png), paste);
-    }
-
-    fn send_clipboard(&self, content: ClipContent, paste: bool) {
-        let mut sent = self.sent.clone();
-        sent.borrow_and_update();
-        let fresh = self.clipboard.offer(content);
-        if !paste {
-            return;
+        let host = now.host;
+        let settle = match content {
+            ClipboardData::Text(_) => PASTE_SETTLE,
+            ClipboardData::Image(_) => PASTE_SETTLE_IMAGE,
+        };
+        if let (Some(h), ClipboardData::Text(text), true) = (&host, &content, paste)
+            && !h.permissions.clipboard
+        {
+            self.text(text);
+            return h.permissions.control;
         }
-        let mac = self
-            .session
-            .snapshot()
-            .host
-            .is_some_and(|h| h.os == Os::Macos);
-        let session = self.session.clone();
-        self.rt.spawn(async move {
-            if fresh {
-                let _ = tokio::time::timeout(PASTE_WAIT, sent.changed()).await;
-                tokio::time::sleep(PASTE_SETTLE).await;
-            }
-            session.input(chord(if mac { keys::META } else { keys::CTRL }, "KeyV"));
-        });
+        let sent = self.session.send_clipboard(content);
+        let sent = self
+            .rt
+            .block_on(async { tokio::time::timeout(CLIPBOARD_WAIT, sent).await });
+        if !matches!(sent, Ok(Ok(true))) {
+            return false;
+        }
+        if paste {
+            std::thread::sleep(settle);
+            let mac = host.is_some_and(|h| h.os == Os::Macos);
+            self.tap_key(if mac { keys::META } else { keys::CTRL }, "KeyV");
+        }
+        true
     }
 }
 
@@ -560,15 +506,6 @@ mod tests {
                 key("ShiftLeft", false),
             ]
         );
-    }
-
-    #[test]
-    fn ctrl_alt_del_is_its_own_request() {
-        assert_eq!(
-            chord(keys::CTRL | keys::ALT, "Delete"),
-            [InputEvent::SecureAttention]
-        );
-        assert_eq!(chord(keys::ALT, "Delete").len(), 4);
     }
 
     #[test]

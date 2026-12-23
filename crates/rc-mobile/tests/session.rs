@@ -116,7 +116,7 @@ fn a_whole_session() {
     };
     let options = serde_json::json!({
         "deviceId": host.device_id(), "relayUrl": relay.url(), "password": "secret!",
-        "direct": false, "keyboardLayout": "qwertz"
+        "direct": false, "keyboardLayout": "qwertz", "clipboardSync": true
     });
     let s = unsafe { rc_session_connect(c(options.to_string()).as_ptr(), callbacks) };
     assert!(!s.is_null());
@@ -151,7 +151,7 @@ fn a_whole_session() {
 
     // The clipboard thread of both sides records what is there first.
     std::thread::sleep(Duration::from_millis(700));
-    unsafe { rc_session_clipboard_text(s, c("from the phone").as_ptr(), true) };
+    assert!(unsafe { rc_session_clipboard_text(s, c("from the phone").as_ptr(), true) });
     wait("paste", || {
         format!("{:?}", handles.input_events()).contains("KeyV")
     });
@@ -175,6 +175,15 @@ fn a_whole_session() {
     let pinned = unsafe { rc_host_fingerprint(c(host.device_id()).as_ptr()) };
     assert!(!pinned.is_null());
     unsafe { rc_string_free(pinned) };
+
+    let no_sync = c(r#"{"t":"clipboard-sync","enabled":false}"#);
+    assert!(unsafe { rc_session_command(s, no_sync.as_ptr()) });
+    let too_large = c("x".repeat(5 * 1024 * 1024));
+    assert!(!unsafe { rc_session_clipboard_text(s, too_large.as_ptr(), true) });
+    assert!(unsafe { rc_session_clipboard_text(s, c("asked for").as_ptr(), false) });
+    wait("clipboard without sync", || {
+        handles.clipboard.get_text().as_deref() == Some("asked for")
+    });
 
     unsafe { rc_session_free(s) };
     wait("released", || shared.lock().released);

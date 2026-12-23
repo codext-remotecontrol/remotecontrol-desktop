@@ -7,7 +7,7 @@
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::sync::{Arc, OnceLock};
 
-use rc_engine::{InputEvent, MouseButton, SessionCommand};
+use rc_engine::{ClipboardData, InputEvent, MouseButton, SessionCommand};
 
 use crate::{Core, Session, SessionCallbacks};
 
@@ -281,8 +281,9 @@ pub unsafe extern "C" fn rc_session_clipboard_text(
     s: *const Session,
     text: *const c_char,
     paste: bool,
-) {
-    unsafe { with(s, |s| s.send_clipboard_text(str_of(text).into(), paste)) }
+) -> bool {
+    let text = ClipboardData::Text(unsafe { str_of(text) }.into());
+    unsafe { with(s, |s| s.send_clipboard(text, paste)) }
 }
 
 #[unsafe(no_mangle)]
@@ -291,12 +292,12 @@ pub unsafe extern "C" fn rc_session_clipboard_image(
     png: *const u8,
     len: usize,
     paste: bool,
-) {
+) -> bool {
     if png.is_null() || len == 0 {
-        return;
+        return false;
     }
-    let png = unsafe { std::slice::from_raw_parts(png, len) }.to_vec();
-    unsafe { with(s, |s| s.send_clipboard_image(png, paste)) }
+    let png = ClipboardData::Image(unsafe { std::slice::from_raw_parts(png, len) }.to_vec());
+    unsafe { with(s, |s| s.send_clipboard(png, paste)) }
 }
 
 #[unsafe(no_mangle)]

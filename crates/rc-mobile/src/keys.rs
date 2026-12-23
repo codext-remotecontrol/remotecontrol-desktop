@@ -30,8 +30,98 @@ pub fn modifiers(mask: u32) -> impl DoubleEndedIterator<Item = &'static str> {
     .map(|(_, code)| code)
 }
 
-/// `KeyboardEvent.code` and whether Shift is needed, or `None` when no key types this character.
-pub fn key_for(c: char, layout: Layout) -> Option<(String, bool)> {
+/// (without Shift, with Shift, key)
+type Signs = &'static [(&'static str, &'static str, &'static str)];
+
+const US: Signs = &[
+    ("`", "~", "Backquote"),
+    ("1", "!", "Digit1"),
+    ("2", "@", "Digit2"),
+    ("3", "#", "Digit3"),
+    ("4", "$", "Digit4"),
+    ("5", "%", "Digit5"),
+    ("6", "^", "Digit6"),
+    ("7", "&", "Digit7"),
+    ("8", "*", "Digit8"),
+    ("9", "(", "Digit9"),
+    ("0", ")", "Digit0"),
+    ("-", "_", "Minus"),
+    ("=", "+", "Equal"),
+    ("[", "{", "BracketLeft"),
+    ("]", "}", "BracketRight"),
+    ("\\", "|", "Backslash"),
+    (";", ":", "Semicolon"),
+    ("'", "\"", "Quote"),
+    (",", "<", "Comma"),
+    (".", ">", "Period"),
+    ("/", "?", "Slash"),
+];
+
+const QWERTZ: Signs = &[
+    ("^", "°", "Backquote"),
+    ("1", "!", "Digit1"),
+    ("2", "\"", "Digit2"),
+    ("3", "§", "Digit3"),
+    ("4", "$", "Digit4"),
+    ("5", "%", "Digit5"),
+    ("6", "&", "Digit6"),
+    ("7", "/", "Digit7"),
+    ("8", "(", "Digit8"),
+    ("9", ")", "Digit9"),
+    ("0", "=", "Digit0"),
+    ("ß", "?", "Minus"),
+    ("ü", "Ü", "BracketLeft"),
+    ("+", "*", "BracketRight"),
+    ("#", "'", "Backslash"),
+    ("ö", "Ö", "Semicolon"),
+    ("ä", "Ä", "Quote"),
+    (",", ";", "Comma"),
+    (".", ":", "Period"),
+    ("-", "_", "Slash"),
+    ("<", ">", "IntlBackslash"),
+];
+
+const AZERTY: Signs = &[
+    ("&", "1", "Digit1"),
+    ("é", "2", "Digit2"),
+    ("\"", "3", "Digit3"),
+    ("'", "4", "Digit4"),
+    ("(", "5", "Digit5"),
+    ("è", "7", "Digit7"),
+    ("ç", "9", "Digit9"),
+    ("à", "0", "Digit0"),
+    (")", "°", "Minus"),
+    ("^", "¨", "BracketLeft"),
+    ("ù", "%", "Quote"),
+    (",", "?", "KeyM"),
+    (";", ".", "Comma"),
+    (":", "/", "Period"),
+    ("<", ">", "IntlBackslash"),
+];
+
+/// Where Apple's and the PC's French keyboards differ.
+const AZERTY_PC: Signs = &[
+    ("-", "6", "Digit6"),
+    ("_", "8", "Digit8"),
+    ("=", "+", "Equal"),
+    ("$", "£", "BracketRight"),
+    ("*", "µ", "Backslash"),
+    ("!", "§", "Slash"),
+    ("²", "", "Backquote"),
+];
+
+const AZERTY_MAC: Signs = &[
+    ("§", "6", "Digit6"),
+    ("!", "8", "Digit8"),
+    ("-", "_", "Equal"),
+    ("$", "*", "BracketRight"),
+    ("`", "£", "Backslash"),
+    ("=", "+", "Slash"),
+    ("@", "#", "Backquote"),
+];
+
+/// `KeyboardEvent.code` and whether Shift is needed, or `None` when no key (or only one with AltGr) types this character.
+pub fn key_for(c: char, layout: Layout, mac: bool) -> Option<(String, bool)> {
     let lower = c.to_ascii_lowercase();
     if lower.is_ascii_lowercase() {
         let shift = c.is_ascii_uppercase();
@@ -47,41 +137,22 @@ pub fn key_for(c: char, layout: Layout) -> Option<(String, bool)> {
         };
         return Some((format!("Key{}", at.to_ascii_uppercase()), shift));
     }
-    if c.is_ascii_digit() {
-        return Some((format!("Digit{c}"), layout == Layout::Azerty));
+    match c {
+        ' ' => return Some(("Space".into(), false)),
+        '\n' | '\r' => return Some(("Enter".into(), false)),
+        '\t' => return Some(("Tab".into(), false)),
+        _ => {}
     }
-    let (code, shift) = match c {
-        ' ' => ("Space", false),
-        '\n' | '\r' => ("Enter", false),
-        '\t' => ("Tab", false),
-        '-' if layout == Layout::Qwertz => ("Slash", false),
-        '+' if layout == Layout::Qwertz => ("BracketRight", false),
-        '#' if layout == Layout::Qwertz => ("Backslash", false),
-        '-' => ("Minus", false),
-        '_' => ("Minus", true),
-        '=' => ("Equal", false),
-        '+' => ("Equal", true),
-        '[' => ("BracketLeft", false),
-        ']' => ("BracketRight", false),
-        '{' => ("BracketLeft", true),
-        '}' => ("BracketRight", true),
-        '\\' => ("Backslash", false),
-        '|' => ("Backslash", true),
-        ';' => ("Semicolon", false),
-        ':' => ("Semicolon", true),
-        '\'' => ("Quote", false),
-        '"' => ("Quote", true),
-        ',' => ("Comma", false),
-        '<' => ("Comma", true),
-        '.' => ("Period", false),
-        '>' => ("Period", true),
-        '/' => ("Slash", false),
-        '?' => ("Slash", true),
-        '`' => ("Backquote", false),
-        '~' => ("Backquote", true),
-        _ => return None,
+    let (signs, more): (Signs, Signs) = match layout {
+        Layout::Us => (US, &[]),
+        Layout::Qwertz => (QWERTZ, &[]),
+        Layout::Azerty => (AZERTY, if mac { AZERTY_MAC } else { AZERTY_PC }),
     };
-    Some((code.into(), shift))
+    let mut buf = [0; 4];
+    let c: &str = c.encode_utf8(&mut buf);
+    signs.iter().chain(more).find_map(|(plain, shifted, code)| {
+        (c == *plain || c == *shifted).then(|| ((*code).into(), c == *shifted))
+    })
 }
 
 #[cfg(test)]
@@ -90,13 +161,31 @@ mod tests {
 
     #[test]
     fn letters_follow_the_layout() {
-        let code = |c, l| key_for(c, l).unwrap();
+        let code = |c, l| key_for(c, l, false).unwrap();
         assert_eq!(code('z', Layout::Us), ("KeyZ".into(), false));
         assert_eq!(code('z', Layout::Qwertz), ("KeyY".into(), false));
         assert_eq!(code('Y', Layout::Qwertz), ("KeyZ".into(), true));
         assert_eq!(code('a', Layout::Azerty), ("KeyQ".into(), false));
         assert_eq!(code('m', Layout::Azerty), ("Semicolon".into(), false));
-        assert_eq!(key_for('ß', Layout::Us), None);
+        assert_eq!(key_for('ß', Layout::Us, false), None);
+    }
+
+    #[test]
+    fn signs_follow_the_layout() {
+        let key = |c, l, mac| {
+            let (code, shift) = key_for(c, l, mac).unwrap();
+            format!("{}{code}", if shift { "Shift+" } else { "" })
+        };
+        assert_eq!(key('/', Layout::Us, false), "Slash");
+        assert_eq!(key('/', Layout::Qwertz, true), "Shift+Digit7");
+        assert_eq!(key('-', Layout::Qwertz, false), "Slash");
+        assert_eq!(key('+', Layout::Qwertz, false), "BracketRight");
+        assert_eq!(key('=', Layout::Qwertz, false), "Shift+Digit0");
+        assert_eq!(key('1', Layout::Azerty, false), "Shift+Digit1");
+        assert_eq!(key('6', Layout::Azerty, true), "Shift+Digit6");
+        assert_eq!(key('-', Layout::Azerty, false), "Digit6");
+        assert_eq!(key('-', Layout::Azerty, true), "Equal");
+        assert_eq!(key_for('[', Layout::Qwertz, false), None);
     }
 
     #[test]

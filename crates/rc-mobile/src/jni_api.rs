@@ -8,10 +8,10 @@ use jni::objects::{GlobalRef, JByteArray, JClass, JMethodID, JObject, JString, J
 use jni::signature::{Primitive, ReturnType};
 use jni::sys::{jboolean, jfloat, jint, jlong, jstring, jvalue};
 use jni::{JNIEnv, JavaVM};
-use rc_engine::{InputEvent, SessionCommand};
+use rc_engine::{ClipboardData, InputEvent, SessionCommand};
 
 use crate::ffi::{button, core, init};
-use crate::{Core, Session, SessionCallbacks};
+use crate::{Core, Session, SessionCallbacks, error_json};
 
 fn get(env: &mut JNIEnv, s: &JString) -> String {
     if s.is_null() {
@@ -221,22 +221,28 @@ native!(Java_de_codext_remotecontrol_engine_Native_forgetHost(env, id: JString<'
 native!(Java_de_codext_remotecontrol_engine_Native_presence(env, relay: JString<'l>, ids: JString<'l>, done: JObject<'l>) {
     let relay = Some(get(&mut env, &relay)).filter(|r| !r.is_empty());
     let ids = serde_json::from_str(&get(&mut env, &ids)).unwrap_or_default();
-    if let (Some(c), Some(done)) = (core(), answer(&mut env, &done)) {
-        c.presence(relay, ids, done);
+    let Some(done) = answer(&mut env, &done) else { return };
+    match core() {
+        Some(c) => c.presence(relay, ids, done),
+        None => done(error_json(&"the engine did not start")),
     }
 });
 
 native!(Java_de_codext_remotecontrol_engine_Native_checkRelay(env, url: JString<'l>, done: JObject<'l>) {
     let url = get(&mut env, &url);
-    if let (Some(c), Some(done)) = (core(), answer(&mut env, &done)) {
-        c.check_relay(url, done);
+    let Some(done) = answer(&mut env, &done) else { return };
+    match core() {
+        Some(c) => c.check_relay(url, done),
+        None => done(error_json(&"the engine did not start")),
     }
 });
 
 native!(Java_de_codext_remotecontrol_engine_Native_wake(env, macs: JString<'l>, done: JObject<'l>) {
     let macs = serde_json::from_str(&get(&mut env, &macs)).unwrap_or_default();
-    if let (Some(c), Some(done)) = (core(), answer(&mut env, &done)) {
-        c.wake(macs, done);
+    let Some(done) = answer(&mut env, &done) else { return };
+    match core() {
+        Some(c) => c.wake(macs, done),
+        None => done(error_json(&"the engine did not start")),
     }
 });
 
@@ -312,18 +318,14 @@ native!(Java_de_codext_remotecontrol_engine_Native_releaseAll(env, s: jlong) {
     }
 });
 
-native!(Java_de_codext_remotecontrol_engine_Native_clipboardText(env, s: jlong, text: JString<'l>, paste: jboolean) {
-    let text = get(&mut env, &text);
-    if let Some(s) = session(s) {
-        s.send_clipboard_text(text, paste != 0);
-    }
+native!(Java_de_codext_remotecontrol_engine_Native_clipboardText(env, s: jlong, text: JString<'l>, paste: jboolean) -> jboolean {
+    let text = ClipboardData::Text(get(&mut env, &text));
+    session(s).is_some_and(|s| s.send_clipboard(text, paste != 0)).into()
 });
 
-native!(Java_de_codext_remotecontrol_engine_Native_clipboardImage(env, s: jlong, png: JByteArray<'l>, paste: jboolean) {
-    let png = env.convert_byte_array(&png).unwrap_or_default();
-    if let Some(s) = session(s).filter(|_| !png.is_empty()) {
-        s.send_clipboard_image(png, paste != 0);
-    }
+native!(Java_de_codext_remotecontrol_engine_Native_clipboardImage(env, s: jlong, png: JByteArray<'l>, paste: jboolean) -> jboolean {
+    let png = ClipboardData::Image(env.convert_byte_array(&png).unwrap_or_default());
+    session(s).is_some_and(|s| s.send_clipboard(png, paste != 0)).into()
 });
 
 native!(Java_de_codext_remotecontrol_engine_Native_command(env, s: jlong, json: JString<'l>) -> jboolean {

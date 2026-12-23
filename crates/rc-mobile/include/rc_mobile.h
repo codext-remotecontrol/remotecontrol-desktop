@@ -67,8 +67,8 @@ void rc_session_text(const RcSession *s, const char *text);
 // Typed characters while modifiers are active.
 void rc_session_shortcut(const RcSession *s, uint32_t mods, const char *text);
 void rc_session_release_all(const RcSession *s);
-void rc_session_clipboard_text(const RcSession *s, const char *text, bool paste);
-void rc_session_clipboard_image(const RcSession *s, const uint8_t *png, size_t len, bool paste);
+bool rc_session_clipboard_text(const RcSession *s, const char *text, bool paste);
+bool rc_session_clipboard_image(const RcSession *s, const uint8_t *png, size_t len, bool paste);
 // SessionCommand as JSON. False when it isn't one.
 bool rc_session_command(const RcSession *s, const char *json);
 void rc_session_retry(const RcSession *s, const char *password);
