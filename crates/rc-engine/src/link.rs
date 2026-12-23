@@ -168,6 +168,7 @@ pub(crate) enum LinkEvent {
 }
 
 pub(crate) struct LinkTasks {
+    pub tx: mpsc::Sender<PacketGroup>,
     pub reader: JoinHandle<()>,
     pub writer: JoinHandle<()>,
 }
@@ -182,11 +183,7 @@ impl LinkTasks {
 /// Splits a link into a reader task (packets to `events`) and a writer task (groups from the returned queue).
 /// The writer queue holds one group so the session decides priorities as late as possible. Dropping the
 /// sender closes the link gracefully after the queued data is written.
-pub(crate) fn spawn(
-    link: Link,
-    id: LinkId,
-    events: mpsc::Sender<LinkEvent>,
-) -> (mpsc::Sender<PacketGroup>, LinkTasks) {
+pub(crate) fn spawn(link: Link, id: LinkId, events: mpsc::Sender<LinkEvent>) -> LinkTasks {
     let (tx, mut rx) = mpsc::channel::<PacketGroup>(1);
     match link {
         Link::Relay(ws) => {
@@ -241,7 +238,7 @@ pub(crate) fn spawn(
                 }
                 let _ = tokio::time::timeout(Duration::from_secs(2), sink.close()).await;
             });
-            (tx, LinkTasks { reader, writer })
+            LinkTasks { tx, reader, writer }
         }
         Link::Direct(stream) => {
             let (r, w) = stream.into_split();
@@ -294,7 +291,7 @@ pub(crate) fn spawn(
                 }
                 let _ = tokio::time::timeout(Duration::from_secs(2), w.shutdown()).await;
             });
-            (tx, LinkTasks { reader, writer })
+            LinkTasks { tx, reader, writer }
         }
     }
 }
