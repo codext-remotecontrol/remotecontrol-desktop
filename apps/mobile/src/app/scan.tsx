@@ -1,10 +1,11 @@
-import { CameraView, useCameraPermissions } from 'expo-camera'
+import { useCameraPermissions } from 'expo-camera'
 import { useRouter } from 'expo-router'
 import { StatusBar } from 'expo-status-bar'
 import { useEffect, useRef, useState } from 'react'
 import { Linking, StyleSheet, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
+import { QrScanner } from '@/engine'
 import { t } from '@/i18n'
 import { success } from '@/lib/haptics'
 import { parseConnectLink } from '@/lib/links'
@@ -20,7 +21,6 @@ export default function Scan() {
   const insets = useSafeAreaInsets()
   const openSession = useOpenSession()
   const [permission, ask] = useCameraPermissions()
-  const [torch, setTorch] = useState(false)
   const [wrong, setWrong] = useState(false)
   const done = useRef(false)
 
@@ -44,23 +44,11 @@ export default function Scan() {
     <ColorOverride value={night}>
       <StatusBar style="light" />
       <View style={styles.page}>
-        {permission?.granted && (
-          <CameraView
-            style={StyleSheet.absoluteFill}
-            enableTorch={torch}
-            barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-            onBarcodeScanned={({ data }) => read(data)}
-          />
-        )}
+        {permission?.granted && <QrScanner style={StyleSheet.absoluteFill} onCode={read} />}
         <View style={[styles.top, { paddingTop: Math.max(insets.top, 16) }]}>
           <Glass style={styles.round}>
             <IconButton icon="close" size={18} label={t('common.close')} onPress={() => router.back()} testID="close" />
           </Glass>
-          {permission?.granted && (
-            <Glass style={styles.round}>
-              <IconButton icon="torch" size={18} label={t('scan.torch')} onPress={() => setTorch((on) => !on)} />
-            </Glass>
-          )}
         </View>
         {denied ? (
           <View style={styles.denied}>
@@ -85,7 +73,7 @@ export default function Scan() {
 
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: '#000000', alignItems: 'center', justifyContent: 'space-between' },
-  top: { width: '100%', flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 16 },
+  top: { width: '100%', flexDirection: 'row', paddingHorizontal: 16 },
   round: { borderRadius: 22, overflow: 'hidden' },
   frame: {
     width: 250,

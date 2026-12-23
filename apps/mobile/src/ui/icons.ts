@@ -56,7 +56,6 @@ export const icons = define({
   startMenu: { ios: 'square.grid.2x2', android: 'grid_view' },
   stop: { ios: 'stop.circle', android: 'stop_circle' },
   switcher: { ios: 'rectangle.on.rectangle', android: 'swap_horiz' },
-  torch: { ios: 'flashlight.on.fill', android: 'flashlight_on' },
   touch: { ios: 'hand.point.up.left', android: 'touch_app' },
   trackpad: { ios: 'rectangle.and.hand.point.up.left', android: 'trackpad_input' },
   undo: { ios: 'arrow.uturn.backward', android: 'undo' },

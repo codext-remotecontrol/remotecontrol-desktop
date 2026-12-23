@@ -64,7 +64,6 @@ export const en = {
   'scan.wrong': 'This is not a RemoteControl code.',
   'scan.denied': 'RemoteControl may not use the camera.',
   'scan.openSettings': 'Open Settings',
-  'scan.torch': 'Light',
 
   'session.connecting': 'Connecting',
   'session.securing': 'Securing the connection',

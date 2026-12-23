@@ -22,6 +22,7 @@ export default function Connect() {
   const openSession = useOpenSession()
   const pending = usePendingLink((s) => s.target)
   const [target, setTarget] = useState<ConnectTarget>(pending ?? { id: '' })
+  const [fromLink] = useState(!!pending)
   const [remember, setRemember] = useState(true)
 
   useEffect(() => {
@@ -50,7 +51,7 @@ export default function Connect() {
         <View style={styles.block}>
           <Field
             large
-            autoFocus={!pending}
+            autoFocus={!fromLink}
             value={formatId(target.id)}
             onChangeText={changeId}
             placeholder="000 000 000"

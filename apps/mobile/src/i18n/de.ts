@@ -67,7 +67,6 @@ export const de: Record<MessageKey, string> = {
   'scan.wrong': 'Das ist kein Code von RemoteControl.',
   'scan.denied': 'RemoteControl darf die Kamera nicht verwenden.',
   'scan.openSettings': 'Einstellungen öffnen',
-  'scan.torch': 'Licht',
 
   'session.connecting': 'Verbinde',
   'session.securing': 'Verbindung wird abgesichert',
