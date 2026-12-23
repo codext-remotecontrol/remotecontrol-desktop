@@ -119,6 +119,8 @@ try {
   Assert 'and did not arrive' (-not (Get-ChildItem C:\Windows\System32\config\systemprofile, C:\Users -Filter upload.txt -Recurse -ErrorAction Ignore))
 
   Step 'Signing in through the viewer'
+  # The relay lets one address connect to one computer ten times a minute.
+  Start-Sleep 60
   See 'password' '--secure-attention'
   Changed 'password' 'lock' 0.5
   See 'typed' '--type', "wrong`n"
