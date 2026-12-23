@@ -64,6 +64,8 @@ export function endReasonKey(e: HistoryEntry): MessageKey {
       return 'history.end.error'
     case 'interrupted':
       return 'history.end.interrupted'
+    case 'handover':
+      return 'history.end.handover'
     default:
       return 'history.end.ended'
   }

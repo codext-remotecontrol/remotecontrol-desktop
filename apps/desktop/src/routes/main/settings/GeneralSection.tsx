@@ -4,6 +4,7 @@ import { Switch } from '@/components/ui/switch'
 import { Segmented } from '@/components/common'
 import { useT } from '@/lib/store'
 import type { Language, Theme } from '@/lib/types'
+import { LoginScreenRow } from './LoginScreenRow'
 import { Group, Row } from './primitives'
 import { useSettings } from './useSetting'
 
@@ -52,6 +53,7 @@ export function GeneralSection() {
             aria-label={t('general.launchAtLogin')}
           />
         </Row>
+        <LoginScreenRow locked={locked} />
         <Row label={t('general.autoUpdate')} hint={t('general.autoUpdateHint')}>
           <Switch
             disabled={locked}

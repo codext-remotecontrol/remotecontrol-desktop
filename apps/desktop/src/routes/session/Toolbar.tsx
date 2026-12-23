@@ -51,6 +51,7 @@ import { Kbd, Segmented } from '@/components/common'
 import { formatBitrate, formatDuration, formatRtt } from '@/lib/format'
 import { formatId } from '@/lib/id'
 import { releaseComboLabel } from '@/lib/input/keys'
+import { atLoginScreen, restartNotes } from '@/lib/login-screen'
 import type { ScaleMode } from '@/lib/input/coords'
 import { isMac } from '@/lib/platform'
 import { recordingElapsed } from '@/lib/recording'
@@ -194,17 +195,33 @@ function ToolbarContent({
   const name = host?.name ?? savedName ?? formatId(deviceId)
   const displays = host?.displays ?? []
   const noControl = permissions ? !permissions.control : false
+  const loginScreen = atLoginScreen(host)
+  const chip = loginScreen && connected
+  const label = (feature: string) => (loginScreen ? t('tb.afterLogin', { feature }) : feature)
 
   return (
     <>
       {/* Narrow windows keep every button: the name goes first, then the stats. */}
       <div
         data-tauri-drag-region="deep"
-        className="flex h-full max-w-[180px] items-center gap-2 pr-2 pl-2.5 max-[880px]:hidden"
+        className={cn(
+          'flex h-full max-w-[180px] items-center gap-2 pr-2 pl-2.5 max-[880px]:hidden',
+          chip && 'max-[1060px]:hidden',
+        )}
       >
         <Lock className="size-3 shrink-0 text-white/45" strokeWidth={2.25} />
         <span className="truncate text-[13px] font-semibold text-white/90">{name}</span>
       </div>
+      {chip && (
+        <Tip label={t('tb.loginScreenHint', { name })} sideOffset={16}>
+          <span
+            tabIndex={0}
+            className="mr-1 shrink-0 rounded-[5px] bg-white/12 px-1.5 py-0.5 text-[11px] leading-[14px] font-medium whitespace-nowrap text-white/80 outline-none focus-visible:ring-2 focus-visible:ring-white/60 max-[1060px]:ml-1.5 max-[880px]:hidden"
+          >
+            {t('tb.loginScreen')}
+          </span>
+        </Tip>
+      )}
       <Sep className="max-[880px]:hidden" />
       <DropdownMenu {...menuProps}>
         <Tip label={t('tb.display')}>
@@ -304,13 +321,13 @@ function ToolbarContent({
           <Eye />
         </TbButton>
       </Tip>
-      <Tip label={t('tb.clipboard')}>
+      <Tip label={loginScreen ? label(t('perms.clipboardShort')) : t('tb.clipboard')}>
         <TbButton
           aria-label={t('tb.clipboard')}
           aria-pressed={clipboardSync}
           pressed={clipboardSync && !!permissions?.clipboard}
           onClick={actions.toggleClipboard}
-          disabled={permissions ? !permissions.clipboard : false}
+          disabled={loginScreen || permissions?.clipboard === false}
         >
           {clipboardSync ? <ClipboardCopy /> : <ClipboardX />}
         </TbButton>
@@ -319,22 +336,24 @@ function ToolbarContent({
       <KeyboardPopover actions={actions} menuProps={menuProps} name={name} hostOs={host?.os} t={t} />
       <ActionsMenu actions={actions} menuProps={menuProps} name={name} t={t} />
       <Sep />
-      <Tip label={t('tb.files')}>
+      <Tip label={label(t('tb.files'))}>
         <TbButton
           aria-label={t('tb.files')}
           pressed={panel === 'files'}
           aria-pressed={panel === 'files'}
+          disabled={loginScreen}
           onClick={() => actions.togglePanel('files')}
         >
           <FolderUp />
           <Badge n={activeTransfers} />
         </TbButton>
       </Tip>
-      <Tip label={t('tb.chat')}>
+      <Tip label={label(t('tb.chat'))}>
         <TbButton
           aria-label={unread ? `${t('tb.chat')}, ${t('chat.unread', { n: unread })}` : t('tb.chat')}
           pressed={panel === 'chat'}
           aria-pressed={panel === 'chat'}
+          disabled={loginScreen}
           onClick={() => actions.togglePanel('chat')}
         >
           <MessageCircle />
@@ -376,15 +395,18 @@ function SoundButton({ actions, name, t }: { actions: ToolbarActions; name: stri
   const audioState = useSession((s) => s.audioState)
   const allowed = useSession((s) => s.permissions?.audio ?? true)
   const connected = useSession((s) => s.status === 'connected')
+  const loginScreen = useSession((s) => atLoginScreen(s.host))
   const playable = audioPlaybackAvailable() && audioState !== 'unavailable'
-  const usable = connected && playable && allowed
+  const usable = connected && playable && allowed && !loginScreen
   const label = !playable
     ? t('tb.soundUnavailable')
-    : !allowed
-      ? t('tb.soundNotShared', { name })
-      : audioOn
-        ? t('tb.soundOff')
-        : t('tb.sound')
+    : loginScreen
+      ? t('tb.afterLogin', { feature: t('perms.audioShort') })
+      : !allowed
+        ? t('tb.soundNotShared', { name })
+        : audioOn
+          ? t('tb.soundOff')
+          : t('tb.sound')
   return (
     <Tip label={label}>
       <TbButton
@@ -534,7 +556,13 @@ function ActionsMenu({
   const features = host?.features ?? []
   const canLock = features.includes('lock')
   const canRestart = features.includes('restart')
-  const note = !canLock && !canRestart ? t('actions.needsUpdate', { name }) : !control ? t('actions.noControl', { name }) : null
+  const note = atLoginScreen(host)
+    ? t('actions.loginScreen')
+    : !canLock && !canRestart
+      ? t('actions.needsUpdate', { name })
+      : !control
+        ? t('actions.noControl', { name })
+        : null
   const openConfirm = (o: boolean) => {
     setConfirm(o)
     menuProps.onOpenChange(o)
@@ -589,11 +617,7 @@ function RestartDialog({
   t: TFn
 }) {
   const host = useSession((s) => s.host)
-  const notes = [
-    host && !host.features.includes('autostart') ? t('restart.noAutostart', { name }) : null,
-    host && host.authMode !== 'permanent-password' ? t('restart.approval', { name }) : null,
-    host?.os === 'macos' ? t('restart.mac') : null,
-  ].filter((n): n is string => !!n)
+  const notes = host ? restartNotes(host) : []
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent size="sm">
@@ -604,7 +628,7 @@ function RestartDialog({
         {notes.length > 0 && (
           <ul className="space-y-1.5 text-center text-xs leading-[17px] text-muted-foreground">
             {notes.map((n) => (
-              <li key={n}>{n}</li>
+              <li key={n}>{t(n, { name })}</li>
             ))}
           </ul>
         )}
@@ -711,24 +735,34 @@ function StatsChip({ menuProps, t }: { menuProps: MenuProps; t: TFn }) {
   )
 }
 
-function Tip({ label, children }: { label: string; children: ReactNode }) {
+function Tip({ label, sideOffset = 10, children }: { label: string; sideOffset?: number; children: ReactNode }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>{children}</TooltipTrigger>
-      <TooltipContent side="bottom" sideOffset={10}>
+      <TooltipContent side="bottom" sideOffset={sideOffset}>
         {label}
       </TooltipContent>
     </Tooltip>
   )
 }
 
-function TbButton({ pressed, className, children, ...props }: React.ComponentProps<'button'> & { pressed?: boolean }) {
+/** Unavailable buttons stay hoverable (aria-disabled): a disabled one never closes its tooltip again. */
+function TbButton({
+  pressed,
+  disabled,
+  onClick,
+  className,
+  children,
+  ...props
+}: React.ComponentProps<'button'> & { pressed?: boolean }) {
   return (
     <button
       type="button"
       {...props}
+      aria-disabled={disabled || undefined}
+      onClick={disabled ? undefined : onClick}
       className={cn(
-        'relative inline-flex h-[30px] min-w-[32px] items-center justify-center rounded-[9px] px-1.5 text-white/85 outline-none transition-colors duration-150 hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-white/60 disabled:opacity-35 disabled:hover:bg-transparent data-[state=open]:bg-white/15 [&_svg]:size-[17px] [&_svg]:shrink-0',
+        'relative inline-flex h-[30px] min-w-[32px] items-center justify-center rounded-[9px] px-1.5 text-white/85 outline-none transition-colors duration-150 hover:bg-white/10 hover:text-white focus-visible:ring-2 focus-visible:ring-white/60 aria-disabled:opacity-35 aria-disabled:hover:bg-transparent data-[state=open]:bg-white/15 [&_svg]:size-[17px] [&_svg]:shrink-0',
         pressed && 'bg-white/16 text-white',
         className,
       )}

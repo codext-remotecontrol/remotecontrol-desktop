@@ -20,6 +20,17 @@ export type HostSession = {
 
 export type ViewerSessionInfo = { sessionId: string; deviceId: string; name: string }
 
+/** Whether this computer can be reached at its login screen, before anyone logs in. */
+export type LoginScreen = {
+  /** foreign: turned on by another user of this computer. */
+  state: 'unsupported' | 'off' | 'on' | 'foreign'
+  /** Why it is unsupported (English). */
+  reason?: string
+  notes: ('disk-encryption' | 'wayland-login')[]
+  /** What went wrong at the last login screen (English). */
+  error?: string
+}
+
 export type AppState = {
   deviceId: string
   deviceName: string
@@ -37,6 +48,7 @@ export type AppState = {
   secondFactor: boolean
   /** Viewer devices that skip the code for now. */
   trustedDevices: number
+  loginScreen: LoginScreen
 }
 
 export type SecondFactorSetup = { secret: string; uri: string; qrSvg: string }
@@ -168,6 +180,8 @@ export type SessionStatus =
   | 'connected'
   | 'reconnecting'
   | 'restarting'
+  /** The remote computer moves between its login screen and a desktop; the session reconnects by itself. */
+  | 'switching'
   | 'closed'
 
 export type CloseCode =
@@ -194,7 +208,10 @@ export type HostEvent = {
   permissions: Permissions
   authMode: AuthMode
   fingerprint: string
-  /** Optional host features: 'restart', 'lock', 'autostart', ... (empty for hosts before 2.0.2). */
+  /**
+   * Optional host features: 'restart', 'lock', 'autostart', ... (empty for hosts before 2.0.2).
+   * 'login-screen': the host shows its login screen and only allows viewing and control.
+   */
   features: string[]
 }
 

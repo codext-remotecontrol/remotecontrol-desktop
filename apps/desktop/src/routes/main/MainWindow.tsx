@@ -19,6 +19,7 @@ import type { DebugAction } from '@/lib/types'
 import { Header } from './Header'
 import { ThisComputer } from './ThisComputer'
 import { PermissionCard, usePermissionsNeeded } from './PermissionCard'
+import { LoginScreenCard } from './LoginScreenCard'
 import { ConnectCard } from './ConnectCard'
 import { Devices } from './Devices'
 import { History } from './History'
@@ -96,6 +97,7 @@ export function MainWindow() {
                 setPermDismissed(true)
               }}
             />
+            <LoginScreenCard allowed={!permsNeeded} />
           </div>
           <div className="flex min-h-0 flex-col gap-4">
             <ConnectCard />
