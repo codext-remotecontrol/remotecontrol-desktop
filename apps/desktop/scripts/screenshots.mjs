@@ -45,6 +45,13 @@ const revealToolbar = async (page) => {
 const mock = (page) => `window.__rcMock`
 
 await shot('main-light', { url: '?mock=instant,light', run: revealOtp })
+await shot('connect-phone', {
+  url: '?mock=instant,light',
+  run: async (page) => {
+    await page.getByRole('button', { name: 'Connect a phone' }).click()
+    await page.waitForTimeout(500)
+  },
+})
 await shot('main-dark', { url: '?mock=instant,dark', scheme: 'dark', run: revealOtp })
 await shot('main-permissions', { url: '?mock=instant,light,permissions', run: revealOtp })
 await shot('main-update', { url: '?mock=instant,light,update', wait: 1500, run: revealOtp })
