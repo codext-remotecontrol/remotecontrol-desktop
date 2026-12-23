@@ -36,6 +36,8 @@ signed build provenance attestation (`gh attestation verify <file> -R codext-rem
 The app updates itself. Linux: X11 sessions are fully supported; on Wayland, log in with an X11 session to share
 your screen.
 
+The app for iPhone, iPad and Android lives in [apps/mobile](apps/mobile) ([how it is built](docs/MOBILE.md)).
+
 ## How it works
 
 1. On the computer that needs help: open RemoteControl and share its 9-digit ID and one-time password.

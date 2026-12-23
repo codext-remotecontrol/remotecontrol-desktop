@@ -47,6 +47,9 @@ buttons and wheels are passed on, keys go as positions (`KeyboardEvent.code`).
 what the computer shows as a QR code: the part after `#` never reaches a server. Scanned inside the app it connects at
 once; opened from outside it fills in the connect sheet and waits for a tap.
 
+`&relay=wss%3A%2F%2F...` names the computer's own relay; without it the link means the Codext Relay. If a link would move a
+computer the phone already knows to another relay, the app asks first.
+
 ## Build
 
 ```
