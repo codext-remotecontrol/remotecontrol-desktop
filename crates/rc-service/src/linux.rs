@@ -24,8 +24,11 @@ const LOGIND: &str = "/run/systemd";
 const PKEXEC: &str = "/usr/bin/pkexec";
 /// The service's own copy, when the app is an AppImage.
 const APPIMAGE: &str = "RemoteControl.AppImage";
-/// Where an AppImage unpacks itself below `TMPDIR`.
+/// Where an AppImage unpacks itself below `TMPDIR`. It does not clean up after itself.
 const UNPACKED: &str = "appimage_extracted_";
+/// `TMPDIR` for an administrator's run without FUSE. In /tmp another user could have put files in the way before.
+const UNPACK_IN: &str = "/var/lib";
+const WAYLAND: &str = "The login screen runs on Wayland, which can't be shared yet";
 
 const GRACE: Duration = Duration::from_secs(4);
 const MIN_PAUSE: Duration = Duration::from_secs(1);
@@ -90,6 +93,12 @@ pub fn registered() -> bool {
 
 pub fn install(owner: &str, version: &str) -> Result<()> {
     become_root()?;
+    let done = put_in_place(owner, version);
+    remove_own_unpacked();
+    done
+}
+
+fn put_in_place(owner: &str, version: &str) -> Result<()> {
     let program = program().ok_or_else(|| failed("Only the installed app can do this"))?;
     let layout = Layout::system();
     folders(&layout, owner)?;
@@ -119,7 +128,9 @@ fn start() -> Result<()> {
 
 pub fn uninstall() -> Result<()> {
     become_root()?;
-    remove()
+    let done = remove();
+    remove_own_unpacked();
+    done
 }
 
 fn remove() -> Result<()> {
@@ -221,6 +232,17 @@ fn remove_unpacked(layout: &Layout) {
     }
 }
 
+/// The files this very process runs from, when [`elevate`] had them unpacked.
+fn remove_own_unpacked() {
+    let dir = PathBuf::from(std::env::var_os("APPDIR").unwrap_or_default());
+    if dir
+        .to_string_lossy()
+        .starts_with(&format!("{UNPACK_IN}/{UNPACKED}"))
+    {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// Packages own their file, and nothing on this side could tell whether a newer AppImage is ours.
 pub fn update_from(_app: &Path, _version: &str) -> bool {
     false
@@ -236,12 +258,9 @@ pub fn elevate(exe: &Path, args: &[&str], _prompt: &str) -> Result<()> {
     match program() {
         Some(Program::AppImage(file)) => {
             if std::env::var_os("APPDIR").is_some_and(|d| d.to_string_lossy().contains(UNPACKED)) {
-                // No FUSE here. In /tmp another user could have put files in the way before.
-                command.args([
-                    "/usr/bin/env",
-                    "TMPDIR=/var/lib",
-                    "APPIMAGE_EXTRACT_AND_RUN=1",
-                ]);
+                // No FUSE here.
+                let tmp = format!("TMPDIR={UNPACK_IN}");
+                command.args(["/usr/bin/env", &tmp, "APPIMAGE_EXTRACT_AND_RUN=1"]);
             }
             command.arg(file)
         }
@@ -285,7 +304,12 @@ fn outcome(code: Option<i32>, stdout: &str, stderr: &str) -> Result<()> {
 
 pub fn notes() -> Vec<Note> {
     let mut notes = vec![];
-    if wayland_login(Path::new("/")) {
+    // GDM falls back to X11 where Wayland doesn't work. The last login screen tells.
+    let seen_x11 = || {
+        let report = Layout::system().report();
+        report.is_some_and(|r| r.error.as_deref() != Some(WAYLAND))
+    };
+    if wayland_login(Path::new("/")) && !seen_x11() {
         notes.push(Note::WaylandLogin);
     }
     if root_is_locked() {
@@ -621,7 +645,7 @@ pub fn run_service() -> Result<()> {
                     None if !told && (greeter.wayland || since.elapsed() >= GREETER_START) => {
                         told = true;
                         let why = if greeter.wayland {
-                            "The login screen runs on Wayland, which can't be shared yet"
+                            WAYLAND
                         } else {
                             "The login screen has no X11 display"
                         };
