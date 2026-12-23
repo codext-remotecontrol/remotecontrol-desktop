@@ -58,7 +58,15 @@ const config: ExpoConfig = {
     'expo-router',
     [
       'expo-build-properties',
-      { android: { minSdkVersion: 26, enableMinifyInReleaseBuilds: true, enableShrinkResourcesInReleaseBuilds: true } },
+      {
+        android: {
+          minSdkVersion: 26,
+          enableMinifyInReleaseBuilds: true,
+          enableShrinkResourcesInReleaseBuilds: true,
+          // The engine is built for these; without it the app must not be offered.
+          buildArchs: ['arm64-v8a', 'armeabi-v7a', 'x86_64'],
+        },
+      },
     ],
     [
       'expo-camera',
