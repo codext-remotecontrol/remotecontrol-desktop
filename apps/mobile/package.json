@@ -58,5 +58,14 @@
     "@types/bun": "^1.5.0",
     "@types/react": "~19.3.4",
     "typescript": "~6.0.3"
+  },
+  "expo": {
+    "autolinking": {
+      "android": {
+        "buildFromSource": [
+          "expo-camera"
+        ]
+      }
+    }
   }
 }

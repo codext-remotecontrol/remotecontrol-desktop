@@ -69,7 +69,14 @@ const config: ExpoConfig = {
         barcodeScannerEnabled: false,
       },
     ],
-    ['expo-image-picker', { photosPermission: 'Pick photos to send to your computer.', cameraPermission: false, microphonePermission: false }],
+    [
+      'expo-image-picker',
+      {
+        photosPermission: 'Pick photos to send to your computer.',
+        cameraPermission: 'Scan the code on your computer to connect to it.',
+        microphonePermission: false,
+      },
+    ],
     ['expo-local-authentication', { faceIDPermission: 'Unlock RemoteControl with Face ID.' }],
     ['expo-secure-store', { configureAndroidBackup: false, faceIDPermission: false }],
     ['expo-localization', { supportedLocales: ['en', 'de'] }],
