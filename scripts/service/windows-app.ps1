@@ -70,7 +70,7 @@ try {
   $webview = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
   New-Item -Force $webview | Out-Null
   Set-ItemProperty $webview 'remotecontrol.exe' '--remote-debugging-port=9333'
-  $env:RUST_LOG = 'info'
+  $env:RUST_LOG = $env:RC_LOG = 'info,rc_engine=debug'
   Start-Process $app -RedirectStandardError "$Out\app.log" -RedirectStandardOutput "$Out\app.out"
   $r = Until 'the app is online' 60 { $r = App-State; if ($r.relay.status -eq 'online') { $r } }
   $id = $r.deviceId
@@ -85,7 +85,7 @@ try {
   Assert 'the service runs' ((Service).State -eq 'Running')
   Until 'the app handed over its settings' 5 { Test-Path "$base\inbox\config.sealed" } | Out-Null
   # Its log tells more this way.
-  New-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$name" Environment -PropertyType MultiString -Value 'RUST_LOG=info' | Out-Null
+  New-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$name" Environment -PropertyType MultiString -Value 'RUST_LOG=info,rc_engine=debug' | Out-Null
   Restart-Service $name
   Start-Sleep 3
   Assert 'the app still hosts' (-not (Hosts) -and (App-State).relay.status -eq 'online')

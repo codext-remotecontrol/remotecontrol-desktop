@@ -353,9 +353,13 @@ fn log_to(path: &Path) -> std::io::Result<()> {
 pub fn prepare_login_host() -> Stop {
     let _ = log_to(&Layout::system().state().join("host.log"));
     match Events::open(STOP, SYNCHRONIZATION_SYNCHRONIZE) {
-        Ok(event) => {
-            Stop::new(move || unsafe { WaitForSingleObject(raw(&event), 0) } != WAIT_TIMEOUT)
-        }
+        Ok(event) => Stop::new(move || {
+            let asked = unsafe { WaitForSingleObject(raw(&event), 0) } != WAIT_TIMEOUT;
+            if asked {
+                tracing::info!("the service ends the login screen host");
+            }
+            asked
+        }),
         Err(e) => {
             tracing::warn!("{e}");
             Stop::new(|| true)
