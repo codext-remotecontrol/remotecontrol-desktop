@@ -84,6 +84,9 @@ try {
   Assert "the app says $($r.loginScreen | ConvertTo-Json -Compress)" ($r.loginScreen.state -eq 'on')
   Assert 'the service runs' ((Service).State -eq 'Running')
   Until 'the app handed over its settings' 5 { Test-Path "$base\inbox\config.sealed" } | Out-Null
+  # Its log tells more this way.
+  New-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$name" Environment -PropertyType MultiString -Value 'RUST_LOG=info' | Out-Null
+  Restart-Service $name
   Start-Sleep 3
   Assert 'the app still hosts' (-not (Hosts) -and (App-State).relay.status -eq 'online')
 
@@ -141,6 +144,8 @@ try {
   Until 'the app hosts again' 20 { (App-State).relay.status -eq 'online' } | Out-Null
   See 'desktop-back'
 
+  Copy-Item "$state\host.log" "$Out\host.log"
+
   Step 'Turning it off in the app'
   App 'login_screen_disable' | Out-Null
   Assert 'the app says off' ((App-State).loginScreen.state -eq 'off')
@@ -148,6 +153,7 @@ try {
   Write-Host "`nall passed"
   exit 0
 } catch {
+  Copy-Item "$state\host.log" "$Out\host.log" -ErrorAction Ignore
   Show-State $_
   Get-Content "$Out\app.log" -Tail 40 -ErrorAction Ignore | Write-Host
   Write-Host (App-State | ConvertTo-Json -Depth 5)

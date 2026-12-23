@@ -1,6 +1,6 @@
 //! The service: its registration, and the loop that keeps a host in the console session while nobody can use it.
 
-use std::os::windows::io::OwnedHandle;
+use std::os::windows::io::{IntoRawHandle, OwnedHandle};
 use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -14,6 +14,7 @@ use ::windows::Win32::Security::{
     DuplicateTokenEx, SecurityIdentification, SetTokenInformation, TOKEN_ALL_ACCESS, TokenPrimary,
     TokenSessionId,
 };
+use ::windows::Win32::System::Console::{STD_ERROR_HANDLE, SetStdHandle};
 use ::windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -52,6 +53,7 @@ const POLL: Duration = Duration::from_secs(5);
 /// After a session change, and while a host runs: Windows announces that the screen is unlocked two seconds late.
 const POLL_CLOSELY: Duration = Duration::from_millis(200);
 const SETTLE: Duration = Duration::from_secs(3);
+const MAX_LOG: u64 = 1024 * 1024;
 
 /// How the service ends when it wants to be started again.
 const FAILED: u32 = 1;
@@ -335,8 +337,21 @@ impl Events {
     }
 }
 
+/// A process in another session can't inherit an output, so the host opens its log itself.
+fn log_to(path: &Path) -> std::io::Result<()> {
+    let full = std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_LOG);
+    let mut log = std::fs::OpenOptions::new();
+    match full {
+        true => log.write(true).truncate(true),
+        false => log.append(true).create(true),
+    };
+    let handle = HANDLE(log.open(path)?.into_raw_handle());
+    unsafe { SetStdHandle(STD_ERROR_HANDLE, handle) }.map_err(Into::into)
+}
+
 /// Should the service itself end, its job takes the host with it.
 pub fn prepare_login_host() -> Stop {
+    let _ = log_to(&Layout::system().state().join("host.log"));
     match Events::open(STOP, SYNCHRONIZATION_SYNCHRONIZE) {
         Ok(event) => {
             Stop::new(move || unsafe { WaitForSingleObject(raw(&event), 0) } != WAIT_TIMEOUT)
