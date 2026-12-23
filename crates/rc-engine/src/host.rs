@@ -637,7 +637,9 @@ impl HostService {
     /// Goes offline while another process hosts this computer under the same id, and comes back. Viewers wait for
     /// the other host.
     pub fn set_paused(&self, paused: bool) {
-        if self.inner.paused.send_replace(paused) == paused {
+        // Only a real change may wake the relay loop out of its wait.
+        let changed = |p: &mut bool| std::mem::replace(p, paused) != paused;
+        if !self.inner.paused.send_if_modified(changed) {
             return;
         }
         if paused {

@@ -113,6 +113,22 @@ async fn a_paused_host_stays_offline_until_it_resumes() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replaced_host_does_not_take_the_id_back() {
+    let relay = TestRelay::start().await;
+    let me = Identity::ephemeral();
+    let app = start_host_as(&relay, me.clone(), |_, _| {}, |_| {}).await;
+    let login = start_host_as(&relay, me, login_screen, |_| {}).await;
+    let s = app.service.clone();
+    wait_until(T, move || s.relay_status().status == RelayState::Error).await;
+    for _ in 0..5 {
+        app.service.set_paused(false);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(app.service.relay_status().status, RelayState::Error);
+    assert_eq!(login.service.relay_status().status, RelayState::Online);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_computer_that_does_not_come_back_gives_up() {
     let relay = TestRelay::start().await;
     let host = start_host(&relay, |_, _| {}).await;
