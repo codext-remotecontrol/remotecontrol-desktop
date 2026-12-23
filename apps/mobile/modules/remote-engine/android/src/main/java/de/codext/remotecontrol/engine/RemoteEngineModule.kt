@@ -1,11 +1,15 @@
 package de.codext.remotecontrol.engine
 
+import android.app.Activity
 import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.WindowManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.exception.Exceptions
@@ -17,6 +21,12 @@ import java.io.File
 import kotlin.concurrent.thread
 
 private const val SESSION_EVENT = "onSessionEvent"
+
+/** Stopped, not just paused: beside another app in split screen a paused app can still be seen. */
+private val visibility = LifecycleEventObserver { _, event ->
+  if (event == Lifecycle.Event.ON_START) Sessions.setInBackground(false)
+  if (event == Lifecycle.Event.ON_STOP) Sessions.setInBackground(true)
+}
 
 private class EngineException(message: String) : CodedException("ERR_REMOTE_ENGINE", message, null)
 
@@ -104,13 +114,15 @@ class RemoteEngineModule : Module() {
 
     Function("setPrivate") { on: Boolean ->
       isPrivate = on
-      Handler(Looper.getMainLooper()).post { applyPrivate() }
+      onActivity(::applyPrivate)
     }
 
-    OnActivityEntersBackground { Sessions.setInBackground(true) }
     OnActivityEntersForeground {
-      Sessions.setInBackground(false)
-      applyPrivate()
+      onActivity {
+        // The same observer counts only once.
+        (it as? LifecycleOwner)?.lifecycle?.addObserver(visibility)
+        applyPrivate(it)
+      }
     }
     // The JavaScript that knew the handles is gone, for example after a reload.
     OnDestroy { Sessions.closeAll() }
@@ -148,9 +160,13 @@ class RemoteEngineModule : Module() {
     }
   }
 
+  /** On the main thread, which the events of the activity don't always come on. */
+  private fun onActivity(block: (Activity) -> Unit) {
+    Handler(Looper.getMainLooper()).post { appContext.currentActivity?.let(block) }
+  }
+
   /** Keeps what the app shows out of the list of recent apps. */
-  private fun applyPrivate() {
-    val activity = appContext.currentActivity ?: return
+  private fun applyPrivate(activity: Activity) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
       activity.setRecentsScreenshotEnabled(!isPrivate)
     } else if (isPrivate) {

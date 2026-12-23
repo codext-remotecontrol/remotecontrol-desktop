@@ -158,6 +158,7 @@ internal class Session(val id: String, private val context: Context, private val
   }
 
   fun setInBackground(background: Boolean) {
+    if (background == inBackground) return
     inBackground = background
     if (background) {
       releaseAll()
