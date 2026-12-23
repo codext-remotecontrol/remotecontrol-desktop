@@ -6,3 +6,4 @@ expo-env.d.ts
 dist/
 modules/remote-engine/ios/RcMobile.xcframework/
 modules/remote-engine/android/src/main/jniLibs/
+modules/remote-engine/android/build/
