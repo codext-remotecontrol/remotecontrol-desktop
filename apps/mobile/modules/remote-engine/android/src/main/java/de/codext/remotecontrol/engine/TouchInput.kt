@@ -288,6 +288,10 @@ internal class TouchInput(
           state = State.DONE
         }
       }
+      State.PAN -> if (lifted == fingerId) {
+        picture.letGo()
+        state = State.DONE
+      }
       State.DRAG -> if (lifted == fingerId) {
         endDrag()
         state = State.DONE
