@@ -4287,7 +4287,6 @@ dependencies = [
  "hkdf",
  "libc",
  "objc2-core-foundation",
- "objc2-core-graphics",
  "rand 0.8.8",
  "serde",
  "serde_json",

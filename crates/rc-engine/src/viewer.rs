@@ -20,6 +20,7 @@ use crate::api::*;
 use crate::channel::{self, ChannelEvent, ChannelEvents, ChannelHandle, CloseCause, Outbox};
 use crate::clipsync::ClipSync;
 use crate::files::{self, Files};
+use crate::host_session::HANDOVER;
 use crate::identity::{Identity, KnownHosts, display_name};
 use crate::link::Link;
 use crate::platform::Platform;
@@ -36,6 +37,8 @@ const MAX_RECONNECTS: u32 = 6;
 const RESTART_DROP_WINDOW: Duration = Duration::from_secs(120);
 /// How long the host may stay online after confirming a restart before we assume it did not restart.
 const RESTART_OFFLINE_WAIT: Duration = Duration::from_secs(90);
+/// The next host may be online before we notice that the last one left.
+const HANDOVER_OFFLINE_WAIT: Duration = Duration::from_secs(3);
 
 pub type EventSink = Arc<dyn Fn(SessionEvent) + Send + Sync>;
 pub type VideoSink = Arc<dyn Fn(Vec<u8>) + Send + Sync>;
@@ -69,7 +72,9 @@ pub struct ViewerOptions {
     pub reconnect: bool,
     /// After `restart`: how long to wait for the computer to come back.
     pub restart_wait: Duration,
-    /// After `restart`: how often to ask the relay whether the computer is back.
+    /// When someone logs in or out there: how long to wait for the other host.
+    pub handover_wait: Duration,
+    /// How often to ask the relay whether the computer is back.
     pub presence_every: Duration,
 }
 
@@ -93,6 +98,7 @@ impl ViewerOptions {
             downloads_dir: None,
             reconnect: true,
             restart_wait: Duration::from_secs(10 * 60),
+            handover_wait: Duration::from_secs(3 * 60),
             presence_every: Duration::from_secs(4),
         }
     }
@@ -421,12 +427,15 @@ impl ViewerSession {
 struct Closed {
     code: CloseCode,
     reason: String,
+    /// The computer goes on with another host process.
+    handover: bool,
 }
 
 fn closed(code: CloseCode, reason: impl Into<String>) -> Closed {
     Closed {
         code,
         reason: reason.into(),
+        handover: false,
     }
 }
 
@@ -491,6 +500,10 @@ fn bye_code(reason: &str) -> Closed {
         return closed(CloseCode::ClosedByHost, message);
     }
     match reason {
+        HANDOVER => Closed {
+            handover: true,
+            ..closed(CloseCode::PeerLeft, "the computer changed its session")
+        },
         "denied" => closed(CloseCode::Denied, "the session was declined"),
         "timeout" => closed(CloseCode::Timeout, "nobody answered the request"),
         _ => closed(CloseCode::ClosedByHost, "the other side ended the session"),
@@ -543,16 +556,14 @@ async fn run_session(
     let mut retry_since: Option<Instant> = None;
     // A one-time password works once; reconnects after it ask the host for approval instead.
     let mut otp_used = false;
-    // Set while we wait for a computer we restarted.
-    let mut restart_until: Option<Instant> = None;
+    // Set while we wait for the computer to come back from a restart or a change of its session.
+    let mut away: Option<Away> = None;
     loop {
         let Some(me) = inner.upgrade() else { break };
-        me.status(if restart_until.is_some() {
-            SessionStatus::Restarting
-        } else if ever_connected {
-            SessionStatus::Reconnecting
-        } else {
-            SessionStatus::Connecting
+        me.status(match &away {
+            Some(a) => a.status,
+            None if ever_connected => SessionStatus::Reconnecting,
+            None => SessionStatus::Connecting,
         });
         let mut connected = None;
         let attempt_opts = if otp_used {
@@ -569,24 +580,33 @@ async fn run_session(
             ever_connected = true;
             retries = 0;
             retry_since = None;
-            restart_until = None;
+            away = None;
             otp_used = mode == AuthMode::OneTimePassword;
         }
         let confirmed = me.shared.lock().restart_confirmed.take();
-        let mut offline_first = false;
+        let mut offline_first = None;
         if opts.reconnect
             && restart_explains(result.code)
             && confirmed.is_some_and(|t| t.elapsed() < RESTART_DROP_WINDOW)
         {
-            restart_until = Some(Instant::now() + opts.restart_wait);
-            offline_first = true;
+            away = Some(Away {
+                status: SessionStatus::Restarting,
+                until: Instant::now() + opts.restart_wait,
+            });
+            offline_first = Some(RESTART_OFFLINE_WAIT);
+        } else if opts.reconnect && result.handover && away.is_none() {
+            away = Some(Away {
+                status: SessionStatus::Switching,
+                until: Instant::now() + opts.handover_wait,
+            });
+            offline_first = Some(HANDOVER_OFFLINE_WAIT);
         }
-        if let Some(until) = restart_until
+        if let Some(Away { status, until }) = away
             && restart_explains(result.code)
         {
-            tracing::info!(reason = %result.reason, "waiting for the restarted computer");
+            tracing::info!(reason = %result.reason, ?status, "waiting for the computer to come back");
             me.emit(SessionEvent::Status {
-                status: SessionStatus::Restarting,
+                status,
                 sas: None,
                 reason: None,
                 code: None,
@@ -596,10 +616,15 @@ async fn run_session(
                 HostWait::Back => continue,
                 HostWait::Stop => break,
                 HostWait::GaveUp => {
-                    restart_until = None;
+                    away = None;
                     result = closed(
                         CloseCode::Timeout,
-                        "the computer did not come back after the restart",
+                        match status {
+                            SessionStatus::Restarting => {
+                                "the computer did not come back after the restart"
+                            }
+                            _ => "the computer did not come back",
+                        },
                     );
                 }
             }
@@ -612,7 +637,7 @@ async fn run_session(
             retry_since = None;
             continue;
         }
-        restart_until = None;
+        away = None;
         let can_retry = opts.reconnect
             && ever_connected
             && retryable(result.code)
@@ -690,6 +715,13 @@ async fn wait_for_retry(
     }
 }
 
+/// Why the computer is away and until when we wait for it.
+#[derive(Clone, Copy)]
+struct Away {
+    status: SessionStatus,
+    until: Instant,
+}
+
 enum HostWait {
     Back,
     Stop,
@@ -697,18 +729,18 @@ enum HostWait {
 }
 
 /// Asks the relay until the host is online again. With `offline_first` it first waits for the host to go offline
-/// (the app may still be quitting), at most [`RESTART_OFFLINE_WAIT`].
+/// (the app may still be quitting), at most that long.
 async fn wait_for_host(
     opts: &ViewerOptions,
     inner: &std::sync::Weak<ViewerInner>,
     cmd_rx: &mut mpsc::UnboundedReceiver<ViewerCmd>,
     until: Instant,
-    mut offline_first: bool,
+    mut offline_first: Option<Duration>,
 ) -> HostWait {
     let Some(id) = inner.upgrade().map(|me| me.device_id.clone()) else {
         return HostWait::Stop;
     };
-    let offline_by = Instant::now() + RESTART_OFFLINE_WAIT;
+    let started = Instant::now();
     loop {
         if Instant::now() >= until {
             return HostWait::GaveUp;
@@ -719,9 +751,10 @@ async fn wait_for_host(
             _ = until_disconnect(cmd_rx) => return HostWait::Stop,
         };
         match online {
-            Some(false) => offline_first = false,
-            Some(true) if !offline_first => return HostWait::Back,
-            Some(true) if Instant::now() >= offline_by => return HostWait::Back,
+            Some(false) => offline_first = None,
+            Some(true) if offline_first.is_none_or(|max| started.elapsed() >= max) => {
+                return HostWait::Back;
+            }
             _ => {}
         }
         match wait_or_cmd(cmd_rx, opts.presence_every).await {
