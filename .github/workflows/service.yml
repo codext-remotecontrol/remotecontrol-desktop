@@ -81,7 +81,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dm: [lightdm, sddm, gdm3]
+        dm: [lightdm, sddm, gdm3, gdm3-wayland]
     steps:
       - uses: actions/checkout@v7
         with:

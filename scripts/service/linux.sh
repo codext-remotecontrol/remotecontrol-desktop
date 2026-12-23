@@ -4,7 +4,7 @@
 #
 #   linux.sh packages       deb and rpm with the probe as the app, from the app's own bundle settings
 #   linux.sh install        rights, settings, packages, AppImage
-#   linux.sh login <dm>     a login screen of lightdm, sddm or gdm3, seen and used through rc-cli
+#   linux.sh login <dm>     a login screen of lightdm, sddm or gdm3, seen and used through rc-cli; gdm3-wayland: refused
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 OUT="$PWD/out"
@@ -145,7 +145,7 @@ check_installed() { # how the unit starts the app
 install_all() {
   add_user "$(openssl rand -hex 12)"
   sudo apt-get update >/dev/null
-  sudo apt-get install -y rpm >/dev/null
+  sudo apt-get install -y rpm pkexec >/dev/null
   systemd-analyze --version | head -1
 
   step "not from just anywhere"
@@ -153,8 +153,9 @@ install_all() {
 
   step "deb"
   sudo dpkg -i --force-depends "$OUT"/*9.0.0*.deb >/dev/null 2>&1 || true
+  sudo mv /usr/bin/pkexec /usr/bin/pkexec.off
   expect "status without polkit" 'Unsupported("Install pkexec' as_user "$APP" status
-  sudo apt-get install -y pkexec >/dev/null
+  sudo mv /usr/bin/pkexec.off /usr/bin/pkexec
   expect "status" Off as_user "$APP" status
   expect "notes" "[]" as_user "$APP" notes
   expect "session outside of any desktop" Active as_user "$APP" session
@@ -246,7 +247,7 @@ viewer() { # name, arguments for rc-cli connect...
 }
 
 picture() { # name: the viewer's picture shows something (an empty screen makes a PNG of 22 KB)
-  viewer "$1" >/dev/null 2>&1 && [ "$(stat -c %s "$OUT/$1.png")" -gt 25000 ]
+  (viewer "$1") >"$OUT/viewer.log" 2>&1 && [ "$(stat -c %s "$OUT/$1.png")" -gt 25000 ]
 }
 
 prepare_desktop() {
@@ -336,10 +337,11 @@ prepare_dm() {
       printf '[Last]\nUser=rctest\nSession=/usr/share/xsessions/rctest.desktop\n' |
         sudo tee /var/lib/sddm/state.conf >/dev/null
       ;;
-    gdm3)
+    gdm3 | gdm3-wayland)
       packages=(gdm3)
       sudo mkdir -p /etc/gdm3 /var/lib/AccountsService/users
-      printf '[daemon]\nWaylandEnable=false\n' | sudo tee /etc/gdm3/custom.conf >/dev/null
+      [ "$1" = gdm3 ] && wayland=false || wayland=true
+      printf '[daemon]\nWaylandEnable=%s\n' "$wayland" | sudo tee /etc/gdm3/custom.conf >/dev/null
       printf '[User]\nSession=rctest\nXSession=rctest\nSystemAccount=false\n' |
         sudo tee /var/lib/AccountsService/users/rctest >/dev/null
       ;;
@@ -375,9 +377,21 @@ login() {
   echo "$RC_PASSWORD" | sudo tee "$BASE/state/password" >/dev/null
   echo "$LAB/host" | sudo tee "$BASE/state/exec" >/dev/null
   sudo timeout 60 systemctl start display-manager || fail "starting $dm"
+  if [ "$dm" = sddm ]; then
+    # SDDM leaves changing the console to its X server, and Xorg doesn't when it uses the dummy driver.
+    wait_for 40 "a greeter" grep -qs CLASS=greeter /run/systemd/sessions/*
+    sudo chvt "$(sed -n 's/^VTNR=//p' /run/systemd/sessions/* | head -1)"
+  fi
   wait_for 40 "a login screen" greeter_on_screen
   on_screen
   echo
+  if [ "$dm" = gdm3-wayland ]; then
+    wait_for 5 "the report" grep -q "runs on Wayland" "$BASE/status.json"
+    cat "$BASE/status.json"
+    not_hosting || fail "a host on Wayland"
+    expect "notes" "[WaylandLogin]" "$APP" notes
+    return
+  fi
   wait_for 25 "the login screen host" hosting
   sudo cat "$BASE/state/probe.txt"
   probe_says '^uid=0$' || fail "not root"
