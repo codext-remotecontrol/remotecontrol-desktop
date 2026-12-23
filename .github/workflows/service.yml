@@ -1,0 +1,100 @@
+name: Service
+
+# The host at the login screen (docs/SERVICE.md) on machines where a service, sessions and a login screen are real.
+
+on:
+  push:
+    branches: [system-service, "system-service-*"]
+  pull_request:
+    paths:
+      - "crates/rc-service/**"
+      - "scripts/service/**"
+      - ".github/workflows/service.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: service-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  # Unit tests, and what installing does: rights, settings, packages, AppImage.
+  linux:
+    name: Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p rc-service --locked
+      - run: cargo clippy -p rc-service --all-targets --locked -- -D warnings
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: apps/desktop/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - name: Packages with the probe as the app
+        run: scripts/service/linux.sh packages
+      - name: Install, update, remove
+        run: scripts/service/linux.sh install
+
+  linux-build:
+    name: Linux, build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y nasm
+      - run: cargo build --locked -p rc-cli -p rc-service --bin rc-cli --example service_probe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: service-linux-bin
+          path: |
+            target/debug/rc-cli
+            target/debug/examples/service_probe
+          retention-days: 3
+
+  # A real login screen on seat0, seen and used through a real session.
+  linux-login:
+    name: Linux, login screen (${{ matrix.dm }})
+    needs: linux-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        dm: [lightdm, sddm, gdm3]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: service-linux-bin
+          path: target/debug
+      - run: chmod +x target/debug/rc-cli target/debug/examples/service_probe
+      - run: scripts/service/linux.sh login ${{ matrix.dm }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: service-linux-${{ matrix.dm }}
+          path: out
+          retention-days: 14
