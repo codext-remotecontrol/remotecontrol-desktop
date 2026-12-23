@@ -15,12 +15,17 @@ public class RemoteEngineModule: Module {
     @Field var format: String = "jpeg"
   }
 
-  private let slowWork = DispatchQueue(label: "remotecontrol.work", qos: .userInitiated)
+  /// Reading the clipboard can wait for the person's answer.
+  private let clipboard = DispatchQueue(label: "remotecontrol.clipboard", qos: .userInitiated)
 
   public func definition() -> ModuleDefinition {
     Name("RemoteEngine")
 
     Events("onSessionEvent")
+
+    Constant("privateDir") { () -> String? in
+      Engine.privateFolder?.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
 
     OnDestroy {
       for session in Sessions.all { Sessions.disconnect(session.id) }
@@ -36,6 +41,7 @@ public class RemoteEngineModule: Module {
 
     Function("initialize") { (options: StartOptions) -> Bool in
       Metal.warmUp()
+      DispatchQueue.global(qos: .utility).async { Snapshot.removeAll() }
       return Engine.start(deviceName: options.deviceName, appVersion: options.appVersion)
     }
 
@@ -117,17 +123,16 @@ public class RemoteEngineModule: Module {
 
     Function("keyUp") { (id: String, code: String) in Sessions[id]?.key(code, down: false) }
 
-    // Reading the clipboard can wait for the user, so it runs on its own queue.
     AsyncFunction("sendClipboard") { (id: String, options: ClipboardOptions) -> String in
       guard let session = Sessions[id] else { return "empty" }
       return Clipboard.send(to: session, paste: options.paste)
-    }.runOnQueue(slowWork)
+    }.runOnQueue(clipboard)
 
     AsyncFunction("snapshot") { (id: String, options: SnapshotOptions) -> String? in
       guard let picture = Sessions[id]?.video.latest else { return nil }
       return try Snapshot.save(picture, maxWidth: options.maxWidth.map { CGFloat($0) }, png: options.format == "png")
         .absoluteString
-    }.runOnQueue(slowWork)
+    }.runOnQueue(.global(qos: .userInitiated))
 
     View(ScreenView.self) {
       Events(
@@ -136,6 +141,7 @@ public class RemoteEngineModule: Module {
       Prop("session") { (view: ScreenView, id: String) in view.sessionId = id }
       Prop("pointerMode") { (view: ScreenView, mode: String) in view.pointerMode = PointerMode(rawValue: mode) ?? .touch }
       Prop("keyboard") { (view: ScreenView, shown: Bool) in view.wantsKeyboard = shown }
+      Prop("inputEnabled") { (view: ScreenView, on: Bool?) in view.inputEnabled = on ?? true }
       Prop("modifiers") { (view: ScreenView, bits: Int) in view.modifiers = Modifiers(rawValue: UInt32(bits)) }
       Prop("naturalScrolling") { (view: ScreenView, on: Bool) in view.naturalScrolling = on }
       Prop("pointerSpeed") { (view: ScreenView, speed: Double) in view.pointerSpeed = CGFloat(speed).clamped(0.5, 3) }

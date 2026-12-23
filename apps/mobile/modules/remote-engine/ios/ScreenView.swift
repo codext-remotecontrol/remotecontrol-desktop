@@ -29,6 +29,8 @@ final class ScreenView: ExpoView {
     }
   }
   var wantsKeyboard = false { didSet { if wantsKeyboard != oldValue { updateFocus() } } }
+  /// False while the app is locked: nothing reaches the computer.
+  var inputEnabled = true { didSet { if inputEnabled != oldValue { inputEnabledChanged() } } }
   var modifiers: Modifiers = []
   var naturalScrolling = true
   var pointerSpeed: CGFloat = 1

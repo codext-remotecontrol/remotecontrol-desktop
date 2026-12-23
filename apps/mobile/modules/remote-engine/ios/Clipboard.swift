@@ -1,12 +1,20 @@
 import UIKit
+import UniformTypeIdentifiers
 
 enum Clipboard {
   static func write(text: String) {
-    DispatchQueue.main.async { UIPasteboard.general.string = text }
+    write(text, .utf8PlainText)
   }
 
   static func write(png: Data) {
-    DispatchQueue.main.async { UIPasteboard.general.setData(png, forPasteboardType: "public.png") }
+    write(png, .png)
+  }
+
+  /// What a computer copied must not travel on to the person's other devices.
+  private static func write(_ content: Any, _ type: UTType) {
+    DispatchQueue.main.async {
+      UIPasteboard.general.setItems([[type.identifier: content]], options: [.localOnly: true])
+    }
   }
 
   /// Sends the phone's clipboard. Reading may show the system's paste prompt and wait for the answer, so this must

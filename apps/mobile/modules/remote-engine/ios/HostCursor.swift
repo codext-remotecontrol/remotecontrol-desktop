@@ -16,6 +16,8 @@ final class HostCursor {
     var shape: CursorShape?
   }
 
+  private static let maxSize = 1024
+
   /// Called on the main thread, at most once per run loop turn.
   var changed: (@MainActor () -> Void)?
 
@@ -30,6 +32,8 @@ final class HostCursor {
   var state: State { guarded.withLockUnchecked { $0.state } }
 
   func moved(to position: CGPoint, visible: Bool) {
+    guard position.x.isFinite, position.y.isFinite else { return }
+    let position = CGPoint(x: position.x.clamped(0, 1), y: position.y.clamped(0, 1))
     update {
       $0.state.position = position
       $0.state.visible = visible
@@ -39,7 +43,8 @@ final class HostCursor {
   func add(id: UInt64, hotSpot: CGPoint, png: Data) {
     let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
     guard let source = CGImageSourceCreateWithData(png as CFData, nil),
-      let image = CGImageSourceCreateImageAtIndex(source, 0, options)
+      let image = CGImageSourceCreateImageAtIndex(source, 0, options),
+      max(image.width, image.height) <= Self.maxSize
     else { return }
     let shape = CursorShape(id: id, image: image, hotSpot: hotSpot)
     update {

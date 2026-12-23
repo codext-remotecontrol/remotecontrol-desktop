@@ -20,8 +20,9 @@ extension ScreenView {
 
   // MARK: Focus
 
-  override var canBecomeFirstResponder: Bool { true }
+  override var canBecomeFirstResponder: Bool { inputEnabled }
 
+  @discardableResult
   override func resignFirstResponder() -> Bool {
     let resigned = super.resignFirstResponder()
     if resigned { releaseKeys() }
@@ -30,9 +31,12 @@ extension ScreenView {
 
   func updateFocus() {
     guard window != nil else { return }
-    if wantsKeyboard {
+    if !inputEnabled {
+      typing.close()
+      resignFirstResponder()
+    } else if wantsKeyboard {
       typing.open()
-      checkKeyboard(after: 0.8)
+      checkKeyboard(after: 2)
     } else if typing.isFirstResponder {
       typing.close()
       becomeFirstResponder()
@@ -42,6 +46,7 @@ extension ScreenView {
   }
 
   func takeFocus() {
+    guard inputEnabled else { return }
     if wantsKeyboard {
       if !typing.isFirstResponder { typing.open() }
     } else if !isFirstResponder {

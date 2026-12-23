@@ -12,11 +12,9 @@ enum Snapshot {
       image = image.transformed(by: CGAffineTransform(scaleX: maxWidth / image.extent.width, y: maxWidth / image.extent.width), highQualityDownsample: true)
       image = image.cropped(to: image.extent.integral.intersection(image.extent.insetBy(dx: 0.5, dy: 0.5).integral))
     }
-    let folder = try FileManager.default.url(
-      for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true
-    ).appendingPathComponent("snapshots", isDirectory: true)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    removeOld(in: folder)
+    // Whoever wanted to keep one has copied it by then.
+    removeFiles(olderThan: 3600)
     let url = folder.appendingPathComponent(UUID().uuidString).appendingPathExtension(png ? "png" : "jpg")
     let space = CGColorSpace(name: CGColorSpace.sRGB)!
     if png {
@@ -28,12 +26,21 @@ enum Snapshot {
     return url
   }
 
-  /// Whoever wanted to keep one has copied it by now.
-  private static func removeOld(in folder: URL) {
+  /// Those of earlier runs.
+  static func removeAll() {
+    removeFiles(olderThan: 0)
+  }
+
+  private static var folder: URL {
+    FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("snapshots", isDirectory: true)
+  }
+
+  private static func removeFiles(olderThan seconds: TimeInterval) {
     let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.creationDateKey])
     for file in files ?? [] {
       let created = (try? file.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .distantPast
-      if created.timeIntervalSinceNow < -3600 { try? FileManager.default.removeItem(at: file) }
+      if created.timeIntervalSinceNow <= -seconds { try? FileManager.default.removeItem(at: file) }
     }
   }
 }

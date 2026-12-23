@@ -48,6 +48,17 @@ extension ScreenView: TouchGesturesDelegate, PointingDeviceDelegate, UIPointerIn
     if haptics { generator.impactOccurred() }
   }
 
+  func inputEnabledChanged() {
+    for r in gestureRecognizers ?? [] { r.isEnabled = inputEnabled }
+    if !inputEnabled {
+      letGo()
+      session?.releaseAll()
+      viewport.release()
+      place()
+    }
+    updateFocus()
+  }
+
   /// Ends whatever is held: the app goes away, the view disappears or shows something else.
   func letGo() {
     gestures.cancel()

@@ -12,6 +12,8 @@ type Events = {
  * `RemoteScreen` shows it.
  */
 declare class RemoteEngineModule extends NativeModule<Events> {
+  /** iOS: folder for the app's own state, as a file:// URI. Unlike Documents, the Files app does not show it. */
+  readonly privateDir?: string
   /** Starts the engine once; `deviceName` is what computers show when this phone asks to connect. */
   initialize(options: { deviceName: string; appVersion: string }): boolean
   /** Fingerprint of this phone's key, as computers show it. */

@@ -32,6 +32,8 @@ final class CursorLayer: CALayer {
 
   /// `scale`: points per pixel of the shared display.
   func place(at p: CGPoint, scale: CGFloat) {
+    // Core Animation throws on anything else.
+    guard p.x.isFinite, p.y.isFinite, scale.isFinite else { return }
     let (w, h) = (CGFloat(shape.image.width), CGFloat(shape.image.height))
     let height = (h * scale).clamped(Self.heights.lowerBound, Self.heights.upperBound)
     bounds.size = CGSize(width: w * height / h, height: height)

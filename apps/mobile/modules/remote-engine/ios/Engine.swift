@@ -3,12 +3,12 @@ internal import RcMobile
 
 /// The engine's process-wide functions.
 enum Engine {
+  /// Not visible in the Files app, unlike Documents.
+  static let privateFolder = try? FileManager.default.url(
+    for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+
   static func start(deviceName: String, appVersion: String) -> Bool {
-    guard
-      var dir = try? FileManager.default.url(
-        for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
-      ).appendingPathComponent("RemoteControl", isDirectory: true)
-    else { return false }
+    guard var dir = privateFolder?.appendingPathComponent("RemoteControl", isDirectory: true) else { return false }
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     // The identity key belongs to this phone: a restored backup must not make two phones the same one.
     var values = URLResourceValues()
