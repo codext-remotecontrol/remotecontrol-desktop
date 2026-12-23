@@ -120,7 +120,8 @@ try {
   Changed 'password' 'lock' 0.5
   See 'typed' '--type', "wrong`n"
   Changed 'typed' 'password' 0.005 0.25, 0.4, 0.75, 0.8
-  See 'clicked' '--click', '0.5,0.65'
+  # The OK button below "The password is incorrect".
+  See 'clicked' '--click', '0.5,0.6875'
   Changed 'clicked' 'typed' 0.005 0.25, 0.4, 0.75, 0.8
   View 'signed-in' '--type', "$account`n" | Out-Null
   Until 'no login screen host' 20 { -not (Hosts) } | Out-Null
@@ -147,7 +148,7 @@ try {
 } catch {
   Show-State $_
   Get-Content "$Out\app.log" -Tail 40 -ErrorAction Ignore | Write-Host
-  App-State | ConvertTo-Json -Depth 5 | Write-Host
-  Write-Host "$trouble"
+  Write-Host (App-State | ConvertTo-Json -Depth 5)
+  if ($trouble) { Write-Host "$trouble" }
   exit 1
 }
