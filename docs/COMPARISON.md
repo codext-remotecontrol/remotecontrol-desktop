@@ -117,8 +117,8 @@ the comparison.
 * **Mass deployment** (an installer with preset settings): packaging work per OS, for a later release.
 * **Privacy screen and blocking the host's input**: need OS-specific capture exclusion and an input filter (a kernel
   or accessibility hook) on every platform, and change the capture path.
-* **A Windows service** (Ctrl+Alt+Del, the sign-in screen, UAC prompts): needs an installer-managed service running
-  as SYSTEM that hands sessions to the user's desktop; a larger piece of work of its own.
+* **UAC prompts on Windows**: the sign-in and lock screen and Ctrl+Alt+Del there are shared through the service
+  ([SERVICE.md](SERVICE.md)). A UAC prompt on the user's desktop still pauses the picture until someone answers it.
 * **Switch sides, tabs, whiteboard, voice and video calls, remote printing, terminal, TCP tunnels, LAN discovery,
   folder transfer, files on the clipboard**: lower value for the effort; candidates for later releases.
 * **Wayland**: capture needs the desktop portal and PipeWire; today a Wayland session is detected and the app explains

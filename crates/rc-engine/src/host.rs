@@ -651,6 +651,10 @@ impl HostService {
         self.inner.is_paused()
     }
 
+    pub fn is_shut_down(&self) -> bool {
+        self.inner.cancel.is_cancelled()
+    }
+
     fn end_sessions(&self, cmd: fn() -> SessionCmd) {
         for entry in self.inner.sessions.lock().values() {
             let _ = entry.cmd.send(cmd());

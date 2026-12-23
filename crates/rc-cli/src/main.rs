@@ -72,6 +72,9 @@ enum Cmd {
         synthetic: bool,
         #[arg(long)]
         no_direct: bool,
+        /// Connect again after network failures and when someone logs in or out there.
+        #[arg(long)]
+        reconnect: bool,
         /// Decode video in Rust (I420) instead of passing H.264 through.
         #[arg(long)]
         native: bool,
@@ -155,6 +158,7 @@ async fn main() -> ExitCode {
             frames,
             synthetic,
             no_direct,
+            reconnect,
             native,
             timeout,
             data,
@@ -183,6 +187,7 @@ async fn main() -> ExitCode {
                 frames,
                 synthetic,
                 no_direct,
+                reconnect,
                 native,
                 timeout,
                 data,

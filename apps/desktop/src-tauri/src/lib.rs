@@ -5,6 +5,8 @@ pub mod commands;
 pub mod engine_backend;
 pub mod h264;
 pub mod history;
+pub mod login_host;
+pub mod login_screen;
 pub mod mock;
 pub mod second_factor;
 pub mod secrets;
@@ -28,6 +30,9 @@ use crate::types::SettingsPatch;
 pub const BACKGROUND_ARG: &str = "--background";
 
 static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// The user quit the app; otherwise it ends with the login session and the login screen host takes over.
+pub static QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Time since the process started (startup measurements).
 pub fn uptime() -> std::time::Duration {
@@ -137,6 +142,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// The command lines of the login screen service; `None` starts the app.
+pub fn run_service() -> Option<std::process::ExitCode> {
+    rc_service::handle_args(env!("CARGO_PKG_VERSION"), login_host::run)
+}
+
 pub fn run() {
     let _ = uptime();
     init_logging();
@@ -200,6 +210,8 @@ pub fn run() {
             commands::forget_trusted_devices,
             commands::list_approved_devices,
             commands::forget_approved_device,
+            commands::login_screen_enable,
+            commands::login_screen_disable,
             commands::debug_action,
             commands::ui_ready,
             commands::log_metric,
@@ -223,5 +235,41 @@ fn on_run_event(app: &tauri::AppHandle, event: RunEvent) {
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => windows::show_main(app),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Tauri refuses a command that is missing in build.rs or in the capabilities of every window, and only at
+    /// run time.
+    #[test]
+    fn every_command_may_be_called() {
+        let source = include_str!("lib.rs");
+        let handlers = source.split("generate_handler![").nth(1).unwrap();
+        let handlers = handlers.split(']').next().unwrap();
+        let capabilities = [
+            include_str!("../capabilities/main.json"),
+            include_str!("../capabilities/session.json"),
+            include_str!("../capabilities/incoming.json"),
+            include_str!("../capabilities/overlay.json"),
+        ]
+        .concat();
+        let mut count = 0;
+        for name in handlers
+            .split(',')
+            .filter_map(|c| c.trim().strip_prefix("commands::"))
+        {
+            assert!(
+                include_str!("../build.rs").contains(&format!("\"{name}\"")),
+                "{name} is missing in build.rs"
+            );
+            let permission = format!("\"allow-{}\"", name.replace('_', "-"));
+            assert!(
+                capabilities.contains(&permission),
+                "no window may call {name}"
+            );
+            count += 1;
+        }
+        assert!(count > 30);
     }
 }

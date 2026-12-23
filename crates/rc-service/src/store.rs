@@ -126,6 +126,11 @@ pub fn read_handoff() -> Result<Handoff> {
     Layout::system().read()
 }
 
+/// The service: a file of its own state.
+pub fn write_state(name: &str, body: &[u8]) -> Result<()> {
+    write_file(&Layout::system().state().join(name), body, 0o600)
+}
+
 /// The service: how it is doing, for the app's settings.
 pub fn write_report(online: bool, error: Option<String>) {
     let layout = Layout::system();

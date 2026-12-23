@@ -4384,6 +4384,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 name = "remotecontrol"
 version = "2.0.3"
 dependencies = [
+ "anyhow",
  "async-trait",
  "base64 0.22.1",
  "chrono",
@@ -4400,6 +4401,7 @@ dependencies = [
  "rc-engine",
  "rc-media",
  "rc-proto",
+ "rc-service",
  "serde",
  "serde_json",
  "sha2 0.10.9",

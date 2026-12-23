@@ -21,6 +21,7 @@ pub struct ConnectArgs {
     pub frames: u64,
     pub synthetic: bool,
     pub no_direct: bool,
+    pub reconnect: bool,
     pub native: bool,
     pub timeout: u64,
     pub data: Option<PathBuf>,
@@ -205,7 +206,7 @@ pub async fn connect(a: ConnectArgs) -> ExitCode {
     o.clipboard_sync = !a.synthetic || clip_on;
     o.quality = a.quality;
     o.max_fps = a.fps;
-    o.reconnect = false;
+    o.reconnect = a.reconnect;
     o.downloads_dir = a.save_dir.clone();
     if let Some(dir) = &a.data {
         o.known_hosts = KnownHosts::load(dir);

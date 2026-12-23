@@ -37,7 +37,9 @@ pub fn unsupported() -> Option<&'static str> {
     let exe = std::env::current_exe().ok()?;
     match bundle_of(&exe) {
         None => Some("Only the installed app can do this"),
-        Some(b) if b.starts_with("/Volumes") || b.to_string_lossy().contains("/AppTranslocation/") => {
+        Some(b)
+            if b.starts_with("/Volumes") || b.to_string_lossy().contains("/AppTranslocation/") =>
+        {
             Some("Move RemoteControl to the Applications folder first")
         }
         Some(_) => None,
@@ -50,7 +52,11 @@ pub fn registered() -> bool {
 
 pub fn notes() -> Vec<Note> {
     let on = run("/usr/bin/fdesetup", &["status"]).is_ok_and(|s| s.contains("FileVault is On"));
-    if on { vec![Note::DiskEncryption] } else { vec![] }
+    if on {
+        vec![Note::DiskEncryption]
+    } else {
+        vec![]
+    }
 }
 
 pub fn session() -> Session {
@@ -67,11 +73,19 @@ pub fn session() -> Session {
     let key = CFString::from_static_str("kCGSSessionOnConsoleKey");
     let value = unsafe { dict.value((&*key as *const CFString).cast()) }.cast::<CFType>();
     let on_console = unsafe { value.as_ref() }.is_some_and(|v| {
-        v.downcast_ref::<CFBoolean>().map(|b| b.value()).unwrap_or_else(|| {
-            v.downcast_ref::<CFNumber>().and_then(|n| n.as_i32()).is_some_and(|n| n != 0)
-        })
+        v.downcast_ref::<CFBoolean>()
+            .map(|b| b.value())
+            .unwrap_or_else(|| {
+                v.downcast_ref::<CFNumber>()
+                    .and_then(|n| n.as_i32())
+                    .is_some_and(|n| n != 0)
+            })
     });
-    if on_console { Session::Active } else { Session::Background }
+    if on_console {
+        Session::Active
+    } else {
+        Session::Background
+    }
 }
 
 pub fn install(owner: &str, version: &str) -> Result<()> {
@@ -93,7 +107,11 @@ pub fn uninstall() -> Result<()> {
 
 fn remove() -> Result<()> {
     for path in [Path::new(AGENT), Path::new(BASE)] {
-        let gone = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+        let gone = if path.is_dir() {
+            std::fs::remove_dir_all(path)
+        } else {
+            std::fs::remove_file(path)
+        };
         match gone {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -150,7 +168,7 @@ fn copy_app(app: &Path, layout: &Layout) -> Result<PathBuf> {
     let (from, target) = (app.to_string_lossy(), to.to_string_lossy());
     run("/usr/bin/ditto", &["--noqtn", "--noacl", &from, &target])?;
     run("/usr/sbin/chown", &["-RhP", "root:wheel", &target])?;
-    run("/bin/chmod", &["-RhP", "go-w", &target])?;
+    run("/bin/chmod", &["-RP", "go-w", &target])?;
     Ok(to)
 }
 
@@ -169,7 +187,14 @@ fn swap_app(layout: &Layout) -> Result<()> {
 
 fn version_of(app: &Path) -> Option<String> {
     let plist = app.join("Contents/Info.plist");
-    let args = ["-extract", "CFBundleShortVersionString", "raw", "-o", "-", plist.to_str()?];
+    let args = [
+        "-extract",
+        "CFBundleShortVersionString",
+        "raw",
+        "-o",
+        "-",
+        plist.to_str()?,
+    ];
     Some(run("/usr/bin/plutil", &args).ok()?.trim().to_string())
 }
 
@@ -206,15 +231,22 @@ fn update(app: &Path, version: &str) -> Result<String> {
     let installed = layout.installed().ok_or_else(|| failed("not installed"))?;
     let copy = copy_app(app, &layout)?;
     let path = copy.to_string_lossy();
-    run("/usr/bin/codesign", &["--verify", "--deep", "--strict", "-R", SIGNED_BY_US, &path])?;
-    let new = version_of(&copy).filter(|v| newer(v, version)).ok_or_else(|| failed("not newer"))?;
+    run(
+        "/usr/bin/codesign",
+        &["--verify", "--deep", "--strict", "-R", SIGNED_BY_US, &path],
+    )?;
+    let new = version_of(&copy)
+        .filter(|v| newer(v, version))
+        .ok_or_else(|| failed("not newer"))?;
     swap_app(&layout)?;
     layout.write_install(&installed.owner, &new)?;
     Ok(new)
 }
 
 pub fn run_service() -> Result<()> {
-    Err(Error::Unsupported("launchd starts the login screen host directly"))
+    Err(Error::Unsupported(
+        "launchd starts the login screen host directly",
+    ))
 }
 
 pub fn restart_computer() -> Result<()> {
@@ -252,7 +284,12 @@ type ExecuteFn = unsafe extern "C" fn(
 
 #[link(name = "Security", kind = "framework")]
 unsafe extern "C" {
-    fn AuthorizationCreate(rights: *const AuthItems, env: *const AuthItems, flags: u32, auth: *mut AuthRef) -> i32;
+    fn AuthorizationCreate(
+        rights: *const AuthItems,
+        env: *const AuthItems,
+        flags: u32,
+        auth: *mut AuthRef,
+    ) -> i32;
     fn AuthorizationCopyRights(
         auth: AuthRef,
         rights: *const AuthItems,
@@ -279,7 +316,12 @@ impl Drop for Authorization {
 /// function has been deprecated for long but is what every installer without its own package uses; should it be gone,
 /// AppleScript asks instead.
 pub fn elevate(exe: &Path, args: &[&str], prompt: &str) -> Result<()> {
-    let sym = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"AuthorizationExecuteWithPrivileges".as_ptr()) };
+    let sym = unsafe {
+        libc::dlsym(
+            libc::RTLD_DEFAULT,
+            c"AuthorizationExecuteWithPrivileges".as_ptr(),
+        )
+    };
     if sym.is_null() {
         return elevate_with_script(exe, args, prompt);
     }
@@ -292,19 +334,40 @@ pub fn elevate(exe: &Path, args: &[&str], prompt: &str) -> Result<()> {
         value: text.as_ptr().cast(),
         flags: 0,
     }];
-    let env = AuthItems { count: 1, items: env.as_ptr() };
-    let right = [AuthItem { name: c"system.privilege.admin".as_ptr(), len: 0, value: std::ptr::null(), flags: 0 }];
-    let rights = AuthItems { count: 1, items: right.as_ptr() };
+    let env = AuthItems {
+        count: 1,
+        items: env.as_ptr(),
+    };
+    let right = [AuthItem {
+        name: c"system.privilege.admin".as_ptr(),
+        len: 0,
+        value: std::ptr::null(),
+        flags: 0,
+    }];
+    let rights = AuthItems {
+        count: 1,
+        items: right.as_ptr(),
+    };
 
     let check = |code: i32| match code {
         0 => Ok(()),
         AUTH_CANCELED => Err(Error::Cancelled),
-        code => Err(failed(format!("macOS refused administrator rights ({code})"))),
+        code => Err(failed(format!(
+            "macOS refused administrator rights ({code})"
+        ))),
     };
     let mut auth: AuthRef = std::ptr::null();
     check(unsafe { AuthorizationCreate(std::ptr::null(), std::ptr::null(), 0, &mut auth) })?;
     let auth = Authorization(auth);
-    check(unsafe { AuthorizationCopyRights(auth.0, &rights, &env, AUTH_INTERACT_EXTEND_PRE, std::ptr::null_mut()) })?;
+    check(unsafe {
+        AuthorizationCopyRights(
+            auth.0,
+            &rights,
+            &env,
+            AUTH_INTERACT_EXTEND_PRE,
+            std::ptr::null_mut(),
+        )
+    })?;
 
     let path = CString::new(exe.to_string_lossy().as_bytes()).map_err(|_| failed("bad path"))?;
     let args: Vec<CString> = args.iter().filter_map(|a| CString::new(*a).ok()).collect();
@@ -345,10 +408,12 @@ fn elevate_with_script(exe: &Path, args: &[&str], prompt: &str) -> Result<()> {
     let exe = exe.to_string_lossy();
     let mut all = vec!["-e", SCRIPT, prompt, &*exe];
     all.extend(args);
-    run("/usr/bin/osascript", &all).map(drop).map_err(|e| match e {
-        Error::Failed(m) if m.contains("(-128)") => Error::Cancelled,
-        e => e,
-    })
+    run("/usr/bin/osascript", &all)
+        .map(drop)
+        .map_err(|e| match e {
+            Error::Failed(m) if m.contains("(-128)") => Error::Cancelled,
+            e => e,
+        })
 }
 
 #[cfg(test)]
@@ -358,8 +423,14 @@ mod tests {
     #[test]
     fn finds_the_bundle() {
         let exe = Path::new("/Applications/RemoteControl.app/Contents/MacOS/remotecontrol");
-        assert_eq!(bundle_of(exe), Some(Path::new("/Applications/RemoteControl.app")));
-        assert_eq!(bundle_of(Path::new("/tmp/target/debug/remotecontrol")), None);
+        assert_eq!(
+            bundle_of(exe),
+            Some(Path::new("/Applications/RemoteControl.app"))
+        );
+        assert_eq!(
+            bundle_of(Path::new("/tmp/target/debug/remotecontrol")),
+            None
+        );
     }
 
     #[test]
@@ -369,7 +440,13 @@ mod tests {
         std::fs::write(&path, agent_plist()).unwrap();
         let read = |key: &str| {
             let path = path.to_str().unwrap();
-            run("/usr/bin/plutil", &["-extract", key, "raw", "-o", "-", path]).unwrap().trim().to_string()
+            run(
+                "/usr/bin/plutil",
+                &["-extract", key, "raw", "-o", "-", path],
+            )
+            .unwrap()
+            .trim()
+            .to_string()
         };
         assert_eq!(read("LimitLoadToSessionType"), "LoginWindow");
         assert_eq!(read("Label"), LABEL);

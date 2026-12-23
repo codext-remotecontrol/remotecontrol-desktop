@@ -39,6 +39,8 @@ const RESTART_DROP_WINDOW: Duration = Duration::from_secs(120);
 const RESTART_OFFLINE_WAIT: Duration = Duration::from_secs(90);
 /// The next host may be online before we notice that the last one left.
 const HANDOVER_OFFLINE_WAIT: Duration = Duration::from_secs(3);
+/// Such a change takes seconds, so ask more often than after a restart.
+const SWITCHING_POLL: Duration = Duration::from_secs(1);
 
 pub type EventSink = Arc<dyn Fn(SessionEvent) + Send + Sync>;
 pub type VideoSink = Arc<dyn Fn(Vec<u8>) + Send + Sync>;
@@ -612,7 +614,11 @@ async fn run_session(
                 code: None,
             });
             drop(me);
-            match wait_for_host(&opts, inner, &mut cmd_rx, until, offline_first).await {
+            let every = match status {
+                SessionStatus::Switching => opts.presence_every.min(SWITCHING_POLL),
+                _ => opts.presence_every,
+            };
+            match wait_for_host(&opts, inner, &mut cmd_rx, until, offline_first, every).await {
                 HostWait::Back => continue,
                 HostWait::Stop => break,
                 HostWait::GaveUp => {
@@ -736,6 +742,7 @@ async fn wait_for_host(
     cmd_rx: &mut mpsc::UnboundedReceiver<ViewerCmd>,
     until: Instant,
     mut offline_first: Option<Duration>,
+    every: Duration,
 ) -> HostWait {
     let Some(id) = inner.upgrade().map(|me| me.device_id.clone()) else {
         return HostWait::Stop;
@@ -757,7 +764,7 @@ async fn wait_for_host(
             }
             _ => {}
         }
-        match wait_or_cmd(cmd_rx, opts.presence_every).await {
+        match wait_or_cmd(cmd_rx, every).await {
             WaitEnd::Stop => return HostWait::Stop,
             WaitEnd::Elapsed | WaitEnd::Cmd(_) => {}
         }

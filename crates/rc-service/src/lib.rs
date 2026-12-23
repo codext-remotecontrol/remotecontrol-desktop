@@ -27,7 +27,7 @@ use std::process::ExitCode;
 
 use serde::{Deserialize, Serialize};
 
-pub use store::{Layout, read_handoff, write_report};
+pub use store::{Layout, read_handoff, write_report, write_state};
 
 /// The app was started as the host for the login screen.
 pub const LOGIN_HOST_ARG: &str = "--login-host";
