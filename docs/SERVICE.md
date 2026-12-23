@@ -4,6 +4,9 @@ With "Available before login" on, a computer is reachable at its login screen: a
 while users switch, and on Windows also while it is locked. It keeps its device id, fingerprint and permanent
 password; the viewer sees the same computer.
 
+![The option in the settings](images/available-before-login.jpg)
+![A session at the login screen](images/login-screen-session.jpg)
+
 ## Who hosts
 
 One process hosts at any time.
