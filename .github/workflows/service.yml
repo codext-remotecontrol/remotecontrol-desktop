@@ -8,8 +8,10 @@ on:
   pull_request:
     paths:
       - "crates/rc-service/**"
+      - "crates/rc-engine/**"
+      - "crates/rc-media/**"
+      - "apps/desktop/src-tauri/**"
       - "scripts/service/**"
-      - "apps/desktop/src-tauri/windows/**"
       - ".github/workflows/service.yml"
   workflow_dispatch:
 
@@ -65,12 +67,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y nasm
-      - run: cargo build --locked -p rc-cli -p rc-service --bin rc-cli --example service_probe
+      - run: cargo build --locked -p rc-cli -p rc-relay -p rc-service --bin rc-cli --bin rc-relay --example service_probe
       - uses: actions/upload-artifact@v7
         with:
           name: service-linux-bin
           path: |
             target/debug/rc-cli
+            target/debug/rc-relay
             target/debug/examples/service_probe
           retention-days: 3
 
@@ -99,6 +102,72 @@ jobs:
         with:
           name: service-linux-${{ matrix.dm }}
           path: out
+          retention-days: 14
+
+  linux-app-build:
+    name: Linux, build the app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: apps/desktop/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - name: Linux packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libx11-dev libxext-dev libxtst-dev libxfixes-dev libxrandr-dev libxcb1-dev libxcb-shm0-dev \
+            libxcb-xfixes0-dev libxcb-xtest0-dev libxcb-randr0-dev libpipewire-0.3-dev libclang-dev nasm \
+            libdbus-1-dev pkg-config
+      - run: pnpm install --frozen-lockfile && pnpm build
+      - run: cargo build --locked -p remotecontrol --features tauri/custom-protocol
+      - run: pnpm exec tauri bundle --ci --debug --bundles deb
+      - uses: actions/upload-artifact@v7
+        with:
+          name: service-linux-deb
+          path: target/debug/bundle/deb/*.deb
+          retention-days: 3
+
+  # The real app, installed from its package: a viewer follows from the desktop to the login screen and back.
+  linux-app:
+    name: Linux, the app at the login screen
+    needs: [linux-build, linux-app-build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: service-linux-bin
+          path: target/debug
+      - uses: actions/download-artifact@v8
+        with:
+          name: service-linux-deb
+          path: out
+      - run: chmod +x target/debug/rc-cli target/debug/rc-relay
+      - run: scripts/service/linux.sh app
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: service-linux-app
+          path: |
+            out
+            !out/*.deb
           retention-days: 14
 
   windows:

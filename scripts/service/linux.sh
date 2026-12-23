@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # The service for the login screen on a real systemd machine (.github/workflows/service.yml). It needs sudo and
-# changes the machine: only for throwaway ones. The app is crates/rc-service/examples/service_probe.rs.
+# changes the machine: only for throwaway ones. The app is crates/rc-service/examples/service_probe.rs, except in
+# `app`.
 #
 #   linux.sh packages       deb and rpm with the probe as the app, from the app's own bundle settings
 #   linux.sh install        rights, settings, packages, AppImage
 #   linux.sh login <dm>     a login screen of lightdm, sddm or gdm3, seen and used through rc-cli; sddm-wayland: refused
+#   linux.sh app            the real app (out/*.deb) and a viewer that follows it from the desktop to LightDM and back
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 OUT="$PWD/out"
 PROBE="$PWD/target/debug/examples/service_probe"
 RC_CLI="$PWD/target/debug/rc-cli"
+RELAY="$PWD/target/debug/rc-relay"
 APP=/usr/bin/remotecontrol
 BASE=/var/lib/remotecontrol-service
 UNIT=/etc/systemd/system/remotecontrol.service
@@ -29,6 +32,7 @@ diagnostics() {
   local code=$?
   set +e
   sudo journalctl -b --no-pager >"$OUT/journal.log"
+  cp "$LAB"/user/*.log "$OUT" 2>/dev/null
   sudo sh -c "cat /var/log/Xorg.*.log" >"$OUT/xorg.log" 2>/dev/null
   [ $code -ne 0 ] || return 0
   echo "::group::What the machine looks like"
@@ -39,7 +43,7 @@ diagnostics() {
   echo "foreground: $(cat /sys/class/tty/tty0/active)"
   sudo journalctl -b --no-pager -n 100 -u remotecontrol -u display-manager
   sudo sh -c "tail -n 40 $BASE/status.json $BASE/state/*.txt $BASE/state/host.*"
-  head -5 "$LAB"/user/*
+  tail -n 40 "$LAB"/user/*
   echo "::endgroup::"
 }
 trap diagnostics EXIT
@@ -135,6 +139,7 @@ check_installed() { # how the unit starts the app
   expect "status" "foreign: false" as_user "$1" status
   systemctl is-active -q remotecontrol || fail "not running"
   systemctl is-enabled -q remotecontrol || fail "not enabled"
+  expect "status and session, as the app asks every second" µs as_user "$1" cost
   as_user cat "$BASE/install.json"
   refused as_user cat "$BASE/key"
   refused as_user ls "$BASE/state"
@@ -180,8 +185,12 @@ install_all() {
   expect "read" 123456789 sudo "$APP" read
 
   step "a killed service comes back"
+  expect "status" "running: true" as_user "$APP" status
   sudo systemctl kill -s KILL remotecontrol
   wait_for 10 "the restart" systemctl is-active -q remotecontrol
+  sudo systemctl stop remotecontrol
+  expect "status" "running: false" as_user "$APP" status
+  sudo systemctl start remotecontrol
 
   step "deb: update, then remove"
   sudo dpkg -i --force-depends "$OUT"/*9.0.1*.deb >/dev/null 2>&1 || true
@@ -251,7 +260,7 @@ desktop_says() { [ "$(cat "$LAB/user/own" 2>/dev/null)" = "$1" ] && [ "$(cat "$L
 viewer() { # name, arguments for rc-cli connect...
   local name="$1"
   shift
-  "$RC_CLI" connect "$ID" --synthetic --frames 1 --timeout 40 --wait-online 20 --json \
+  "$RC_CLI" connect "$ID" --synthetic --frames "${FRAMES:-1}" --timeout 40 --wait-online 20 --json \
     --screenshot "$OUT/$name.png" "$@" | tee "$OUT/$name.json" || fail "viewer: $name"
 }
 
@@ -440,7 +449,9 @@ login() {
     wait_for 20 "the login screen" greeter_on_screen
     wait_for 20 "the login screen host" hosting
     probe_says '^DISPLAY=:1$' || fail "not on the new display"
-    [ "$(main_pid)" != "$pid" ] || fail "still the old program"
+    [ "$(main_pid)" = "$pid" ] || fail "the service was away"
+    expect "the program of the service" "$APP" sudo readlink "/proc/$pid/exe"
+    [ "$(sudo readlink "/proc/$pid/exe")" = "$APP" ] || fail "still the old program"
     wait_for 5 "Background on the desktop" desktop_says Background
 
     step "a host that dies is started again"
@@ -481,9 +492,105 @@ login() {
   step "done"
 }
 
+# ----------------------------------------------------------------------------------------------------------- app
+
+followed() { # how often the follower has connected so far, how often it was told to wait for the other host
+  [ "$(grep -c 'status: Connected' "$OUT/follow.log")" -ge "$1" ] &&
+    [ "$(grep -c 'status: Switching' "$OUT/follow.log")" -ge "$2" ]
+}
+
+login_host_online() { grep -qs '"online":true' "$BASE/status.json" && ! not_hosting; }
+
+in_session() { # runs in the desktop session of the test user
+  echo "$1" | sudo tee "$LAB/user/do.new" >/dev/null
+  sudo mv "$LAB/user/do.new" "$LAB/user/do"
+}
+
+app() {
+  local password data=/home/rctest/.local/share/de.codext.remotecontrol
+  password="$(openssl rand -hex 8)"
+  RC_PASSWORD="$(openssl rand -hex 16)"
+  export RC_PASSWORD RC_RELAY=ws://127.0.0.1:8080
+  add_user "$password"
+  prepare_desktop
+  prepare_screen
+  sudo tee "$LAB/session" >/dev/null <<SESSION
+#!/bin/bash
+cd "$LAB/user"
+xsetroot -solid steelblue
+xterm -geometry 40x6+10+10 -e 'while date +%N; do sleep 0.05; done' &
+RUST_LOG=warn,remotecontrol_lib=info,rc_engine=info $APP >>app.log 2>&1 &
+while [ ! -e logout ]; do
+  [ -e do ] && mv do doing && bash doing >>do.log 2>&1
+  sleep 0.3
+done
+rm logout
+SESSION
+  step "packages"
+  prepare_dm lightdm
+  apt install -y --no-install-recommends "$OUT"/*.deb pkexec || { tail -30 "$OUT/apt.log"; fail "the app"; }
+  allow_pkexec
+  as_user mkdir -p "$data"
+  echo "{\"relayUrl\":\"$RC_RELAY\",\"deviceName\":\"rctest\",\"language\":\"en\",\"autoUpdate\":false}" |
+    as_user tee "$data/settings.json" >/dev/null
+  echo "{\"permanent-password\":\"$RC_PASSWORD\"}" | as_user tee "$data/secrets.json" >/dev/null
+  "$RELAY" --bind 127.0.0.1:8080 --ephemeral >"$OUT/relay.log" 2>&1 &
+
+  step "the app on the desktop"
+  sudo timeout 60 systemctl stop display-manager || fail "stopping lightdm"
+  printf '[Seat:*]\nautologin-user=rctest\n' | sudo tee /etc/lightdm/lightdm.conf.d/60-login.conf >/dev/null
+  sudo timeout 60 systemctl start display-manager || fail "starting lightdm"
+  wait_for 40 "the desktop" user_on_screen
+  wait_for 30 "the app's identity" sudo test -s "$data/identity.json"
+  ID="$(sudo sed -n 's/.*"id": *"\([0-9]*\)".*/\1/p' "$data/identity.json")"
+  FRAMES=60 viewer app-desktop
+  "$RC_CLI" connect "$ID" --synthetic --reconnect --frames 1000000 --timeout 600 >"$OUT/follow.log" 2>&1 &
+  wait_for 20 "the viewer that follows" followed 1 0
+
+  step "turning it on"
+  in_session 'pkexec --disable-internal-agent /usr/bin/remotecontrol --service-install $(id -u)'
+  wait_for 20 "the app's settings for the service" sudo test -s "$BASE/inbox/config.sealed"
+  systemctl is-active remotecontrol
+
+  step "logging out"
+  sudo touch "$LAB/user/logout"
+  wait_for 25 "the login screen" greeter_on_screen
+  wait_for 25 "the login screen host" login_host_online
+  wait_for 40 "the viewer at the login screen" followed 2 0
+
+  step "the login screen"
+  wait_for 60 "the login screen in the viewer" picture app-login
+  cat "$OUT/app-login.json"
+  expect "a wrong password" '"connected":false' env RC_PASSWORD=wrong "$RC_CLI" connect "$ID" --synthetic \
+    --timeout 20 --json
+  expect "a file" '"status":"failed"' "$RC_CLI" connect "$ID" --synthetic --frames 1 --timeout 20 --json \
+    --send-file README.md
+
+  step "logging in"
+  FRAMES=200 viewer app-typed --reconnect --type "$password"$'\n'
+  user_on_screen || fail "not logged in"
+  not_hosting || fail "two hosts"
+  wait_for 30 "the viewer on the desktop" followed 3 1
+
+  step "the login screen over the desktop, and back"
+  in_session 'dm-tool switch-to-greeter'
+  wait_for 20 "the login screen" greeter_on_screen
+  wait_for 25 "the login screen host" login_host_online
+  wait_for 40 "the viewer at the login screen" followed 4 2
+  FRAMES=200 viewer app-unlock --reconnect --type "$password"$'\n'
+  wait_for 40 "the viewer on the desktop" followed 5 3
+  ! sudo journalctl -b -u remotecontrol | grep "did not end in time" || fail "the host had to be killed"
+
+  step "removing the package"
+  apt remove -y remote-control || fail "removing"
+  nothing_left
+  step "done"
+}
+
 case "${1:-}" in
   packages) packages ;;
+  app) app ;;
   install) install_all ;;
   login) login "${2:?display manager}" ;;
-  *) sed -n '2,8p' "$0" && exit 2 ;;
+  *) sed -n '2,10p' "$0" && exit 2 ;;
 esac
