@@ -4231,6 +4231,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "rc-mobile"
+version = "2.0.3"
+dependencies = [
+ "base64 0.22.1",
+ "jni 0.21.1",
+ "opus",
+ "parking_lot",
+ "rc-engine",
+ "rc-media",
+ "rc-proto",
+ "rc-relay",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "rc-proto"
 version = "2.0.3"
 dependencies = [
