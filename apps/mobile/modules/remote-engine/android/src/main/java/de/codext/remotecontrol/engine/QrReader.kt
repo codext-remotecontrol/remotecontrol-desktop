@@ -28,5 +28,8 @@ internal class QrReader {
     reader.decode(BinaryBitmap(HybridBinarizer(source)), hints).text
   } catch (_: ReaderException) {
     null
+  } catch (_: RuntimeException) {
+    // The library trips over some damaged codes.
+    null
   }
 }
