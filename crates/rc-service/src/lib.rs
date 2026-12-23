@@ -169,6 +169,12 @@ pub fn session() -> Session {
     os::session()
 }
 
+/// For the login screen host: false as soon as someone is logged in, some time before the host is told to end. Cheap
+/// enough to ask for every picture.
+pub fn at_login_screen() -> bool {
+    os::at_login_screen()
+}
+
 /// Asks for administrator rights and installs the service for the current user. `prompt` explains why in the
 /// system's dialog where it has room for it. Blocks until done.
 pub fn install(prompt: &str) -> Result<()> {

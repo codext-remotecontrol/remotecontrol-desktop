@@ -477,6 +477,10 @@ struct Greeter {
     wayland: bool,
 }
 
+pub fn at_login_screen() -> bool {
+    greeter(Path::new(LOGIND)).is_some()
+}
+
 fn greeter(logind: &Path) -> Option<Greeter> {
     let seat = std::fs::read_to_string(logind.join("seats/seat0")).ok()?;
     let id = field(&seat, "ACTIVE")?;

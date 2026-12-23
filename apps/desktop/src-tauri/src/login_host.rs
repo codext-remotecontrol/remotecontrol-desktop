@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use rc_engine as engine;
 use rc_media::{Captured, Capturer, DisplayInfo, InputInjector, MediaError, MouseButton};
-use rc_service::{Handoff, Layout, Session, Stop};
+use rc_service::{Handoff, Layout, Stop};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const TICK: Duration = Duration::from_millis(200);
@@ -193,13 +193,12 @@ fn platform() -> engine::Platform {
     p
 }
 
-/// On Windows the user's desktop, maybe not that of the owner, takes the place of the lock screen in the same session,
-/// some time before the service has ended this host.
+/// The desktop that follows the login screen, maybe not that of the owner, is there before this host has ended.
 fn at_login() -> rc_media::Result<()> {
-    if cfg!(windows) && rc_service::session() != Session::LoginScreen {
-        return Err(MediaError::Other(anyhow::anyhow!("the screen is unlocked")));
+    match rc_service::at_login_screen() {
+        true => Ok(()),
+        false => Err(MediaError::Other(anyhow::anyhow!("someone is logged in"))),
     }
-    Ok(())
 }
 
 struct LoginPicture(Box<dyn Capturer>);

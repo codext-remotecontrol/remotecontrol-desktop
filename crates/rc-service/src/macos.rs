@@ -93,6 +93,12 @@ pub fn session() -> Session {
     }
 }
 
+/// The console belongs to whoever is logged in on the screen, and to root at the login window.
+pub fn at_login_screen() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/dev/console").is_ok_and(|m| m.uid() == 0)
+}
+
 pub fn install(owner: &str, version: &str) -> Result<()> {
     become_root()?;
     let exe = std::env::current_exe().map_err(|e| Error::Io("this app".into(), e))?;

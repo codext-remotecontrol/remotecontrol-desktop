@@ -133,6 +133,10 @@ pub fn session() -> Session {
     }
 }
 
+pub fn at_login_screen() -> bool {
+    session() == Session::LoginScreen
+}
+
 // ------------------------------------------------------------------------------------------------ installation
 
 /// The administrator prompt hands no output back. So the reason of a failure is in the service's folder for a moment,
