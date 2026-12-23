@@ -35,7 +35,11 @@ may use the computer; that is what logging in is for.
   permissions count. macOS may ask once at the login window whether RemoteControl may record the screen; the viewer
   can answer that. With FileVault, someone has to unlock the disk at the Mac after a restart.
 - **Windows**: the host moves its threads to the desktop that receives input. Ctrl+Alt+Del goes through the service.
-- **Linux**: needs an X11 login screen (LightDM, SDDM, GDM with `WaylandEnable=false`).
+- **Linux**: needs an X11 login screen (LightDM, SDDM, GDM with `WaylandEnable=false`). The service reads the session
+  on seat0 from logind, takes display and X authority from the greeter's own processes, and ends the host as soon as
+  another session is on the screen. It can write only to `/var/lib/remotecontrol-service`; everything else is
+  read-only for it. After a package update it starts again by itself at the next login screen, and removing the
+  package removes it. Installing needs `pkexec` and a desktop that asks for the password (a polkit agent).
 
 ## The copy
 

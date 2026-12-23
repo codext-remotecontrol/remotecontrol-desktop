@@ -26,15 +26,18 @@ fail() {
 
 diagnostics() {
   local code=$?
-  [ $code -ne 0 ] || return 0
   set +e
+  sudo journalctl -b --no-pager >"$OUT/journal.log"
+  sudo sh -c "cat /var/log/Xorg.*.log" >"$OUT/xorg.log" 2>/dev/null
+  [ $code -ne 0 ] || return 0
   echo "::group::What the machine looks like"
   loginctl list-sessions
   head -50 /run/systemd/seats/* /run/systemd/sessions/* 2>/dev/null
+  systemctl list-jobs --no-pager
   systemctl status remotecontrol.service display-manager.service --no-pager -l
-  sudo journalctl -b --no-pager -n 200 -u remotecontrol -u display-manager
+  echo "foreground: $(cat /sys/class/tty/tty0/active)"
+  sudo journalctl -b --no-pager -n 100 -u remotecontrol -u display-manager
   sudo sh -c "tail -n 40 $BASE/status.json $BASE/state/*.txt $BASE/state/host.*"
-  sudo sh -c "tail -n 25 /var/log/Xorg.*.log /var/log/lightdm/*.log"
   head -5 "$LAB"/user/*
   echo "::endgroup::"
 }
@@ -141,6 +144,7 @@ check_installed() { # how the unit starts the app
 
 install_all() {
   add_user "$(openssl rand -hex 12)"
+  sudo apt-get update >/dev/null
   sudo apt-get install -y rpm >/dev/null
   systemd-analyze --version | head -1
 
@@ -149,6 +153,8 @@ install_all() {
 
   step "deb"
   sudo dpkg -i --force-depends "$OUT"/*9.0.0*.deb >/dev/null 2>&1 || true
+  expect "status without polkit" 'Unsupported("Install pkexec' as_user "$APP" status
+  sudo apt-get install -y pkexec >/dev/null
   expect "status" Off as_user "$APP" status
   expect "notes" "[]" as_user "$APP" notes
   expect "session outside of any desktop" Active as_user "$APP" session
@@ -237,6 +243,10 @@ viewer() { # name, arguments for rc-cli connect...
   shift
   "$RC_CLI" connect "$ID" --synthetic --frames 1 --timeout 40 --wait-online 20 --json \
     --screenshot "$OUT/$name.png" "$@" | tee "$OUT/$name.json" || fail "viewer: $name"
+}
+
+picture() { # name: the viewer's picture shows something (an empty screen makes a PNG of 22 KB)
+  viewer "$1" >/dev/null 2>&1 && [ "$(stat -c %s "$OUT/$1.png")" -gt 25000 ]
 }
 
 prepare_desktop() {
@@ -359,12 +369,12 @@ login() {
   sudo systemctl daemon-reload
 
   step "the service, then the login screen"
-  sudo systemctl stop display-manager
+  sudo timeout 100 systemctl stop display-manager || fail "stopping $dm"
   sudo install -m 755 "$PROBE" "$APP"
-  sudo "$APP" --service-install "$(id -u rctest)"
+  sudo timeout 30 "$APP" --service-install "$(id -u rctest)" || fail "installing"
   echo "$RC_PASSWORD" | sudo tee "$BASE/state/password" >/dev/null
   echo "$LAB/host" | sudo tee "$BASE/state/exec" >/dev/null
-  sudo systemctl start display-manager
+  sudo timeout 60 systemctl start display-manager || fail "starting $dm"
   wait_for 40 "a login screen" greeter_on_screen
   on_screen
   echo
@@ -379,8 +389,8 @@ login() {
   step "seeing it"
   wait_for 40 "the relay" online
   ID="$(sudo sed -n 's/.*"id": *"\([0-9]*\)".*/\1/p' "$BASE/state/cli/identity.json")"
-  sleep 2
-  viewer "login-$dm"
+  wait_for 60 "the login screen in the viewer" picture "login-$dm"
+  cat "$OUT/login-$dm.json"
   cat "$BASE/status.json"
   echo
 
