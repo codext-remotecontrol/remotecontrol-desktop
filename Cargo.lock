@@ -4287,7 +4287,6 @@ dependencies = [
  "hkdf",
  "libc",
  "objc2-core-foundation",
- "objc2-core-graphics",
  "rand 0.8.8",
  "serde",
  "serde_json",
@@ -4295,6 +4294,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+ "tracing-subscriber",
  "windows 0.101.0",
  "x25519-dalek",
 ]
