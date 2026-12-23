@@ -366,6 +366,8 @@ pub enum SessionStatus {
     Reconnecting,
     /// The remote computer restarts at our request; the session reconnects when it is back online.
     Restarting,
+    /// The remote computer moves between its login screen and a desktop; the session reconnects in a moment.
+    Switching,
     Closed,
 }
 

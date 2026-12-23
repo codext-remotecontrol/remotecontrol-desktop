@@ -28,6 +28,9 @@ impl BackendError {
     pub const UNSUPPORTED: &'static str = "unsupported";
     pub const INTERNAL: &'static str = "internal";
     pub const LOCKED: &'static str = "locked";
+    /// The user closed the administrator prompt.
+    pub const CANCELLED: &'static str = "cancelled";
+    pub const PASSWORD_NEEDED: &'static str = "password-needed";
 
     pub fn new(code: &str, message: impl Into<String>) -> Self {
         Self {
@@ -204,6 +207,9 @@ pub trait Backend: Send + Sync + 'static {
     async fn forget_trusted_devices(&self) -> BackendResult<()>;
     async fn list_approved_devices(&self) -> BackendResult<Vec<ApprovedDevice>>;
     async fn forget_approved_device(&self, fingerprint: String) -> BackendResult<()>;
+
+    /// Installs or removes the login screen service; returns when the administrator prompt was answered.
+    async fn set_login_screen(&self, on: bool, language: Language) -> BackendResult<()>;
 
     /// Called once when the app quits; ends sessions cleanly.
     async fn shutdown(&self) {}

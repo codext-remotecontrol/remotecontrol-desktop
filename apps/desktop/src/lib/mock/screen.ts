@@ -13,8 +13,9 @@ export class MockScreen {
     readonly height: number,
     os: Os,
     hostName: string,
+    login = false,
   ) {
-    this.scene = new DesktopScene(width, height, os, hostName)
+    this.scene = new DesktopScene(width, height, os, hostName, login)
     const cw = Math.ceil(width / 2)
     const ch = Math.ceil(height / 2)
     this.frame = {

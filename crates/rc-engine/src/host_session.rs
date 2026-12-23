@@ -25,9 +25,14 @@ const MAX_CHAT: usize = 16 * 1024;
 const MAX_DIR_ENTRIES: usize = 20_000;
 const MAX_CURSOR: u16 = 256;
 
+/// `Bye` reason when the app and the login screen host take turns; the viewer connects again by itself.
+pub(crate) const HANDOVER: &str = "handover";
+
 pub(crate) enum SessionCmd {
     Permissions(Permissions),
     Disconnect,
+    /// This computer goes on with another host process (see [`HANDOVER`]).
+    Handover,
     Chat(String),
     Stats(oneshot::Sender<PipelineStats>),
     KillDirect,
@@ -240,9 +245,14 @@ pub(crate) async fn run(
         sid.clone(),
         SessionEntry {
             info: info.clone(),
-            cmd: cmd_tx,
+            cmd: cmd_tx.clone(),
         },
     );
+    // Paused while this viewer was signing in.
+    if inner.is_paused() {
+        let _ = cmd_tx.send(SessionCmd::Handover);
+    }
+    drop(cmd_tx);
     let outbox = channel.outbox.clone();
     let cfg = inner.cfg.lock().clone();
     let platform = inner.platform.clone();
@@ -389,6 +399,10 @@ pub(crate) async fn run(
                     close_with = Some("closed-by-host".into());
                     break "closed-by-host".into();
                 }
+                Some(SessionCmd::Handover) => {
+                    close_with = Some(HANDOVER.into());
+                    break HANDOVER.into();
+                }
                 Some(SessionCmd::Permissions(p)) => {
                     let old = info.permissions;
                     if p != old {
@@ -454,7 +468,7 @@ pub(crate) async fn run(
         sessions.is_empty()
     };
     tracing::info!(session = %sid, %reason, "host session ended");
-    if last && inner.cfg.lock().lock_on_session_end {
+    if last && reason != HANDOVER && inner.cfg.lock().lock_on_session_end {
         let lock = platform.lock_screen.clone();
         match tokio::task::spawn_blocking(move || lock()).await {
             Ok(Ok(())) => tracing::info!("screen locked after the session"),
@@ -473,8 +487,11 @@ pub(crate) async fn run(
 fn host_features(cfg: &crate::host::HostConfig) -> Vec<String> {
     let mut list = vec![
         feature::RESTART.to_string(),
-        feature::LOCK.to_string(),
         feature::WAKE_INFO.to_string(),
+        match cfg.login_screen {
+            true => feature::LOGIN_SCREEN.to_string(),
+            false => feature::LOCK.to_string(),
+        },
     ];
     if cfg.autostart {
         list.push(feature::AUTOSTART.to_string());

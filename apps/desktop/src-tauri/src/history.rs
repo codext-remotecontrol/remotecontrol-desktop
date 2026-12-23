@@ -250,7 +250,8 @@ impl History {
             | SessionStatus::AwaitingApproval
             | SessionStatus::AwaitingCode
             | SessionStatus::Reconnecting
-            | SessionStatus::Restarting => {
+            | SessionStatus::Restarting
+            | SessionStatus::Switching => {
                 if e.is_open() {
                     return false;
                 }

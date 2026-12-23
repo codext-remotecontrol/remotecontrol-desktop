@@ -17,16 +17,19 @@ use crate::script::{self, Click};
 pub struct ConnectArgs {
     pub id: String,
     pub password: Option<String>,
+    pub code: Option<String>,
     pub relay: String,
     pub frames: u64,
     pub synthetic: bool,
     pub no_direct: bool,
+    pub reconnect: bool,
     pub native: bool,
     pub timeout: u64,
     pub data: Option<PathBuf>,
     pub quality: Quality,
     pub fps: u32,
     pub wait_online: u64,
+    pub secure_attention: bool,
     pub clicks: Vec<Click>,
     pub type_text: Option<String>,
     pub send_files: Vec<PathBuf>,
@@ -107,12 +110,13 @@ async fn wait_online(relay: &str, id: &str, max: Duration) -> bool {
     }
 }
 
-/// Clipboard, then clicks, then typing, with pauses a person would make.
+/// Clipboard, then Ctrl+Alt+Del, clicks and typing, with pauses a person would make.
 async fn run_script(
     session: ViewerSession,
     clipboard: Arc<dyn ClipboardAccess>,
     text: Option<String>,
     mut clip_sent: watch::Receiver<bool>,
+    secure_attention: bool,
     clicks: Vec<Click>,
     typing: Vec<Vec<InputEvent>>,
 ) -> Result<(), String> {
@@ -137,6 +141,10 @@ async fn run_script(
         if !sent {
             return Err("the clipboard was not sent".into());
         }
+    }
+    if secure_attention {
+        session.input(vec![InputEvent::SecureAttention]);
+        pause(2500).await;
     }
     for c in clicks {
         session.input(vec![InputEvent::Move { x: c.x, y: c.y }]);
@@ -205,7 +213,7 @@ pub async fn connect(a: ConnectArgs) -> ExitCode {
     o.clipboard_sync = !a.synthetic || clip_on;
     o.quality = a.quality;
     o.max_fps = a.fps;
-    o.reconnect = false;
+    o.reconnect = a.reconnect;
     o.downloads_dir = a.save_dir.clone();
     if let Some(dir) = &a.data {
         o.known_hosts = KnownHosts::load(dir);
@@ -276,7 +284,8 @@ pub async fn connect(a: ConnectArgs) -> ExitCode {
         .as_deref()
         .map(script::typing)
         .unwrap_or_default();
-    let has_script = a.clipboard.is_some() || !a.clicks.is_empty() || !typing.is_empty();
+    let has_script =
+        a.clipboard.is_some() || a.secure_attention || !a.clicks.is_empty() || !typing.is_empty();
     let want_files = a.send_files.len() + a.fetch_files.len();
     let (clip_sent_tx, clip_sent_rx) = watch::channel(false);
     let (script_tx, mut script_rx) = mpsc::unbounded_channel::<Result<(), String>>();
@@ -287,6 +296,7 @@ pub async fn connect(a: ConnectArgs) -> ExitCode {
     let mut errors: Vec<String> = Vec::new();
     let mut host_os = None;
 
+    let mut otp = a.code.clone();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(a.timeout);
     let mut stats: Option<(f32, u32, f32, PathKind, String)> = None;
     let mut done_at: Option<Instant> = None;
@@ -323,7 +333,7 @@ pub async fn connect(a: ConnectArgs) -> ExitCode {
                         let s = session.clone();
                         let tx = script_tx.clone();
                         let fut = run_script(s, clipboard.clone(), a.clipboard.clone(), clip_sent_rx.clone(),
-                            a.clicks.clone(), typing.clone());
+                            a.secure_attention, a.clicks.clone(), typing.clone());
                         tokio::spawn(async move { let _ = tx.send(fut.await); });
                     }
                     if !a.send_files.is_empty() {
@@ -366,6 +376,9 @@ pub async fn connect(a: ConnectArgs) -> ExitCode {
                             break 2;
                         }
                         s => {
+                            if s == SessionStatus::AwaitingCode && let Some(code) = otp.take() {
+                                session.command(SessionCommand::SecondFactor { code, trust: false });
+                            }
                             if s == SessionStatus::Connected {
                                 connected_at.get_or_insert_with(Instant::now);
                                 sum.connected = true;

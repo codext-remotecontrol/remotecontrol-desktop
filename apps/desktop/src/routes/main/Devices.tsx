@@ -338,10 +338,8 @@ export function Devices({ switcher }: { switcher: React.ReactNode }) {
             <AlertDialogCancel asChild>
               <Button variant="secondary">{t('common.cancel')}</Button>
             </AlertDialogCancel>
-            <AlertDialogAction asChild>
-              <Button variant="destructive" onClick={() => dialog && void remove(dialog.device)}>
-                {t('common.remove')}
-              </Button>
+            <AlertDialogAction variant="destructive" onClick={() => dialog && void remove(dialog.device)}>
+              {t('common.remove')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
