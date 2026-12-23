@@ -9,18 +9,18 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { RemoteScreen, type RemoteScreenRef } from '@/engine'
 import { t } from '@/i18n'
 import { NO_MODIFIERS, usedModifiers } from '@/lib/keys'
-import { Controls, CONTROLS_SIZE } from '@/session/Controls'
+import { Controls, CONTROLS_LENGTH, CONTROLS_SIZE } from '@/session/Controls'
 import { endSession, keepLastPicture } from '@/session/controller'
 import { FirstGestures } from '@/session/FirstGestures'
 import { KeyBar, keyBarHeight } from '@/session/KeyBar'
 import { LastPicture } from '@/session/LastPicture'
-import { type Dock, fitPicture } from '@/session/layout'
+import { fitPicture } from '@/session/layout'
 import { overlayFor } from '@/session/covering'
 import { Overlay, StatusPill } from '@/session/Overlay'
 import { useSession, useSessionComputer, useSessionName } from '@/session/store'
 import { useCameraSide } from '@/session/useCameraSide'
 import { useKeyboardHeight } from '@/session/useKeyboardHeight'
-import { isTablet, useSettings } from '@/state/settings'
+import { changeSettings, isTablet, useSettings } from '@/state/settings'
 import { ColorOverride, night } from '@/ui/theme'
 
 const LEAVE_WITHIN_MS = 250
@@ -56,7 +56,6 @@ function LiveSession() {
   const [sticky, setSticky] = useState(NO_MODIFIERS)
   const [controls, setControls] = useState(true)
   const [zoomed, setZoomed] = useState(false)
-  const [docks, setDocks] = useState<{ portrait?: Dock; landscape?: Dock }>({})
 
   const orientation = view.width > view.height ? 'landscape' : 'portrait'
   const landscapePhone = orientation === 'landscape' && !isTablet
@@ -75,14 +74,16 @@ function LiveSession() {
   const working = overlay.kind === 'none' || overlay.kind === 'pill'
 
   // On a phone the controls go beside the picture, away from the camera; everywhere else to the bottom.
-  const dock = docks[orientation] ?? (landscapePhone ? (cameraSide === 'right' ? 'left' : 'right') : 'bottom')
+  const dock = settings.docks[orientation] ?? (landscapePhone ? (cameraSide === 'right' ? 'left' : 'right') : 'bottom')
   const beside = dock === 'left' ? rect.x : view.width - rect.x - rect.width
   const offset =
     dock === 'bottom'
       ? Math.max(insets.bottom, EDGE)
       : Math.max(landscapePhone && cameraSide !== opposite[dock] ? insets[dock] : EDGE, (beside - CONTROLS_SIZE) / 2)
-  const room = dock === 'bottom' ? view.height - rect.y - rect.height : beside
-  const coversPicture = zoomed || room < offset + CONTROLS_SIZE
+  const below = view.height - rect.y - rect.height
+  const fitsBelow = orientation === 'portrait' && below > CONTROLS_LENGTH + 2 * EDGE
+  const besidePicture = (dock === 'bottom' ? below : beside) >= offset + CONTROLS_SIZE
+  const coversPicture = zoomed || !(fitsBelow || besidePicture)
 
   const leave = async () => {
     if (leaving.current) return
@@ -130,7 +131,11 @@ function LiveSession() {
             onFirstFrame={() => useSession.setState({ hasPicture: true, seen: true })}
             onModifiersUsed={() => setSticky(usedModifiers)}
             onKeyboardClosed={() => setKeyboard(false)}
-            onZoomChange={({ nativeEvent }) => setZoomed(nativeEvent.scale > 1.01)}
+            onZoomChange={({ nativeEvent }) => {
+              const next = nativeEvent.scale > 1.01
+              if (zoomed && !next) setControls(true)
+              setZoomed(next)
+            }}
             onToggleControls={() => setControls((on) => !on)}
             onInteraction={({ nativeEvent }) => nativeEvent.active && coversPicture && setControls(false)}
             accessible
@@ -155,9 +160,10 @@ function LiveSession() {
             view={view}
             dock={dock}
             offset={offset}
+            top={fitsBelow ? rect.y + rect.height : 0}
             shown={controls}
             onShow={() => setControls(true)}
-            onDock={(next) => setDocks((old) => ({ ...old, [orientation]: next }))}
+            onDock={(next) => changeSettings({ docks: { ...settings.docks, [orientation]: next } })}
             onKeyboard={() => setKeyboard(true)}
             onLeave={() => void leave()}
           />

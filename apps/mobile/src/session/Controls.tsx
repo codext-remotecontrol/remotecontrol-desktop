@@ -24,12 +24,15 @@ import { useSession } from './store'
 
 export const CONTROLS_SIZE = 56
 const BUTTON = 48
+export const CONTROLS_LENGTH = 5 * BUTTON + CONTROLS_SIZE - BUTTON
 
 type Props = {
   view: Size
   dock: Dock
   /** Distance from the edge the controls are docked to. */
   offset: number
+  /** Where the room for them starts. */
+  top: number
   shown: boolean
   onShow: () => void
   onDock: (dock: Dock) => void
@@ -38,7 +41,7 @@ type Props = {
 }
 
 /** The floating controls. While the person works only a small handle stays. */
-export function Controls({ view, dock, offset, shown, onShow, onDock, onKeyboard, onLeave }: Props) {
+export function Controls({ view, dock, offset, top, shown, onShow, onDock, onKeyboard, onLeave }: Props) {
   const x = useSharedValue(0)
   const y = useSharedValue(0)
   const recording = useSession((s) => !!s.recording)
@@ -66,7 +69,7 @@ export function Controls({ view, dock, offset, shown, onShow, onDock, onKeyboard
   return (
     <View
       pointerEvents="box-none"
-      style={[StyleSheet.absoluteFill, places[dock], { [`padding${edge[dock]}`]: offset }]}
+      style={[StyleSheet.absoluteFill, places[dock], { paddingTop: top, [`padding${edge[dock]}`]: offset }]}
     >
       <GestureDetector gesture={drag}>
         <Animated.View layout={LinearTransition.springify().duration(350).dampingRatio(0.9)} style={dragged}>

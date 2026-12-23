@@ -4,6 +4,7 @@ import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
 import type { KeyboardLayout, PointerMode, Quality } from '@/engine'
+import type { Dock } from '@/session/layout'
 
 import { syncStorage } from './storage'
 
@@ -24,6 +25,8 @@ export type Settings = {
   appLock: boolean
   relayUrl: string | null
   gesturesSeen: boolean
+  /** Where the person dragged the controls. */
+  docks: { portrait?: Dock; landscape?: Dock }
   /** The computer to mention in the one hint about permanent passwords; null before, 'done' after it was shown. */
   passwordHint: string | null
 }
@@ -47,6 +50,7 @@ const defaults: Settings = {
   appLock: false,
   relayUrl: null,
   gesturesSeen: false,
+  docks: {},
   passwordHint: null,
 }
 
