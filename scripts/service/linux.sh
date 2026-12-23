@@ -268,6 +268,12 @@ picture() { # name: the viewer's picture shows something (an empty screen makes 
   (viewer "$1") >"$OUT/viewer.log" 2>&1 && [ "$(stat -c %s "$OUT/$1.png")" -gt 25000 ]
 }
 
+log_in() { # name, password: types it at the login screen; a quick login ends the host before the viewer is done
+  (viewer "$1" --type "$2"$'\n') >"$OUT/viewer.log" 2>&1 || true
+  cat "$OUT/$1.json"
+  wait_for 25 "the desktop of the user" user_on_screen
+}
+
 prepare_desktop() {
   # GitHub's images set the runner's own folders for every session.
   sudo sed -i '/^XDG_/d' /etc/environment
@@ -434,8 +440,7 @@ login() {
 
   step "logging in"
   [ "$dm" != gdm3 ] || viewer "user-$dm" --type $'\n'
-  viewer "typed-$dm" --type "$password"$'\n'
-  wait_for 25 "the desktop of the user" user_on_screen
+  log_in "typed-$dm" "$password"
   wait_for 6 "the login screen host to stop" not_hosting
   probe_says '^stopped' || fail "the host was killed, not stopped"
   wait_for 10 "Active on the desktop" desktop_says Active
@@ -462,8 +467,7 @@ login() {
     step "back to the desktop"
     wait_for 40 "the relay" online
     sleep 2
-    viewer "unlock-$dm" --type "$password"$'\n'
-    wait_for 25 "the desktop of the user" user_on_screen
+    log_in "unlock-$dm" "$password"
     wait_for 6 "the login screen host to stop" not_hosting
     wait_for 5 "Active on the desktop" desktop_says Active
   fi
