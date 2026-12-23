@@ -22,6 +22,8 @@ declare class RemoteEngineModule extends NativeModule<Events> {
   hostFingerprint(deviceId: string): string | null
   /** Forgets the pinned key; the next connection trusts the computer again. */
   forgetHost(deviceId: string): void
+  /** Android: keeps what the app shows out of the list of recent apps. */
+  setPrivate?(on: boolean): void
   presence(deviceIds: string[], relayUrl: string | null): Promise<Presence>
   checkRelay(url: string): Promise<RelayCheck>
   /** Wake-on-LAN. Rejects where the system does not allow broadcasts (iOS). */

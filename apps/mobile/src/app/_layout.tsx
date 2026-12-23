@@ -8,6 +8,7 @@ import {
   type Theme,
   ThemeProvider,
 } from 'expo-router'
+import { StatusBar } from 'expo-status-bar'
 import * as SystemUI from 'expo-system-ui'
 import { useEffect } from 'react'
 import { Platform, useColorScheme } from 'react-native'
@@ -52,7 +53,12 @@ export default function Layout() {
   // Opaque: through glass the picture behind would make the text hard to read.
   const contentStyle = { backgroundColor: background }
   const fitted: NativeStackNavigationOptions = { ...sheet, contentStyle, sheetAllowedDetents: 'fitToContents' }
-  const tall: NativeStackNavigationOptions = { ...sheet, contentStyle, sheetAllowedDetents: [0.65, 1] }
+  // With two heights Android lays the content out for the taller one, so its bottom would be off the screen.
+  const tall: NativeStackNavigationOptions = {
+    ...sheet,
+    contentStyle,
+    sheetAllowedDetents: Platform.OS === 'android' ? [0.92] : [0.65, 1],
+  }
 
   useEffect(() => void SystemUI.setBackgroundColorAsync(background), [background])
 
@@ -60,6 +66,7 @@ export default function Layout() {
     <GestureHandlerRootView style={{ flex: 1 }}>
       <KeyboardProvider>
         <ThemeProvider value={themes[scheme]}>
+          <StatusBar style="auto" />
           <Stack>
             <Stack.Screen
               name="index"

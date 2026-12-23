@@ -1,4 +1,5 @@
 import { Stack, useRouter } from 'expo-router'
+import { Platform } from 'react-native'
 
 import { t } from '@/i18n'
 import { headerButtons } from '@/ui/header'
@@ -11,7 +12,9 @@ export default function SettingsLayout() {
         name="index"
         options={{
           title: t('settings.title'),
-          ...headerButtons([{ icon: 'close', label: t('common.close'), onPress: () => router.dismiss() }]),
+          // Android has its back arrow here.
+          ...(Platform.OS === 'ios' &&
+            headerButtons([{ icon: 'close', label: t('common.close'), onPress: () => router.dismiss() }])),
         }}
       />
       <Stack.Screen name="server" options={{ title: t('settings.server') }} />

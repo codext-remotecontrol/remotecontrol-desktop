@@ -1,5 +1,5 @@
 import { useKeepAwake } from 'expo-keep-awake'
-import { Link, useRouter } from 'expo-router'
+import { Link, useNavigation, useRouter } from 'expo-router'
 import { StatusBar } from 'expo-status-bar'
 import { useEffect, useRef, useState } from 'react'
 import { BackHandler, StyleSheet, useWindowDimensions, View } from 'react-native'
@@ -10,7 +10,7 @@ import { RemoteScreen, type RemoteScreenRef } from '@/engine'
 import { t } from '@/i18n'
 import { NO_MODIFIERS, usedModifiers } from '@/lib/keys'
 import { Controls, CONTROLS_LENGTH, CONTROLS_SIZE } from '@/session/Controls'
-import { endSession, keepLastPicture } from '@/session/controller'
+import { endWithScreen, keepLastPicture } from '@/session/controller'
 import { FirstGestures } from '@/session/FirstGestures'
 import { KeyBar, keyBarHeight } from '@/session/KeyBar'
 import { LastPicture } from '@/session/LastPicture'
@@ -42,6 +42,7 @@ function NoSession() {
 function LiveSession() {
   useKeepAwake()
   const router = useRouter()
+  const navigation = useNavigation()
   const view = useWindowDimensions()
   const insets = useSafeAreaInsets()
   const cameraSide = useCameraSide()
@@ -94,10 +95,12 @@ function LiveSession() {
     else router.replace('/')
   }
 
-  useEffect(() => endSession, [])
+  useEffect(endWithScreen, [])
 
   useEffect(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      // A sheet is open and closes itself.
+      if (!navigation.isFocused()) return false
       if (keyboard) setKeyboard(false)
       else void leave()
       return true

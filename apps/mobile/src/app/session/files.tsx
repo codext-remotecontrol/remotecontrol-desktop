@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ActivityIndicator, FlatList, Pressable, StyleSheet, View } from 'react-native'
+import { ActivityIndicator, BackHandler, FlatList, Pressable, StyleSheet, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import type { DirEntry } from '@/engine'
@@ -59,6 +59,15 @@ export default function Files() {
     setParents(parents.slice(0, -1))
     setFolder(parent)
   }
+
+  useEffect(() => {
+    if (parents.length === 0) return
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      back()
+      return true
+    })
+    return () => subscription.remove()
+  })
 
   return (
     // One view for the sheet: with several it would lay out the list over the header.

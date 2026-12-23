@@ -80,15 +80,19 @@ export function ComputerCard({ computer, compact }: { computer: Computer; compac
     </Link>
   )
   if (Platform.OS !== 'android') return link
+  // The menu shrinks to the natural size of what is inside, so it opens from a point instead of holding the card.
   return (
-    <MenuView
-      ref={androidMenu}
-      shouldOpenOnLongPress
-      actions={menu.map(({ id, title, destructive }) => ({ id, title, attributes: { destructive } }))}
-      onPressAction={({ nativeEvent }) => menu.find((item) => item.id === nativeEvent.event)?.onPress()}
-    >
+    <View>
       {link}
-    </MenuView>
+      <MenuView
+        ref={androidMenu}
+        style={styles.menu}
+        actions={menu.map(({ id, title, destructive }) => ({ id, title, attributes: { destructive } }))}
+        onPressAction={({ nativeEvent }) => menu.find((item) => item.id === nativeEvent.event)?.onPress()}
+      >
+        <View style={styles.menuPoint} />
+      </MenuView>
+    </View>
   )
 }
 
@@ -101,4 +105,6 @@ const styles = StyleSheet.create({
   nameText: { flexShrink: 1, flexGrow: 1 },
   status: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   dot: { width: 8, height: 8, borderRadius: 4 },
+  menu: { position: 'absolute', left: 18, bottom: 60 },
+  menuPoint: { width: 1, height: 1 },
 })

@@ -15,6 +15,8 @@ export type RemoteScreenProps = ViewProps & {
   pointerMode: PointerMode
   /** Shows the on-screen keyboard. Typed text goes straight to the computer. */
   keyboard: boolean
+  /** False while the app is locked: no focus, keyboard, touch, key or mouse reaches the computer. Default true. */
+  inputEnabled?: boolean
   /** Modifiers held in the key bar (`Mod` bits). They apply to the next typed character or click. */
   modifiers: number
   /** Swipe up scrolls down, as on a phone. */

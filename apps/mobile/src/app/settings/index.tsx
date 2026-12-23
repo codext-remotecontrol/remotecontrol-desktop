@@ -52,6 +52,7 @@ function Speed({ name, label }: { name: 'pointerSpeed' | 'scrollSpeed'; label: M
         minimumValue={0.5}
         maximumValue={2.5}
         minimumTrackTintColor={colors.primary}
+        thumbTintColor={Platform.OS === 'android' ? colors.primary : undefined}
         onValueChange={(value) => changeSettings({ [name]: Math.round(value * 20) / 20 })}
         accessibilityLabel={t(label)}
         style={styles.slider}

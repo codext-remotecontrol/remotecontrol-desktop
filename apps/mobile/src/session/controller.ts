@@ -1,6 +1,6 @@
 import { Directory, Paths } from 'expo-file-system'
 import { isAvailableAsync, shareAsync } from 'expo-sharing'
-import { AppState } from 'react-native'
+import { AppState, Platform } from 'react-native'
 
 import { type ConnectOptions, type Quality, RemoteEngine, type SessionCommand, type SessionEvent } from '@/engine'
 import { t } from '@/i18n'
@@ -19,10 +19,15 @@ const PICTURE_WIDTH = 1280
 
 type Attempt = { password: string | undefined; remember: boolean }
 
+/** Android 13 and later show what was copied on their own. */
+const systemShowsCopies = Platform.OS === 'android' && Platform.Version >= 33
+
 /** Kept outside the store: a password never becomes part of state that is shown or logged. */
 let attempt: Attempt = { password: undefined, remember: true }
 
 const live = new Set<string>()
+
+let started = 0
 
 const state = () => useSession.getState()
 
@@ -63,6 +68,7 @@ export type Given = { password?: string; remember: boolean; relay?: string | nul
 
 export function startSession(id: string, given?: Given): void {
   close()
+  started += 1
   emptyOutbox()
   const { pointerMode, sound } = settings()
   attempt = { password: given?.password ?? readPassword(id) ?? undefined, remember: given?.remember ?? true }
@@ -108,7 +114,7 @@ export async function keepLastPicture(): Promise<void> {
   }
 }
 
-export function endSession(): void {
+function endSession(): void {
   const { deviceId, everConnected, host } = state()
   if (everConnected && host?.authMode === 'one-time-password' && settings().passwordHint === null) {
     changeSettings({ passwordHint: deviceId })
@@ -116,6 +122,14 @@ export function endSession(): void {
   close()
   attempt = { password: undefined, remember: true }
   useSession.setState(IDLE, true)
+}
+
+/** Ends the session together with its screen, unless a link has started another one in the meantime. */
+export function endWithScreen(): () => void {
+  const mine = started
+  return () => {
+    if (mine === started) endSession()
+  }
 }
 
 export function command(value: SessionCommand): void {
@@ -191,7 +205,7 @@ function react(id: string, event: SessionEvent): void {
       updateComputer(id, { macs: event.macs })
       break
     case 'clipboard':
-      if (event.direction === 'received') toast(t('toast.clipboardReceived'))
+      if (event.direction === 'received' && !systemShowsCopies) toast(t('toast.clipboardReceived'))
       break
     case 'action':
       if (event.error) toast(t(event.action === 'lock' ? 'toast.lockFailed' : 'toast.restartFailed', { name }))
