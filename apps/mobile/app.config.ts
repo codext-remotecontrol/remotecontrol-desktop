@@ -66,6 +66,7 @@ const config: ExpoConfig = {
         cameraPermission: 'Scan the code on your computer to connect to it.',
         recordAudioAndroid: false,
         microphonePermission: false,
+        barcodeScannerEnabled: false,
       },
     ],
     ['expo-image-picker', { photosPermission: 'Pick photos to send to your computer.', cameraPermission: false, microphonePermission: false }],
@@ -79,6 +80,7 @@ const config: ExpoConfig = {
     'expo-status-bar',
     'expo-web-browser',
     './plugins/with-release-signing',
+    './plugins/without-mlkit',
   ],
   experiments: { typedRoutes: true, reactCompiler: true },
 }
