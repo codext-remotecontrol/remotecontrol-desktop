@@ -1,0 +1,119 @@
+name: Service
+
+on:
+  push:
+    branches: [system-service, "system-service-*"]
+  pull_request:
+    paths:
+      - "crates/rc-service/**"
+      - "scripts/service/**"
+      - "apps/desktop/src-tauri/windows/**"
+      - ".github/workflows/service.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: service-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows (tests)
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test -p rc-service -- --nocapture --test-threads=1
+      - name: Clippy
+        run: cargo clippy -p rc-service --all-targets --no-deps -- -D warnings
+
+  windows-service:
+    name: Windows (service end to end)
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the probe
+        shell: pwsh
+        run: |
+          cargo build -p rc-service --example service_probe
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item target/debug/examples/service_probe.exe probe.exe
+      - name: Build an update of it, with a version Windows can read
+        shell: pwsh
+        env:
+          PROBE_VERSION: 2.2.0
+        run: |
+          Set-Content version.rc @'
+          1 VERSIONINFO
+          FILEVERSION 2,2,0,0
+          PRODUCTVERSION 2,2,0,0
+          BEGIN
+            BLOCK "StringFileInfo"
+            BEGIN
+              BLOCK "040904b0"
+              BEGIN
+                VALUE "ProductVersion", "2.2.0"
+              END
+            END
+            BLOCK "VarFileInfo"
+            BEGIN
+              VALUE "Translation", 0x409, 1200
+            END
+          END
+          '@
+          $rc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" | Sort-Object FullName | Select-Object -Last 1
+          & $rc /nologo /fo version.res version.rc
+          if ($LASTEXITCODE) { exit 1 }
+          cargo rustc -p rc-service --example service_probe -- -C "link-arg=$PWD\version.res"
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item target/debug/examples/service_probe.exe update.exe
+          (Get-Item update.exe).VersionInfo.ProductVersion
+      - name: Service
+        shell: pwsh
+        timeout-minutes: 10
+        run: scripts/service/windows.ps1 -Probe "$PWD\probe.exe" -Update "$PWD\update.exe" -Out "$PWD\out"
+      - name: Screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-service
+          path: out
+          if-no-files-found: ignore
+
+  windows-installer:
+    name: Windows (uninstaller)
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the probe
+        run: cargo build -p rc-service --example service_probe
+      - name: NSIS
+        shell: pwsh
+        run: if (-not (Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe')) { choco install nsis --no-progress -y }
+      - name: Uninstaller
+        shell: pwsh
+        timeout-minutes: 5
+        run: scripts/service/windows-installer.ps1 -Probe target/debug/examples/service_probe.exe
