@@ -78,6 +78,7 @@
       },
       "nsis": {
         "installMode": "currentUser",
+        "installerHooks": "windows/hooks.nsh",
         "languages": ["English", "German"],
         "displayLanguageSelector": false
       }
