@@ -358,6 +358,9 @@ fn chord(mods: u32, code: &str) -> Vec<InputEvent> {
     v
 }
 
+/// A computer ignores typed text longer than this.
+const TEXT_MAX: usize = 4096;
+
 /// Typed text; line breaks and tabs are keys, so forms and terminals react to them.
 fn typing(text: &str) -> Vec<InputEvent> {
     let mut out = Vec::new();
@@ -374,6 +377,9 @@ fn typing(text: &str) -> Vec<InputEvent> {
             '\n' | '\r' => "Enter",
             '\t' => "Tab",
             _ => {
+                if run.len() + c.len_utf8() > TEXT_MAX {
+                    flush(&mut run, &mut out);
+                }
                 run.push(c);
                 continue;
             }
@@ -414,11 +420,11 @@ impl Session {
         self.session.input(typing(text));
     }
 
-    /// A key by its `KeyboardEvent.code` with modifiers (see [`keys`]), pressed and released.
     fn os(&self) -> Option<Os> {
         self.session.snapshot().host.map(|h| h.os)
     }
 
+    /// A key by its `KeyboardEvent.code` with modifiers (see [`keys`]), pressed and released.
     pub fn tap_key(&self, mods: u32, code: &str) {
         // Windows takes this one only as a request of its own.
         let events =
@@ -490,6 +496,20 @@ mod tests {
         assert_eq!(e[0], InputEvent::Text { text: "ab".into() });
         assert_eq!(e[1], key("Enter", true));
         assert_eq!(e[3], InputEvent::Text { text: "c".into() });
+    }
+
+    #[test]
+    fn long_lines_arrive_in_pieces() {
+        let line = "a€".repeat(3000);
+        let pieces: Vec<_> = typing(&line)
+            .into_iter()
+            .map(|e| match e {
+                InputEvent::Text { text } => text,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert!(pieces.iter().all(|p| p.len() <= TEXT_MAX));
+        assert_eq!(pieces.concat(), line);
     }
 
     #[test]
