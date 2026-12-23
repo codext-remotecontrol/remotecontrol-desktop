@@ -4,7 +4,7 @@
 #
 #   linux.sh packages       deb and rpm with the probe as the app, from the app's own bundle settings
 #   linux.sh install        rights, settings, packages, AppImage
-#   linux.sh login <dm>     a login screen of lightdm, sddm or gdm3, seen and used through rc-cli; gdm3-wayland: refused
+#   linux.sh login <dm>     a login screen of lightdm, sddm or gdm3, seen and used through rc-cli; sddm-wayland: refused
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 OUT="$PWD/out"
@@ -229,6 +229,7 @@ on_screen() { # what logind says about seat0
   [ -n "$id" ] && sed -n 's/^\(USER\|CLASS\|TYPE\)=//p' "/run/systemd/sessions/$id" 2>/dev/null | tr '\n' ' '
 }
 
+greeter_somewhere() { grep -qs CLASS=greeter /run/systemd/sessions/*; }
 greeter_on_screen() { [[ "$(on_screen)" == *greeter* ]]; }
 user_on_screen() { [[ "$(on_screen)" == "rctest "*user* ]]; }
 probe_says() { sudo grep -q "$1" "$BASE/state/probe.txt" 2>/dev/null; }
@@ -339,11 +340,16 @@ prepare_dm() {
       printf '[Last]\nUser=rctest\nSession=/usr/share/xsessions/rctest.desktop\n' |
         sudo tee /var/lib/sddm/state.conf >/dev/null
       ;;
-    gdm3 | gdm3-wayland)
+    sddm-wayland)
+      packages=(sddm weston)
+      sudo mkdir -p /etc/sddm.conf.d
+      printf '[General]\nDisplayServer=wayland\n[Wayland]\nCompositorCommand=weston --backend=headless\n' |
+        sudo tee /etc/sddm.conf.d/rctest.conf >/dev/null
+      ;;
+    gdm3)
       packages=(gdm3)
       sudo mkdir -p /etc/gdm3 /var/lib/AccountsService/users
-      [ "$1" = gdm3 ] && wayland=false || wayland=true
-      printf '[daemon]\nWaylandEnable=%s\n' "$wayland" | sudo tee /etc/gdm3/custom.conf >/dev/null
+      printf '[daemon]\nWaylandEnable=false\n' | sudo tee /etc/gdm3/custom.conf >/dev/null
       printf '[User]\nSession=rctest\nXSession=rctest\nSystemAccount=false\n' |
         sudo tee /var/lib/AccountsService/users/rctest >/dev/null
       ;;
@@ -379,16 +385,16 @@ login() {
   echo "$RC_PASSWORD" | sudo tee "$BASE/state/password" >/dev/null
   echo "$LAB/host" | sudo tee "$BASE/state/exec" >/dev/null
   sudo timeout 60 systemctl start display-manager || fail "starting $dm"
-  if [ "$dm" = sddm ]; then
-    # SDDM leaves changing the console to its X server, and Xorg doesn't when it uses the dummy driver.
-    wait_for 40 "a greeter" grep -qs CLASS=greeter /run/systemd/sessions/*
-    sudo chvt "$(sed -n 's/^VTNR=//p' /run/systemd/sessions/* | head -1)"
+  if [[ "$dm" = sddm* ]]; then
+    # SDDM leaves changing the console to its display server, which doesn't do it without real graphics.
+    wait_for 40 "a greeter" greeter_somewhere
+    sudo chvt "$(sed -n 's/^VTNR=//p' $(grep -l CLASS=greeter /run/systemd/sessions/*) | head -1)"
   fi
   wait_for 40 "a login screen" greeter_on_screen
   on_screen
   echo
-  if [ "$dm" = gdm3-wayland ]; then
-    wait_for 5 "the report" grep -q "runs on Wayland" "$BASE/status.json"
+  if [ "$dm" = sddm-wayland ]; then
+    wait_for 10 "the report" grep -qs "runs on Wayland" "$BASE/status.json"
     cat "$BASE/status.json"
     not_hosting || fail "a host on Wayland"
     expect "notes" "[WaylandLogin]" "$APP" notes
