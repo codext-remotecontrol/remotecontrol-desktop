@@ -4279,6 +4279,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "rc-service"
+version = "2.0.3"
+dependencies = [
+ "base64 0.22.1",
+ "chacha20poly1305",
+ "hkdf",
+ "libc",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "windows 0.101.0",
+ "x25519-dalek",
+]
+
+[[package]]
 name = "rcgen"
 version = "0.14.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
