@@ -66,7 +66,7 @@ export default function Layout() {
               options={{ title: t('home.title'), headerLargeTitleEnabled: true, headerShadowVisible: false }}
             />
             <Stack.Screen name="connect" options={fitted} />
-            <Stack.Screen name="scan" options={{ presentation: 'modal', headerShown: false }} />
+            <Stack.Screen name="scan" options={{ presentation: 'fullScreenModal', headerShown: false }} />
             <Stack.Screen name="edit" options={fitted} />
             <Stack.Screen
               name="session/index"

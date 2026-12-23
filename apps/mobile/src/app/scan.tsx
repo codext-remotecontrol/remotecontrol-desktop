@@ -54,7 +54,7 @@ export default function Scan() {
           <View style={styles.denied}>
             <Text center>{t('scan.denied')}</Text>
             <Button title={t('scan.openSettings')} onPress={() => void Linking.openSettings()} />
-            <Button title={t('empty.enterId')} variant="secondary" onPress={() => router.replace('/connect')} />
+            <Button title={t('empty.enterId')} variant="secondary" onPress={() => router.dismissTo('/connect')} />
           </View>
         ) : (
           <>

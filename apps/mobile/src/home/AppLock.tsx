@@ -15,14 +15,17 @@ export function AppLock() {
   const enabled = useSettings((s) => s.appLock)
   const [locked, setLocked] = useState(enabled)
   const [covered, setCovered] = useState(false)
+  const [failed, setFailed] = useState(false)
   const asking = useRef(false)
 
   const unlock = useCallback(async () => {
     if (asking.current) return
     asking.current = true
+    setFailed(false)
     const result = await authenticateAsync({ promptMessage: t('lock.prompt'), cancelLabel: t('common.cancel') })
     asking.current = false
     if (result.success) setLocked(false)
+    else setFailed(true)
   }, [])
 
   useEffect(() => {
@@ -42,11 +45,11 @@ export function AppLock() {
   }, [ask, unlock])
 
   if (!enabled || (!locked && !covered)) return null
-  const cover = <Cover locked={locked && !covered} onUnlock={unlock} />
+  const cover = <Cover asks={failed && !covered} onUnlock={unlock} />
   return Platform.OS === 'ios' ? <FullWindowOverlay>{cover}</FullWindowOverlay> : cover
 }
 
-function Cover({ locked, onUnlock }: { locked: boolean; onUnlock: () => void }) {
+function Cover({ asks, onUnlock }: { asks: boolean; onUnlock: () => void }) {
   const colors = useColors()
   return (
     <View
@@ -54,7 +57,7 @@ function Cover({ locked, onUnlock }: { locked: boolean; onUnlock: () => void }) 
       accessibilityViewIsModal
     >
       <Icon name="lock" size={34} color={colors.muted} />
-      {locked && (
+      {asks && (
         <>
           <Text kind="headline">{t('lock.title')}</Text>
           <Button title={t('lock.unlock')} onPress={onUnlock} variant="secondary" />

@@ -21,12 +21,15 @@ export default function Server() {
   const [result, setResult] = useState<Result | null>(null)
 
   const check = async () => {
-    const relayUrl = normalizeRelay(url)
+    const relayUrl = normalizeRelay(url.includes('://') ? url : `wss://${url.trim()}`)
     if (!relayUrl) return setResult({ ok: false, text: t('settings.server.invalid') })
     setBusy(true)
     const answer = await RemoteEngine.checkRelay(relayUrl).catch(() => ({ ok: false, latencyMs: undefined }))
     setBusy(false)
-    if (answer.ok) changeSettings({ relayUrl })
+    if (answer.ok) {
+      setUrl(relayUrl)
+      changeSettings({ relayUrl })
+    }
     setResult({
       ok: answer.ok,
       text: answer.ok ? t('settings.server.ok', { ms: Math.round(answer.latencyMs ?? 0) }) : t('settings.server.fail'),
