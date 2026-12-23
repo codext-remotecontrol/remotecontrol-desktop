@@ -14,7 +14,7 @@ export function Glass({ style, ...rest }: ViewProps) {
 }
 
 const styles = StyleSheet.create({
-  tint: { backgroundColor: 'rgba(28,28,30,0.62)' },
+  tint: { backgroundColor: 'rgba(28,28,30,0.7)' },
   solid: {
     backgroundColor: 'rgba(36,36,39,0.94)',
     borderWidth: StyleSheet.hairlineWidth,
