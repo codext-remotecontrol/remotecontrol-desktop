@@ -258,7 +258,9 @@ pub fn secure_attention() -> Result<()> {
 /// Brings the service's own copy up to date from the app before the login screen host starts. Returns true when
 /// the process should end and be started again.
 pub fn update_from(app: &Path, version: &str) -> bool {
-    os::update_from(app, version)
+    let installed = Layout::system().installed().map(|i| i.version);
+    let current = installed.filter(|v| newer(v, version));
+    os::update_from(app, current.as_deref().unwrap_or(version))
 }
 
 #[cfg(test)]
