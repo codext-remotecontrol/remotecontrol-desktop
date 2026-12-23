@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rc_engine as engine;
-use rc_media::{DisplayInfo, InputInjector, MediaError, MouseButton};
-use rc_service::{Handoff, Layout, Stop};
+use rc_media::{Captured, Capturer, DisplayInfo, InputInjector, MediaError, MouseButton};
+use rc_service::{Handoff, Layout, Session, Stop};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const TICK: Duration = Duration::from_millis(200);
@@ -186,9 +186,38 @@ fn platform() -> engine::Platform {
     };
     p.restart = Arc::new(move || rc_service::restart_computer().map_err(to_media));
     p.lock_screen = Arc::new(|| Err(MediaError::Unsupported("nobody is logged in")));
+    let open = p.open_capturer.clone();
+    p.open_capturer = Arc::new(move |opts| Ok(Box::new(LoginPicture(open(opts)?))));
     let open = p.open_injector.clone();
     p.open_injector = Arc::new(move || Ok(Box::new(LoginInput(open()?))));
     p
+}
+
+/// On Windows the user's desktop, maybe not that of the owner, takes the place of the lock screen in the same session,
+/// some time before the service has ended this host.
+fn at_login() -> rc_media::Result<()> {
+    if cfg!(windows) && rc_service::session() != Session::LoginScreen {
+        return Err(MediaError::Other(anyhow::anyhow!("the screen is unlocked")));
+    }
+    Ok(())
+}
+
+struct LoginPicture(Box<dyn Capturer>);
+
+impl Capturer for LoginPicture {
+    fn display(&self) -> u32 {
+        self.0.display()
+    }
+
+    fn size(&self) -> (u32, u32) {
+        self.0.size()
+    }
+
+    fn next(&mut self, timeout: Duration) -> rc_media::Result<Captured<'_>> {
+        let captured = self.0.next(timeout)?;
+        at_login()?;
+        Ok(captured)
+    }
 }
 
 /// Ctrl+Alt+Del goes through the service, everything else straight to the login screen.
@@ -196,22 +225,27 @@ struct LoginInput(Box<dyn InputInjector>);
 
 impl InputInjector for LoginInput {
     fn mouse_move(&mut self, display: &DisplayInfo, x: f32, y: f32) -> rc_media::Result<()> {
+        at_login()?;
         self.0.mouse_move(display, x, y)
     }
 
     fn mouse_button(&mut self, button: MouseButton, down: bool) -> rc_media::Result<()> {
+        at_login()?;
         self.0.mouse_button(button, down)
     }
 
     fn wheel(&mut self, dx: f32, dy: f32) -> rc_media::Result<()> {
+        at_login()?;
         self.0.wheel(dx, dy)
     }
 
     fn key(&mut self, code: &str, down: bool) -> rc_media::Result<()> {
+        at_login()?;
         self.0.key(code, down)
     }
 
     fn text(&mut self, text: &str) -> rc_media::Result<()> {
+        at_login()?;
         self.0.text(text)
     }
 

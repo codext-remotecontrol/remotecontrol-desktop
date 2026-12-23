@@ -50,7 +50,7 @@ const DESCRIPTION: PCWSTR = w!(
 /// How long the host may take to say goodbye to its viewers.
 const GOODBYE: Duration = Duration::from_secs(4);
 const POLL: Duration = Duration::from_secs(5);
-/// After a session change, and while a host runs: Windows announces that the screen is unlocked two seconds late.
+/// After a session change, and while a host runs: the app can host again only once that one has ended.
 const POLL_CLOSELY: Duration = Duration::from_millis(200);
 const SETTLE: Duration = Duration::from_secs(3);
 const MAX_LOG: u64 = 1024 * 1024;
