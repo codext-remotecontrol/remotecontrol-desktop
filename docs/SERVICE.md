@@ -4,8 +4,8 @@ With "Available before login" on, a computer is reachable at its login screen: a
 while users switch, and on Windows also while it is locked. It keeps its device id, fingerprint and permanent
 password; the viewer sees the same computer.
 
-![The option in the settings](images/available-before-login.jpg)
-![A session at the login screen](images/login-screen-session.jpg)
+![The option in the settings](screenshots/available-before-login.jpg)
+![A session at the login screen](screenshots/login-screen-session.jpg)
 
 ## Who hosts
 
@@ -19,7 +19,9 @@ One process hosts at any time.
 
 The app goes offline while its session is in the background (`rc_service::session()`), and returns with it. Both sides
 end their sessions with `Bye { reason: "handover" }`, after which a viewer waits for the other host and connects
-again by itself.
+again by itself. Someone the user let in by hand could not sign in again at a lock screen, so their session stays with
+the app until the screen is unlocked. An authenticator code works once for both hosts: each tells the other the last
+one it accepted. "Trust this device for 30 days", ticked at a login screen, lasts until the next one.
 
 The login screen host accepts only the permanent password (plus the authenticator code when it is on) and only allows
 viewing and control: no files, no clipboard, no sound. It runs with system rights, and nobody has shown yet that they

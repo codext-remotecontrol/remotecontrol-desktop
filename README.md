@@ -69,6 +69,8 @@ How it compares with TeamViewer, AnyDesk and RustDesk, feature by feature: [docs
 <p align="center">
   <img src="docs/screenshots/session-actions.png" width="360" alt="Session toolbar with the menu to lock or restart the remote computer">
   <img src="docs/screenshots/settings-two-factor.png" width="360" alt="Security settings with the code from an authenticator app turned on">
+  <img src="docs/screenshots/available-before-login.jpg" width="360" alt="General settings with Available before login turned on">
+  <img src="docs/screenshots/login-screen-session.jpg" width="360" alt="Session with a computer at its login screen">
 </p>
 
 ## Fast
