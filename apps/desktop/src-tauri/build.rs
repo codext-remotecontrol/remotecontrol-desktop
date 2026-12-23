@@ -8,6 +8,7 @@ const COMMANDS: &[&str] = &[
     "request_permission",
     "open_permission_settings",
     "copy_text",
+    "qr_code",
     "list_devices",
     "save_device",
     "remove_device",

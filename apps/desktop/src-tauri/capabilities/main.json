@@ -25,6 +25,7 @@
     "allow-request-permission",
     "allow-open-permission-settings",
     "allow-copy-text",
+    "allow-qr-code",
     "allow-list-devices",
     "allow-save-device",
     "allow-remove-device",
