@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { Segmented } from '@/components/common'
-import { useT } from '@/lib/store'
+import { useApp, useT } from '@/lib/store'
 import type { Language, Theme } from '@/lib/types'
 import { LoginScreenRow } from './LoginScreenRow'
 import { Group, Row } from './primitives'
@@ -11,6 +11,7 @@ import { useSettings } from './useSetting'
 export function GeneralSection() {
   const t = useT()
   const { settings, patch, locked } = useSettings()
+  const loginScreen = useApp((s) => s.state?.loginScreen.state === 'on')
   const [name, setName] = useState(settings?.deviceName ?? '')
   useEffect(() => {
     if (settings) setName(settings.deviceName)
@@ -45,9 +46,12 @@ export function GeneralSection() {
         </Row>
       </Group>
       <Group>
-        <Row label={t('general.launchAtLogin')} hint={t('general.launchAtLoginHint')}>
+        <Row
+          label={t('general.launchAtLogin')}
+          hint={t(loginScreen ? 'general.launchAtLoginNeeded' : 'general.launchAtLoginHint')}
+        >
           <Switch
-            disabled={locked}
+            disabled={locked || (loginScreen && settings.launchAtLogin)}
             checked={settings.launchAtLogin}
             onCheckedChange={(v) => void patch({ launchAtLogin: v })}
             aria-label={t('general.launchAtLogin')}

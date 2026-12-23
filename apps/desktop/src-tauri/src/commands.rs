@@ -313,13 +313,12 @@ pub async fn login_screen_enable(app: AppHandle, backend: Backends<'_>) -> Resul
         .set_login_screen(true, tray::current_language(&app))
         .await?;
     // After the login the app has to be there to take over.
-    if set_launch_at_login(&app, true).is_ok() {
-        let patch = SettingsPatch {
-            launch_at_login: Some(true),
-            ..Default::default()
-        };
-        backend.update_settings(patch).await?;
-    }
+    set_launch_at_login(&app, true).map_err(BackendError::internal)?;
+    let patch = SettingsPatch {
+        launch_at_login: Some(true),
+        ..Default::default()
+    };
+    backend.update_settings(patch).await?;
     Ok(())
 }
 

@@ -39,8 +39,9 @@ const RESTART_DROP_WINDOW: Duration = Duration::from_secs(120);
 const RESTART_OFFLINE_WAIT: Duration = Duration::from_secs(90);
 /// The next host may be online before we notice that the last one left.
 const HANDOVER_OFFLINE_WAIT: Duration = Duration::from_secs(3);
-/// Such a change takes seconds, so ask more often than after a restart.
+/// Such a change mostly takes seconds, so ask more often at first. Not for long: the relay limits how often.
 const SWITCHING_POLL: Duration = Duration::from_secs(1);
+const SWITCHING_POLL_FOR: Duration = Duration::from_secs(10);
 
 pub type EventSink = Arc<dyn Fn(SessionEvent) + Send + Sync>;
 pub type VideoSink = Arc<dyn Fn(Vec<u8>) + Send + Sync>;
@@ -606,18 +607,27 @@ async fn run_session(
         {
             away = Some(Away {
                 status: SessionStatus::Restarting,
+                often_until: Instant::now(),
                 until: Instant::now() + opts.restart_wait,
             });
             offline_first = Some(RESTART_OFFLINE_WAIT);
         } else if opts.reconnect && result.handover && away.is_none() {
             away = Some(Away {
                 status: SessionStatus::Switching,
+                often_until: Instant::now() + SWITCHING_POLL_FOR,
                 until: Instant::now() + opts.handover_wait,
             });
             offline_first = Some(HANDOVER_OFFLINE_WAIT);
         }
-        if let Some(Away { status, until }) = away
-            && restart_explains(result.code)
+        if let Some(Away {
+            status,
+            until,
+            often_until,
+        }) = away
+            && match status {
+                SessionStatus::Switching => retryable(result.code),
+                _ => restart_explains(result.code),
+            }
         {
             tracing::info!(reason = %result.reason, ?status, "waiting for the computer to come back");
             me.emit(SessionEvent::Status {
@@ -627,11 +637,8 @@ async fn run_session(
                 code: None,
             });
             drop(me);
-            let every = match status {
-                SessionStatus::Switching => opts.presence_every.min(SWITCHING_POLL),
-                _ => opts.presence_every,
-            };
-            match wait_for_host(&opts, inner, &mut cmd_rx, until, offline_first, every).await {
+            match wait_for_host(&opts, inner, &mut cmd_rx, until, offline_first, often_until).await
+            {
                 HostWait::Back => continue,
                 HostWait::Stop => break,
                 HostWait::GaveUp => {
@@ -738,6 +745,7 @@ async fn wait_for_retry(
 #[derive(Clone, Copy)]
 struct Away {
     status: SessionStatus,
+    often_until: Instant,
     until: Instant,
 }
 
@@ -755,7 +763,7 @@ async fn wait_for_host(
     cmd_rx: &mut mpsc::UnboundedReceiver<ViewerCmd>,
     until: Instant,
     mut offline_first: Option<Duration>,
-    every: Duration,
+    often_until: Instant,
 ) -> HostWait {
     let Some(id) = inner.upgrade().map(|me| me.device_id.clone()) else {
         return HostWait::Stop;
@@ -777,6 +785,10 @@ async fn wait_for_host(
             }
             _ => {}
         }
+        let every = match Instant::now() < often_until {
+            true => opts.presence_every.min(SWITCHING_POLL),
+            false => opts.presence_every,
+        };
         match wait_or_cmd(cmd_rx, every).await {
             WaitEnd::Stop => return HostWait::Stop,
             WaitEnd::Elapsed | WaitEnd::Cmd(_) => {}

@@ -302,6 +302,10 @@ fn outcome(code: Option<i32>, stdout: &str, stderr: &str) -> Result<()> {
 
 // ------------------------------------------------------------------------------------------------- notes
 
+pub fn running() -> bool {
+    true
+}
+
 pub fn notes() -> Vec<Note> {
     let mut notes = vec![];
     // GDM falls back to X11 where Wayland doesn't work. The last login screen tells.

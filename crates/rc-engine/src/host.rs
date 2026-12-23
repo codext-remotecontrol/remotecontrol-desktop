@@ -634,23 +634,39 @@ impl HostService {
         rx.await.ok()
     }
 
-    /// Goes offline while another process hosts this computer under the same id, and comes back. Viewers wait for
-    /// the other host.
-    pub fn set_paused(&self, paused: bool) {
-        // Only a real change may wake the relay loop out of its wait.
-        let changed = |p: &mut bool| std::mem::replace(p, paused) != paused;
-        if !self.inner.paused.send_if_modified(changed) {
-            return;
-        }
-        if paused {
+    /// Goes offline while another process hosts this computer under the same id. Sessions that don't `stay` end, and
+    /// their viewers wait for the other host.
+    pub fn pause(&self, stay: impl Fn(&HostSession) -> bool) {
+        if self.set_paused(true) {
             self.inner.pending.lock().clear();
-            self.end_sessions(|| SessionCmd::Handover);
             self.inner.close_listener();
+        }
+        for entry in self.inner.sessions.lock().values() {
+            if !stay(&entry.info) {
+                let _ = entry.cmd.send(SessionCmd::Handover);
+            }
         }
     }
 
-    pub fn is_paused(&self) -> bool {
-        self.inner.is_paused()
+    pub fn resume(&self) {
+        self.set_paused(false);
+    }
+
+    fn set_paused(&self, paused: bool) -> bool {
+        // Only a real change may wake the relay loop out of its wait.
+        self.inner
+            .paused
+            .send_if_modified(|p| std::mem::replace(p, paused) != paused)
+    }
+
+    /// Another host of this computer accepted the authenticator code of this time step.
+    pub fn code_used(&self, step: u64) {
+        self.inner.used_codes.take(step);
+    }
+
+    /// Time step of the last authenticator code accepted here.
+    pub fn last_code_step(&self) -> u64 {
+        self.inner.used_codes.last()
     }
 
     pub fn is_shut_down(&self) -> bool {
@@ -814,6 +830,10 @@ async fn control_session(
         }
         Err(e) => return Err(ControlError::Net(e.to_string())),
     };
+    // Signing in would push the other host of this computer off the relay.
+    if inner.is_paused() {
+        return Ok(ControlEnd::Reconnect);
+    }
     let auth = ClientMsg::Auth {
         key: key.public_b64(),
         sig: key.sign_b64(&rc_proto::keys::relay_auth_message(

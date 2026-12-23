@@ -121,7 +121,8 @@ fn start(handoff: &Handoff) -> rc_service::Result<engine::HostService> {
             ..Default::default()
         },
         app_version: VERSION.to_string(),
-        autostart: true,
+        // With an encrypted disk, someone has to unlock it before anything can start.
+        autostart: !rc_service::notes().contains(&rc_service::Note::DiskEncryption),
         second_factor,
         approved_only: handoff.approved_devices_only,
         login_screen: true,
@@ -150,7 +151,13 @@ fn contents<'a>(handoff: &'a Handoff, name: &str) -> &'a str {
 /// Keeps the status the app shows up to date while the host runs.
 async fn report(service: engine::HostService) {
     let mut last = None;
+    let mut code_step = service.last_code_step();
     loop {
+        let step = service.last_code_step();
+        if step != code_step {
+            rc_service::write_code_step(step);
+            code_step = step;
+        }
         let relay = service.relay_status();
         let permission = rc_media::permission(rc_media::PermissionKind::ScreenRecording);
         let online = relay.status == engine::RelayState::Online;

@@ -20,6 +20,8 @@ pub mod windows;
 
 use std::sync::Arc;
 
+#[cfg(target_os = "macos")]
+use objc2::{msg_send, runtime::AnyObject};
 use tauri::{Manager, RunEvent, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_window_state::StateFlags;
@@ -223,10 +225,24 @@ pub fn run() {
     app.run(on_run_event);
 }
 
+/// At logout, restart and shutdown the system asks apps to quit and says why; Cmd+Q has no reason.
+#[cfg(target_os = "macos")]
+fn logging_out() -> bool {
+    const REASON: u32 = u32::from_be_bytes(*b"why?");
+    let events = objc2_foundation::NSAppleEventManager::sharedAppleEventManager();
+    events.currentAppleEvent().is_some_and(|e| {
+        // SAFETY: the method takes a four character code and returns an object or nil.
+        let why: *mut AnyObject = unsafe { msg_send![&e, attributeDescriptorForKeyword: REASON] };
+        !why.is_null()
+    })
+}
+
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 fn on_run_event(app: &tauri::AppHandle, event: RunEvent) {
     match event {
         RunEvent::Exit => {
+            #[cfg(target_os = "macos")]
+            QUIT.store(!logging_out(), std::sync::atomic::Ordering::Relaxed);
             if let Some(backend) = app.try_state::<BackendState>() {
                 let backend = backend.inner().clone();
                 tauri::async_runtime::block_on(async move { backend.shutdown().await });

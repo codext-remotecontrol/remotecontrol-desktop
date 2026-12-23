@@ -11,7 +11,6 @@
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -58,6 +57,10 @@ impl Layout {
 
     fn status_file(&self) -> PathBuf {
         self.base.join("status.json")
+    }
+
+    fn code_step_file(&self) -> PathBuf {
+        self.base.join("last_code_step")
     }
 
     pub fn installed(&self) -> Option<Installed> {
@@ -131,24 +134,29 @@ pub fn write_state(name: &str, body: &[u8]) -> Result<()> {
     write_file(&Layout::system().state().join(name), body, 0o600)
 }
 
+/// The service: the time step of the last authenticator code it accepted, so the app refuses that code, too.
+pub fn write_code_step(step: u64) {
+    let file = Layout::system().code_step_file();
+    if let Err(e) = write_file(&file, step.to_string().as_bytes(), 0o644) {
+        tracing::warn!("{e}");
+    }
+}
+
+pub fn last_code_step() -> u64 {
+    std::fs::read_to_string(Layout::system().code_step_file())
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0)
+}
+
 /// The service: how it is doing, for the app's settings.
 pub fn write_report(online: bool, error: Option<String>) {
     let layout = Layout::system();
-    let report = Report {
-        at: now_ms(),
-        online,
-        error,
-    };
+    let report = Report { online, error };
     let body = serde_json::to_vec(&report).unwrap_or_default();
     if let Err(e) = write_file(&layout.status_file(), &body, 0o644) {
         tracing::warn!("status: {e}");
     }
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
 }
 
 fn read_limited(file: File, max: u64) -> std::io::Result<Vec<u8>> {

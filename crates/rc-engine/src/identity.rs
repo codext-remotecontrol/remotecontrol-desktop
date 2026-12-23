@@ -480,6 +480,10 @@ impl UsedCodes {
         }
     }
 
+    pub fn last(&self) -> u64 {
+        *self.last.lock()
+    }
+
     /// Accepts a code's time step once: false when this step or a later one was accepted before.
     pub fn take(&self, step: u64) -> bool {
         let mut last = self.last.lock();

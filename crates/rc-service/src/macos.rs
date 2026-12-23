@@ -50,6 +50,11 @@ pub fn registered() -> bool {
     Path::new(AGENT).exists()
 }
 
+/// launchd starts the agent when the login window comes up.
+pub fn running() -> bool {
+    true
+}
+
 pub fn notes() -> Vec<Note> {
     let on = run("/usr/bin/fdesetup", &["status"]).is_ok_and(|s| s.contains("FileVault is On"));
     if on {
@@ -168,7 +173,8 @@ fn copy_app(app: &Path, layout: &Layout) -> Result<PathBuf> {
     let (from, target) = (app.to_string_lossy(), to.to_string_lossy());
     run("/usr/bin/ditto", &["--noqtn", "--noacl", &from, &target])?;
     run("/usr/sbin/chown", &["-RhP", "root:wheel", &target])?;
-    run("/bin/chmod", &["-RP", "go-w", &target])?;
+    // As root, ditto and chown keep the setuid bit the owner may have set, and the signature does not cover it.
+    run("/bin/chmod", &["-RP", "a-st,go-w", &target])?;
     Ok(to)
 }
 

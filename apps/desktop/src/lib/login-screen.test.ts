@@ -33,7 +33,8 @@ describe('login screen', () => {
       'restart.approval',
       'restart.mac',
     ])
-    expect(restartNotes(host({ os: 'macos', features: ['restart', 'login-screen'] }))).toEqual([])
+    expect(restartNotes(host({ os: 'macos', features: ['restart', 'autostart', 'login-screen'] }))).toEqual([])
+    expect(restartNotes(host({ features: ['restart', 'login-screen'] }))).toEqual(['restart.diskLocked'])
   })
 
   it('has nothing to say when all is well', () => {
@@ -47,6 +48,9 @@ describe('login screen', () => {
     expect(texts(app({ state: 'off', notes: ['disk-encryption'], error: 'x' }))).toEqual([])
     expect(texts(app({ state: 'off', notes: ['wayland-login'] }))[0]).toContain('Wayland')
     expect(texts(app({ state: 'on', error: 'no picture' }))).toEqual(['Zuletzt am Anmeldebildschirm: no picture'])
+    expect(texts(app({ state: 'on', error: 'The service is not running' }))).toEqual([t('beforeLogin.notRunning')])
+    expect(texts(app({ state: 'on', error: 'No permanent password is set' }))).toEqual([])
+    expect(texts(app({ state: 'on', error: 'x', notes: ['wayland-login'] }))).toEqual([t('beforeLogin.wayland')])
     expect(texts(app({ state: 'on' }, { permanentPasswordSet: false }))[0]).toContain('dauerhaftes Passwort')
     expect(loginScreenNotes(app({ state: 'foreign' }), t)).toHaveLength(1)
   })

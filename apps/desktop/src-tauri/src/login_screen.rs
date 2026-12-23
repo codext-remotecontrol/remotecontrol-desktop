@@ -23,13 +23,22 @@ pub struct LoginScreenService {
     published: Mutex<Option<Handoff>>,
 }
 
-/// The service is installed and belongs to this user.
+/// The service belongs to this user and can take over.
 pub fn is_on() -> bool {
-    matches!(rc_service::status(), Status::On { foreign: false, .. })
+    let status = rc_service::status();
+    matches!(
+        status,
+        Status::On {
+            foreign: false,
+            running: true,
+            ..
+        }
+    )
 }
 
-fn is_password_session(s: &engine::HostSession) -> bool {
-    s.auth_mode == engine::AuthMode::PermanentPassword
+/// Let in by hand, so they could not sign in again at the lock screen; they stay until it is unlocked.
+fn is_guest(s: &engine::HostSession) -> bool {
+    s.auth_mode != engine::AuthMode::PermanentPassword
 }
 
 impl LoginScreenService {
@@ -38,6 +47,11 @@ impl LoginScreenService {
             Status::Unsupported(why) => (LoginScreenState::Unsupported, Some(why.into()), None),
             Status::Off => (LoginScreenState::Off, None, None),
             Status::On { foreign: true, .. } => (LoginScreenState::Foreign, None, None),
+            Status::On { running: false, .. } => (
+                LoginScreenState::On,
+                None,
+                Some("The service is not running".into()),
+            ),
             Status::On { report, .. } => (LoginScreenState::On, None, report.and_then(|r| r.error)),
         };
         let notes = self.notes.lock().clone();
@@ -56,6 +70,11 @@ impl LoginScreenService {
     /// Keeps the service's settings current and decides who hosts, until the app is gone. `changed` runs when the
     /// state shown to the user is a different one.
     pub fn watch(self: &Arc<Self>, host: engine::HostService, changed: impl Fn() + Send + 'static) {
+        // Offline until it is clear who hosts: the login screen may be in use right now.
+        if is_on() {
+            host.pause(|_| false);
+        }
+        let hosting = host.clone();
         let me: Weak<Self> = Arc::downgrade(self);
         let runtime = tokio::runtime::Handle::current();
         let spawned = std::thread::Builder::new()
@@ -64,6 +83,7 @@ impl LoginScreenService {
                 let _runtime = runtime.enter();
                 let mut shown = None;
                 if let Some(me) = me.upgrade() {
+                    me.tick(&host);
                     *me.notes.lock() = rc_service::notes();
                 }
                 while let Some(me) = me.upgrade() {
@@ -82,17 +102,23 @@ impl LoginScreenService {
             });
         if let Err(e) = spawned {
             tracing::error!("login screen watcher: {e}");
+            hosting.resume();
         }
     }
 
     fn tick(&self, host: &engine::HostService) {
         if !is_on() {
             *self.published.lock() = None;
-            host.set_paused(false);
+            host.resume();
             return;
         }
+        host.code_used(rc_service::last_code_step());
         let ready = self.publish(host);
-        host.set_paused(ready && steps_back(rc_service::session(), &host.sessions()));
+        match rc_service::session() {
+            Session::Background if ready => host.pause(|_| false),
+            Session::LoginScreen if ready => host.pause(is_guest),
+            _ => host.resume(),
+        }
     }
 
     /// Returns whether the service can host with what it has.
@@ -156,16 +182,6 @@ fn to_backend(e: rc_service::Error) -> BackendError {
     }
 }
 
-/// Whether the login screen host should take over. A lock screen interrupts only viewers who can sign in again by
-/// themselves; someone the user let in by hand stays connected until the screen is unlocked.
-fn steps_back(session: Session, sessions: &[engine::HostSession]) -> bool {
-    match session {
-        Session::Active => false,
-        Session::Background => true,
-        Session::LoginScreen => sessions.iter().all(is_password_session),
-    }
-}
-
 fn handoff(host: &engine::HostService) -> Handoff {
     let cfg = host.config();
     let identity = host.identity();
@@ -201,39 +217,5 @@ fn app_path() -> PathBuf {
     match std::env::var_os("APPIMAGE") {
         Some(image) if cfg!(target_os = "linux") => image.into(),
         _ => exe,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn session(auth_mode: engine::AuthMode) -> engine::HostSession {
-        engine::HostSession {
-            session_id: "s".into(),
-            viewer_name: "Laptop".into(),
-            viewer_os: engine::Os::Macos,
-            viewer_device_id: None,
-            viewer_fingerprint: String::new(),
-            known_device: true,
-            started_at: 0,
-            auth_mode,
-            permissions: engine::Permissions::default(),
-            path: engine::PathKind::Relay,
-        }
-    }
-
-    #[test]
-    fn one_of_the_two_hosts() {
-        let own = session(engine::AuthMode::PermanentPassword);
-        let guest = session(engine::AuthMode::Approved);
-        assert!(!steps_back(Session::Active, std::slice::from_ref(&own)));
-        assert!(steps_back(
-            Session::Background,
-            std::slice::from_ref(&guest)
-        ));
-        assert!(steps_back(Session::LoginScreen, &[]));
-        assert!(steps_back(Session::LoginScreen, std::slice::from_ref(&own)));
-        assert!(!steps_back(Session::LoginScreen, &[own, guest]));
     }
 }

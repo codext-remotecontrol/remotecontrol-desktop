@@ -27,7 +27,7 @@ use std::process::ExitCode;
 
 use serde::{Deserialize, Serialize};
 
-pub use store::{Layout, read_handoff, write_report, write_state};
+pub use store::{Layout, last_code_step, read_handoff, write_code_step, write_report, write_state};
 
 /// The app was started as the host for the login screen.
 pub const LOGIN_HOST_ARG: &str = "--login-host";
@@ -74,7 +74,7 @@ pub struct Handoff {
     pub approved_devices_only: bool,
     /// Incoming sessions are not turned off.
     pub accept: bool,
-    /// Contents of the app's `known_viewers.json`, `trusted_viewers.json` and `used_codes.json`.
+    /// Contents of the app's `known_viewers.json`, `trusted_viewers.json` and `last_code_step`.
     pub viewer_files: Vec<(String, String)>,
     /// Where the app is installed; the service updates its copy from there.
     pub app: PathBuf,
@@ -105,8 +105,6 @@ pub struct Installed {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Report {
-    /// Unix ms.
-    pub at: u64,
     pub online: bool,
     pub error: Option<String>,
 }
@@ -127,9 +125,10 @@ pub enum Status {
     Unsupported(&'static str),
     Off,
     On {
-        installed: Installed,
         /// Belongs to another user of this computer.
         foreign: bool,
+        /// Ready to take over at the next login screen.
+        running: bool,
         report: Option<Report>,
     },
 }
@@ -153,8 +152,8 @@ pub fn status() -> Status {
     match layout.installed() {
         Some(installed) if os::registered() => Status::On {
             foreign: installed.owner != os::user_id(),
+            running: os::running(),
             report: layout.report(),
-            installed,
         },
         _ => Status::Off,
     }

@@ -91,6 +91,10 @@ pub fn user_id() -> String {
     security::user_sid().unwrap_or_default()
 }
 
+pub fn running() -> bool {
+    true
+}
+
 pub fn notes() -> Vec<Note> {
     vec![]
 }

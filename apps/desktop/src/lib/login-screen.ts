@@ -9,10 +9,13 @@ export function atLoginScreen(host: HostEvent | undefined): boolean {
 }
 
 /** What to know before restarting the remote computer. The login screen host comes back by itself. */
-export function restartNotes(host: HostEvent): ('restart.noAutostart' | 'restart.approval' | 'restart.mac')[] {
-  if (atLoginScreen(host)) return []
+export function restartNotes(
+  host: HostEvent,
+): ('restart.noAutostart' | 'restart.diskLocked' | 'restart.approval' | 'restart.mac')[] {
+  const autostart = host.features.includes('autostart')
+  if (atLoginScreen(host)) return autostart ? [] : ['restart.diskLocked']
   const notes: ReturnType<typeof restartNotes> = []
-  if (!host.features.includes('autostart')) notes.push('restart.noAutostart')
+  if (!autostart) notes.push('restart.noAutostart')
   if (host.authMode !== 'permanent-password') notes.push('restart.approval')
   if (host.os === 'macos') notes.push('restart.mac')
   return notes
@@ -21,7 +24,17 @@ export function restartNotes(host: HostEvent): ('restart.noAutostart' | 'restart
 const KNOWN_REASONS: Record<string, MessageKey> = {
   'Move RemoteControl to the Applications folder first': 'beforeLogin.moveApp',
   'Only the installed app can do this': 'beforeLogin.installedOnly',
+  'This needs a Linux system with systemd': 'beforeLogin.systemd',
+  'Install pkexec (polkit) first': 'beforeLogin.pkexec',
 }
+
+const KNOWN_ERRORS: Record<string, MessageKey> = {
+  'The service is not running': 'beforeLogin.notRunning',
+  'Screen recording is not allowed': 'beforeLogin.screenRecording',
+}
+
+/** Settings and notes say these already, and more up to date than the last login screen. */
+const SAID_ELSEWHERE = ['No permanent password is set', 'Incoming sessions are turned off']
 
 export type LoginScreenNote = { tone: 'info' | 'warning'; text: string }
 
@@ -34,10 +47,14 @@ export function loginScreenNotes(state: AppState, t: T): LoginScreenNote[] {
   }
   if (mode === 'foreign') return [{ tone: 'info', text: t('beforeLogin.foreign') }]
   const on = mode === 'on'
+  const wayland = notes.includes('wayland-login')
   const out: LoginScreenNote[] = []
-  if (on && error) out.push({ tone: 'warning', text: t('beforeLogin.error', { message: error }) })
+  if (on && error && !wayland && !SAID_ELSEWHERE.includes(error)) {
+    const known = KNOWN_ERRORS[error]
+    out.push({ tone: 'warning', text: known ? t(known) : t('beforeLogin.error', { message: error }) })
+  }
   if (on && !state.permanentPasswordSet) out.push({ tone: 'warning', text: t('beforeLogin.noPassword') })
-  if (notes.includes('wayland-login')) out.push({ tone: 'warning', text: t('beforeLogin.wayland') })
+  if (wayland) out.push({ tone: 'warning', text: t('beforeLogin.wayland') })
   if (on && notes.includes('disk-encryption'))
     out.push({ tone: 'info', text: t(state.os === 'macos' ? 'beforeLogin.diskMac' : 'beforeLogin.disk') })
   return out

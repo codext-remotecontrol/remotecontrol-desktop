@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -54,7 +55,7 @@ async fn the_viewer_follows_a_logout_and_a_login() {
     .await;
 
     // Switched to the login screen: the app steps back, the other host comes up.
-    app.service.set_paused(true);
+    app.service.pause(|_| false);
     wait_status(&mut v, SessionStatus::Switching).await;
     let s = app.service.clone();
     wait_until(T, move || s.relay_status().status == RelayState::Offline).await;
@@ -79,7 +80,7 @@ async fn the_viewer_follows_a_logout_and_a_login() {
     // Logged in again.
     login.service.hand_over().await;
     wait_status(&mut v, SessionStatus::Switching).await;
-    app.service.set_paused(false);
+    app.service.resume();
     wait_status(&mut v, SessionStatus::Connected).await;
     assert_eq!(app.service.sessions().len(), 1);
     v.session.disconnect();
@@ -90,8 +91,8 @@ async fn the_viewer_follows_a_logout_and_a_login() {
 async fn a_paused_host_stays_offline_until_it_resumes() {
     let relay = TestRelay::start().await;
     let host = start_host(&relay, |_, _| {}).await;
-    host.service.set_paused(true);
-    host.service.set_paused(true);
+    host.service.pause(|_| false);
+    host.service.pause(|_| false);
     let s = host.service.clone();
     wait_until(T, move || s.relay_status().status == RelayState::Offline).await;
     host.service.reconnect();
@@ -101,12 +102,12 @@ async fn a_paused_host_stays_offline_until_it_resumes() {
     assert_eq!(wait_closed(&mut v).await.0, CloseCode::Offline);
 
     let resumed = Instant::now();
-    host.service.set_paused(false);
+    host.service.resume();
     let s = host.service.clone();
     wait_until(T, move || s.relay_status().status == RelayState::Online).await;
     assert!(resumed.elapsed() < Duration::from_secs(2));
 
-    host.service.set_paused(true);
+    host.service.pause(|_| false);
     tokio::time::timeout(Duration::from_secs(5), host.service.shutdown())
         .await
         .expect("a paused host shuts down");
@@ -121,11 +122,66 @@ async fn a_replaced_host_does_not_take_the_id_back() {
     let s = app.service.clone();
     wait_until(T, move || s.relay_status().status == RelayState::Error).await;
     for _ in 0..5 {
-        app.service.set_paused(false);
+        app.service.resume();
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(app.service.relay_status().status, RelayState::Error);
     assert_eq!(login.service.relay_status().status, RelayState::Online);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_app_that_starts_paused_leaves_the_login_screen_alone() {
+    let relay = TestRelay::start().await;
+    let me = Identity::ephemeral();
+    let login = start_host_as(&relay, me.clone(), login_screen, |_| {}).await;
+    let mut v = connect(&relay, &login.id, with_password);
+    wait_status(&mut v, SessionStatus::Connected).await;
+    let config = HostConfig {
+        relay_url: relay.ws_url(),
+        permanent_password: Some("secret!".into()),
+        ..HostConfig::default()
+    };
+    let (platform, _handles) = Platform::synthetic_with(SyntheticOptions::default());
+    let app = HostService::start(me, platform, config, Arc::new(|_| {}));
+    app.pause(|_| false);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(login.service.relay_status().status, RelayState::Online);
+    assert_eq!(login.service.sessions().len(), 1);
+
+    login.service.hand_over().await;
+    wait_status(&mut v, SessionStatus::Switching).await;
+    app.resume();
+    wait_status(&mut v, SessionStatus::Connected).await;
+    assert_eq!(app.sessions().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_guest_stays_while_the_screen_is_locked() {
+    let relay = TestRelay::start().await;
+    let me = Identity::ephemeral();
+    let app = start_host_as(&relay, me.clone(), |_, _| {}, |_| {}).await;
+    let mut guest = connect(&relay, &app.id, |o| {
+        o.password = app.service.one_time_password();
+    });
+    wait_status(&mut guest, SessionStatus::Connected).await;
+    let mut own = connect(&relay, &app.id, with_password);
+    wait_status(&mut own, SessionStatus::Connected).await;
+
+    // The next host may be online before this one steps back.
+    let login = start_host_as(&relay, me, login_screen, |_| {}).await;
+    let guests = |s: &HostSession| s.auth_mode != AuthMode::PermanentPassword;
+    app.service.pause(guests);
+    app.service.pause(guests);
+    wait_status(&mut own, SessionStatus::Switching).await;
+    wait_status(&mut own, SessionStatus::Connected).await;
+    assert_eq!(login.service.sessions().len(), 1);
+    assert_eq!(app.service.sessions().len(), 1);
+    next_frame(&mut guest).await;
+
+    // Someone else logs in.
+    app.service.pause(|_| false);
+    let s = app.service.clone();
+    wait_until(T, move || s.sessions().is_empty()).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
