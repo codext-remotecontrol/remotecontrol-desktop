@@ -31,12 +31,19 @@ as() {
 
 running() { kill -0 "$1" 2>/dev/null; }
 
+# Ends every process but this one. As root and in a single call: a visitor's process can neither kill the killer nor
+# fork past it. If something is left all the same, end the container; Docker starts a new one.
 stop_all() {
-  for user in rc demo x; do
-    as "$user" bash -c 'kill -9 -1' 2>/dev/null || true
-    as "$user" ipcrm --all 2>/dev/null || true
+  for _ in {1..50}; do
+    kill -9 -1 2>/dev/null || true
+    sleep 0.2
+    pgrep -u demo,rc,x >/dev/null && continue
+    wait "$xvfb" "$desktop" "$rc" 2>/dev/null || true # gone, so this returns at once
+    for user in demo rc x; do as "$user" ipcrm --all 2>/dev/null || true; done
+    return
   done
-  wait "$xvfb" "$desktop" "$rc" 2>/dev/null || true
+  log "processes left over, ending the container"
+  exit 1
 }
 
 start_desktop() {
@@ -63,15 +70,17 @@ start_desktop() {
 }
 
 start_rc() {
-  rm -f "$STATE/registered" "$STATE/used"
-  [[ ! -f $IDENTITY ]] || install -m 600 -o rc -g rc "$IDENTITY" /run/rc/identity.json
+  rm -f "$STATE/registered" "$STATE/first" "$STATE/used"
+  # rc-cli reads id and key from a pipe, once; they are never in a file that rc can read.
+  [[ ! -f $IDENTITY ]] || { mkfifo -m 600 /run/rc/identity.json && chown rc:rc /run/rc/identity.json; }
   # The password goes through a file descriptor: command lines are visible to every user.
   as rc bash -c 'umask 007; RC_PASSWORD=$(cat <&3) exec "$@" 3<&-' - \
     rc-cli host --data /run/rc --name "Demo computer" --no-direct --downloads /home/demo/Downloads \
     3<"$SECRETS/password" > >(watch_rc) 2>&1 &
   rc=$!
+  [[ ! -f $IDENTITY ]] || timeout 10 cp "$IDENTITY" /run/rc/identity.json || log "rc-cli didn't read its key"
   for _ in {1..60}; do [[ -f $STATE/registered ]] && break; sleep 0.5; done
-  # The first start made the id and key. Keep them, then take them out of rc's reach: rc-cli has them in memory.
+  # The very first start made the id and key. Keep them, then take them out of rc's reach.
   if [[ ! -f $IDENTITY && -f $STATE/registered ]]; then
     install -m 600 /run/rc/identity.json "$IDENTITY.tmp" && mv "$IDENTITY.tmp" "$IDENTITY"
     log "new id saved"
@@ -79,14 +88,16 @@ start_rc() {
   rm -f /run/rc/identity.json
 }
 
+in_use() { touch "$STATE/used" && { [[ -f $STATE/first ]] || touch "$STATE/first"; }; }
+
 # Follows rc-cli's output. Viewers can put text into it (names, chat), so nothing here is trusted beyond "somebody was
 # here"; names and the one-time password stay out of the log.
 watch_rc() {
   while read -r line; do
     case $line in
       "relay: Online"*) touch "$STATE/registered" && log "relay online" ;;
-      "session "*" started: "*) touch "$STATE/used" && log "session started" ;;
-      "session "*" ended: "*) touch "$STATE/used" && log "session ended" ;;
+      "session "*" started: "*) in_use && log "session started" ;;
+      "session "*" ended: "*) in_use && log "session ended" ;;
     esac
   done
 }
@@ -112,7 +123,8 @@ reset_reason() {
   running "$desktop" || { echo "desktop ended" && return; }
   running "$rc" || { echo "rc-cli ended" && return; }
   (($(age "$STATE/started") < 300 || $(age "$STATE/online") < 300)) || { echo "offline for 5 minutes" && return; }
-  connected && touch "$STATE/used" && return
+  [[ ! -f $STATE/first ]] || (($(age "$STATE/first") < 10800)) || { echo "3 hours after the first session" && return; }
+  connected && in_use && return
   [[ ! -f $STATE/used ]] || (($(age "$STATE/used") < 1800)) || { echo "30 minutes after the last session" && return; }
   [[ $(date -u +%H) != 03 ]] || (($(age "$STATE/started") < 3600)) || echo "nightly reset"
 }
@@ -130,6 +142,6 @@ while :; do
     sleep 10 & wait $!
   done
   log "reset: $reason"
-  stop_all
+  stop_all 2>/dev/null # bash reports every killed job
   sleep 2
 done

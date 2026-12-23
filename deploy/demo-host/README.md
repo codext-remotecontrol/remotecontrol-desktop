@@ -14,10 +14,11 @@ Read it with `docker exec <container> cat /data/identity.json` (this also shows 
 
 * `demo` runs the desktop: no network at all (nftables, loopback included), no capabilities, no setuid programs,
   nothing executable in its home folder, limits on processes and memory.
-* `rc` runs `rc-cli`: DNS and HTTPS to public addresses only. `x` runs the X server.
+* `rc` runs `rc-cli`: DNS and HTTPS to public IPv4 addresses only. `x` runs the X server.
 * The password and key are readable by root only; `rc-cli` gets them at its start.
 * `test-lockdown.sh` checks this from the inside: send it to the demo computer and run it in the terminal there.
 
-**Reset**: 30 minutes after the last session and at 03:00 UTC (not during a session) everything ends, the home folder is
-made new from `home/` and the desktop starts again; also when the X server, desktop or `rc-cli` ends, or the relay
-hasn't seen the computer for 5 minutes. The container is healthy while the relay says the id is online.
+**Reset**: 30 minutes after the last session, 3 hours after the first one (also during a session) and at 03:00 UTC (not
+during a session) every process ends, the home folder is made new from `home/` and the desktop starts again; also when
+the X server, desktop or `rc-cli` ends, or the relay hasn't seen the computer for 5 minutes. The container is healthy
+while the relay says the id is online.

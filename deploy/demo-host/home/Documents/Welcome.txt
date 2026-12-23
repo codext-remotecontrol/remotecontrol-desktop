@@ -13,5 +13,5 @@ Some ideas
 Good to know
 
   •  There is no internet connection and no sound.
-  •  Nothing is kept: 30 minutes after the last visitor leaves,
-      and every night, the computer starts fresh.
+  •  Nothing is kept: the computer starts fresh 30 minutes after
+      the last visitor leaves, and after 3 hours at the latest.
