@@ -3,7 +3,8 @@
 //! ```text
 //! rc-cli host [--synthetic] [--relay URL] [--password PW] [--data DIR]
 //! rc-cli connect <id> [--password PW] [--relay URL] [--frames N] [--fps N] [--synthetic] [--json]
-//!                     [--click X,Y] [--type TEXT] [--send-file F] [--fetch-file F] [--clipboard TEXT] ...
+//!                     [--secure-attention] [--click X,Y] [--type TEXT] [--send-file F] [--fetch-file F]
+//!                     [--clipboard TEXT] ...
 //! rc-cli relay-check [--relay URL]
 //! ```
 
@@ -89,6 +90,9 @@ enum Cmd {
         /// Wait up to this many seconds for the host to come online before connecting.
         #[arg(long, default_value_t = 0)]
         wait_online: u64,
+        /// Send Ctrl+Alt+Del once the picture arrives, before the clicks (Windows sign-in and lock screens).
+        #[arg(long)]
+        secure_attention: bool,
         /// Once the picture arrives, click at x,y (fractions of the screen, 0..1), optionally `,right` or
         /// `,middle`. Repeatable.
         #[arg(long, value_name = "X,Y[,BUTTON]", value_parser = script::parse_click)]
@@ -164,6 +168,7 @@ async fn main() -> ExitCode {
             data,
             quality,
             wait_online,
+            secure_attention,
             click,
             r#type,
             send_file,
@@ -193,6 +198,7 @@ async fn main() -> ExitCode {
                 data,
                 quality,
                 wait_online,
+                secure_attention,
                 clicks: click,
                 type_text: r#type,
                 send_files: send_file,
