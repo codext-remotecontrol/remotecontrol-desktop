@@ -1,0 +1,187 @@
+import { useKeepAwake } from 'expo-keep-awake'
+import { Link, Redirect, useRouter } from 'expo-router'
+import { StatusBar } from 'expo-status-bar'
+import { useEffect, useRef, useState } from 'react'
+import { BackHandler, StyleSheet, useWindowDimensions, View } from 'react-native'
+import { KeyboardStickyView } from 'react-native-keyboard-controller'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
+
+import { RemoteScreen, type RemoteScreenRef } from '@/engine'
+import { t } from '@/i18n'
+import { NO_MODIFIERS, usedModifiers } from '@/lib/keys'
+import { Controls, CONTROLS_SIZE } from '@/session/Controls'
+import { endSession, keepLastPicture } from '@/session/controller'
+import { FirstGestures } from '@/session/FirstGestures'
+import { KeyBar, keyBarHeight } from '@/session/KeyBar'
+import { LastPicture } from '@/session/LastPicture'
+import { type Dock, fitPicture } from '@/session/layout'
+import { overlayFor } from '@/session/covering'
+import { Overlay, StatusPill } from '@/session/Overlay'
+import { useSession, useSessionComputer, useSessionName } from '@/session/store'
+import { useCameraSide } from '@/session/useCameraSide'
+import { useKeyboardHeight } from '@/session/useKeyboardHeight'
+import { isTablet, useSettings } from '@/state/settings'
+import { ColorOverride, night } from '@/ui/theme'
+
+const LEAVE_WITHIN_MS = 250
+const EDGE = 12
+
+export default function SessionScreen() {
+  const deviceId = useSession((s) => s.deviceId)
+  return deviceId ? <LiveSession /> : <Redirect href="/" />
+}
+
+function LiveSession() {
+  useKeepAwake()
+  const router = useRouter()
+  const view = useWindowDimensions()
+  const insets = useSafeAreaInsets()
+  const cameraSide = useCameraSide()
+  const settings = useSettings()
+  const session = useSession()
+  const name = useSessionName()
+  const savedAspect = useSessionComputer()?.aspect
+
+  const screen = useRef<RemoteScreenRef>(null)
+  const leaving = useRef(false)
+  const [keyboard, setKeyboard] = useState(false)
+  const [sticky, setSticky] = useState(NO_MODIFIERS)
+  const [controls, setControls] = useState(true)
+  const [docks, setDocks] = useState<{ portrait?: Dock; landscape?: Dock }>({})
+
+  const orientation = view.width > view.height ? 'landscape' : 'portrait'
+  const landscapePhone = orientation === 'landscape' && !isTablet
+  const rows = view.width > 700 ? 1 : 2
+  const keyboardHeight = useKeyboardHeight()
+  const typing = keyboard && keyboardHeight > 0
+
+  const obscured = {
+    top: insets.top,
+    left: insets.left,
+    right: insets.right,
+    bottom: typing ? keyboardHeight + keyBarHeight(rows) : 0,
+  }
+  const rect = fitPicture(view, obscured, session.aspect ?? savedAspect ?? 1.6)
+  const overlay = overlayFor(session)
+  const working = overlay.kind === 'none' || overlay.kind === 'pill'
+
+  // On a phone the controls go beside the picture, away from the camera; everywhere else to the bottom.
+  const dock = docks[orientation] ?? (landscapePhone ? (cameraSide === 'left' ? 'right' : 'left') : 'bottom')
+  const beside = dock === 'left' ? rect.x : view.width - rect.x - rect.width
+  const offset =
+    dock === 'bottom'
+      ? Math.max(insets.bottom, EDGE)
+      : Math.max(dock === cameraSide && landscapePhone ? insets[dock] : EDGE, (beside - CONTROLS_SIZE) / 2)
+  const coversPicture =
+    dock === 'bottom' ? rect.y + rect.height > view.height - offset - CONTROLS_SIZE : beside < offset + CONTROLS_SIZE
+
+  const leave = async () => {
+    if (leaving.current) return
+    leaving.current = true
+    setKeyboard(false)
+    await Promise.race([keepLastPicture(), new Promise((resolve) => setTimeout(resolve, LEAVE_WITHIN_MS))])
+    if (router.canGoBack()) router.back()
+    else router.replace('/')
+  }
+
+  useEffect(() => endSession, [])
+
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (keyboard) setKeyboard(false)
+      else void leave()
+      return true
+    })
+    return () => subscription.remove()
+  })
+
+  const { zoomResets } = session
+  useEffect(() => {
+    if (zoomResets > 0) void screen.current?.resetZoom()
+  }, [zoomResets])
+
+  return (
+    <ColorOverride value={night}>
+      <StatusBar hidden animated />
+      <View style={styles.page}>
+        {session.handle && (
+          <RemoteScreen
+            key={session.handle}
+            ref={screen}
+            session={session.handle}
+            style={StyleSheet.absoluteFill}
+            pointerMode={session.pointerMode}
+            keyboard={keyboard}
+            modifiers={sticky.armed | sticky.locked}
+            naturalScrolling={settings.naturalScrolling}
+            pointerSpeed={settings.pointerSpeed}
+            scrollSpeed={settings.scrollSpeed}
+            haptics={settings.haptics}
+            obscured={obscured}
+            onFirstFrame={() => useSession.setState({ hasPicture: true, seen: true })}
+            onModifiersUsed={() => setSticky(usedModifiers)}
+            onKeyboardClosed={() => setKeyboard(false)}
+            onToggleControls={() => setControls((on) => !on)}
+            onInteraction={({ nativeEvent }) => nativeEvent.active && coversPicture && setControls(false)}
+            accessible
+            accessibilityLabel={t('session.screen', { name })}
+          />
+        )}
+        {!session.hasPicture && <LastPicture rect={rect} />}
+        <Link.AppleZoomTarget>
+          <View
+            pointerEvents="none"
+            style={{ position: 'absolute', left: rect.x, top: rect.y, width: rect.width, height: rect.height }}
+          />
+        </Link.AppleZoomTarget>
+        {overlay.kind === 'pill' && (
+          <StatusPill
+            reason={overlay.reason}
+            top={orientation === 'portrait' ? rect.y + rect.height + 16 : Math.max(insets.top, EDGE)}
+          />
+        )}
+        {working && !keyboard && (
+          <Controls
+            view={view}
+            dock={dock}
+            offset={offset}
+            shown={controls}
+            onShow={() => setControls(true)}
+            onDock={(next) => setDocks((old) => ({ ...old, [orientation]: next }))}
+            onKeyboard={() => setKeyboard(true)}
+            onLeave={() => void leave()}
+          />
+        )}
+        {overlay.kind === 'none' && !keyboard && (
+          <FirstGestures
+            area={{
+              top: orientation === 'portrait' ? rect.y + rect.height : 0,
+              bottom: orientation === 'portrait' ? 90 : 0,
+            }}
+          />
+        )}
+        {working && (
+          <KeyboardStickyView
+            style={styles.keys}
+            offset={{ closed: keyBarHeight(rows), opened: 0 }}
+            pointerEvents={typing ? 'auto' : 'none'}
+          >
+            <KeyBar
+              rows={rows}
+              sticky={sticky}
+              onSticky={setSticky}
+              onHide={() => setKeyboard(false)}
+              inset={Math.max(insets.left, insets.right)}
+            />
+          </KeyboardStickyView>
+        )}
+        <Overlay overlay={overlay} onLeave={() => void leave()} />
+      </View>
+    </ColorOverride>
+  )
+}
+
+const styles = StyleSheet.create({
+  page: { flex: 1, backgroundColor: '#000000', overflow: 'hidden' },
+  keys: { position: 'absolute', left: 0, right: 0, bottom: 0 },
+})

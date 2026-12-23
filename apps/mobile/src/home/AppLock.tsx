@@ -1,0 +1,67 @@
+import { authenticateAsync } from 'expo-local-authentication'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { AppState, Platform, StyleSheet, View } from 'react-native'
+import { FullWindowOverlay } from 'react-native-screens'
+
+import { t } from '@/i18n'
+import { useSettings } from '@/state/settings'
+import { Button } from '@/ui/Button'
+import { Icon } from '@/ui/Icon'
+import { Text } from '@/ui/Text'
+import { useColors } from '@/ui/theme'
+
+/** Covers the app until the owner unlocks it, and its picture in the app switcher. */
+export function AppLock() {
+  const enabled = useSettings((s) => s.appLock)
+  const [locked, setLocked] = useState(enabled)
+  const [covered, setCovered] = useState(false)
+  const asking = useRef(false)
+
+  const unlock = useCallback(async () => {
+    if (asking.current) return
+    asking.current = true
+    const result = await authenticateAsync({ promptMessage: t('lock.prompt'), cancelLabel: t('common.cancel') })
+    asking.current = false
+    if (result.success) setLocked(false)
+  }, [])
+
+  useEffect(() => {
+    if (!enabled) return
+    const subscription = AppState.addEventListener('change', (state) => {
+      // The Face ID prompt itself makes the app inactive.
+      if (asking.current) return
+      setCovered(state !== 'active')
+      if (state === 'background') setLocked(true)
+    })
+    return () => subscription.remove()
+  }, [enabled])
+
+  const ask = enabled && locked && !covered
+  useEffect(() => {
+    if (ask) void unlock()
+  }, [ask, unlock])
+
+  if (!enabled || (!locked && !covered)) return null
+  const cover = <Cover locked={locked && !covered} onUnlock={unlock} />
+  return Platform.OS === 'ios' ? <FullWindowOverlay>{cover}</FullWindowOverlay> : cover
+}
+
+function Cover({ locked, onUnlock }: { locked: boolean; onUnlock: () => void }) {
+  const colors = useColors()
+  return (
+    <View
+      style={[StyleSheet.absoluteFill, styles.cover, { backgroundColor: colors.background }]}
+      accessibilityViewIsModal
+    >
+      <Icon name="lock" size={34} color={colors.muted} />
+      {locked && (
+        <>
+          <Text kind="headline">{t('lock.title')}</Text>
+          <Button title={t('lock.unlock')} onPress={onUnlock} variant="secondary" />
+        </>
+      )}
+    </View>
+  )
+}
+
+const styles = StyleSheet.create({ cover: { alignItems: 'center', justifyContent: 'center', gap: 18 } })

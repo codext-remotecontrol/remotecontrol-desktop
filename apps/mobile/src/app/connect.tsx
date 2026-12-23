@@ -1,0 +1,122 @@
+import { useRouter } from 'expo-router'
+import { useEffect, useState } from 'react'
+import { StyleSheet, Switch, View } from 'react-native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
+
+import { t } from '@/i18n'
+import { formatId, idDigits, idProblem, ID_LENGTH } from '@/lib/id'
+import { type ConnectTarget, parsePasted } from '@/lib/links'
+import { relayHost } from '@/lib/relay'
+import { useOpenSession } from '@/session/open'
+import { usePendingLink } from '@/state/pending-link'
+import { Button } from '@/ui/Button'
+import { Field } from '@/ui/Field'
+import { SheetHeader } from '@/ui/SheetHeader'
+import { Text } from '@/ui/Text'
+
+export default function Connect() {
+  const router = useRouter()
+  const insets = useSafeAreaInsets()
+  const openSession = useOpenSession()
+  const pending = usePendingLink((s) => s.target)
+  const [target, setTarget] = useState<ConnectTarget>(pending ?? { id: '' })
+  const [remember, setRemember] = useState(true)
+
+  useEffect(() => {
+    if (!pending) return
+    setTarget(pending)
+    usePendingLink.setState({ target: null })
+  }, [pending])
+
+  const changeId = (text: string) => {
+    const pasted = /[^\d\s-]/.test(text) ? parsePasted(text) : null
+    setTarget((old) => pasted ?? { ...old, id: idDigits(text).slice(0, ID_LENGTH) })
+  }
+
+  const problem = idProblem(target.id)
+  const hint =
+    problem === 'leading-zero'
+      ? t('connect.leadingZero')
+      : target.relay
+        ? t('connect.via', { relay: relayHost(target.relay) })
+        : t('connect.idHint')
+
+  return (
+    <View style={{ paddingBottom: Math.max(insets.bottom, 20) }}>
+      <SheetHeader title={t('connect.title')} />
+      <View style={styles.body}>
+        <View style={styles.block}>
+          <Field
+            large
+            autoFocus={!pending}
+            value={formatId(target.id)}
+            onChangeText={changeId}
+            placeholder="000 000 000"
+            keyboardType="number-pad"
+            autoComplete="off"
+            accessibilityLabel={t('connect.id')}
+            testID="id"
+          />
+          <Text kind="footnote" color={problem === 'leading-zero' ? 'destructive' : 'muted'} center>
+            {hint}
+          </Text>
+        </View>
+        <View style={styles.block}>
+          <Field
+            value={target.password ?? ''}
+            onChangeText={(password) => setTarget((old) => ({ ...old, password }))}
+            placeholder={t('connect.password')}
+            secureTextEntry
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoComplete="off"
+            textContentType="oneTimeCode"
+            returnKeyType="go"
+            onSubmitEditing={() => !problem && openSession(target, remember)}
+            accessibilityLabel={t('connect.password')}
+            accessibilityHint={t('connect.passwordOptional')}
+            testID="password"
+          />
+          {target.password ? (
+            <View style={styles.remember}>
+              <Text kind="callout">{t('connect.remember')}</Text>
+              <Switch value={remember} onValueChange={setRemember} accessibilityLabel={t('connect.remember')} />
+            </View>
+          ) : (
+            <Text kind="footnote" color="muted" center>
+              {t('connect.passwordOptional')}
+            </Text>
+          )}
+        </View>
+        <View style={styles.actions}>
+          <Button
+            title={t('common.connect')}
+            disabled={problem !== null}
+            onPress={() => openSession(target, remember)}
+            testID="connect"
+          />
+          <Button
+            title={t('connect.scan')}
+            icon="scan"
+            variant="secondary"
+            onPress={() => router.push('/scan')}
+            testID="scan"
+          />
+        </View>
+      </View>
+    </View>
+  )
+}
+
+const styles = StyleSheet.create({
+  body: { paddingHorizontal: 20, paddingTop: 10, gap: 20, width: '100%', maxWidth: 520, alignSelf: 'center' },
+  block: { gap: 9 },
+  remember: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 4,
+    minHeight: 36,
+  },
+  actions: { gap: 10 },
+})

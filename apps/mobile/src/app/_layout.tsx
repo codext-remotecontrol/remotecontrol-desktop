@@ -1,5 +1,91 @@
-import { Stack } from 'expo-router'
+import '@/session/start'
+
+import {
+  DarkTheme,
+  DefaultTheme,
+  type NativeStackNavigationOptions,
+  Stack,
+  type Theme,
+  ThemeProvider,
+} from 'expo-router'
+import * as SystemUI from 'expo-system-ui'
+import { useEffect } from 'react'
+import { Platform, useColorScheme } from 'react-native'
+import { GestureHandlerRootView } from 'react-native-gesture-handler'
+import { KeyboardProvider } from 'react-native-keyboard-controller'
+
+import { AppLock } from '@/home/AppLock'
+import { t } from '@/i18n'
+import { type Colors, systemColors } from '@/ui/theme'
+import { Toast } from '@/ui/Toast'
+
+export const unstable_settings = { initialRouteName: 'index' }
+
+const navigationTheme = (base: Theme, colors: Colors): Theme => ({
+  ...base,
+  colors: {
+    ...base.colors,
+    primary: colors.primary,
+    background: colors.background,
+    card: colors.background,
+    text: colors.text,
+    border: colors.separator,
+  },
+})
+
+const themes = {
+  light: navigationTheme(DefaultTheme, systemColors.light),
+  dark: navigationTheme(DarkTheme, systemColors.dark),
+}
+
+const sheet: NativeStackNavigationOptions = {
+  presentation: 'formSheet',
+  headerShown: false,
+  sheetGrabberVisible: true,
+  sheetCornerRadius: Platform.OS === 'android' ? 28 : undefined,
+}
+const fitted: NativeStackNavigationOptions = { ...sheet, sheetAllowedDetents: 'fitToContents' }
+const tall: NativeStackNavigationOptions = { ...sheet, sheetAllowedDetents: [0.65, 1] }
 
 export default function Layout() {
-  return <Stack />
+  const scheme = useColorScheme() === 'dark' ? 'dark' : 'light'
+  const { background } = systemColors[scheme]
+
+  useEffect(() => void SystemUI.setBackgroundColorAsync(background), [background])
+
+  return (
+    <GestureHandlerRootView style={{ flex: 1 }}>
+      <KeyboardProvider>
+        <ThemeProvider value={themes[scheme]}>
+          <Stack>
+            <Stack.Screen
+              name="index"
+              options={{ title: t('home.title'), headerLargeTitleEnabled: true, headerShadowVisible: false }}
+            />
+            <Stack.Screen name="connect" options={fitted} />
+            <Stack.Screen name="scan" options={{ presentation: 'modal', headerShown: false }} />
+            <Stack.Screen name="edit" options={fitted} />
+            <Stack.Screen
+              name="session/index"
+              options={{
+                headerShown: false,
+                gestureEnabled: false,
+                autoHideHomeIndicator: true,
+                navigationBarHidden: true,
+                animation: Platform.OS === 'android' ? 'fade' : undefined,
+                contentStyle: { backgroundColor: '#000000' },
+              }}
+            />
+            <Stack.Screen name="session/more" options={fitted} />
+            <Stack.Screen name="session/files" options={tall} />
+            <Stack.Screen name="session/chat" options={tall} />
+            <Stack.Screen name="session/gestures" options={fitted} />
+            <Stack.Screen name="settings" options={{ presentation: 'modal', headerShown: false }} />
+          </Stack>
+          <Toast />
+          <AppLock />
+        </ThemeProvider>
+      </KeyboardProvider>
+    </GestureHandlerRootView>
+  )
 }
