@@ -39,6 +39,10 @@ const themes = {
   dark: navigationTheme(DarkTheme, systemColors.dark),
 }
 
+/** On iOS the navigator decides about the status bar and never asks <StatusBar>, which is there for Android. */
+const statusBar = (options: Pick<NativeStackNavigationOptions, 'statusBarHidden' | 'statusBarStyle'>) =>
+  Platform.OS === 'ios' ? { ...options, statusBarAnimation: 'fade' as const } : {}
+
 const sheet: NativeStackNavigationOptions = {
   presentation: 'formSheet',
   headerShown: false,
@@ -73,7 +77,10 @@ export default function Layout() {
               options={{ title: t('home.title'), headerLargeTitleEnabled: true, headerShadowVisible: false }}
             />
             <Stack.Screen name="connect" options={fitted} />
-            <Stack.Screen name="scan" options={{ presentation: 'fullScreenModal', headerShown: false }} />
+            <Stack.Screen
+              name="scan"
+              options={{ presentation: 'fullScreenModal', headerShown: false, ...statusBar({ statusBarStyle: 'light' }) }}
+            />
             <Stack.Screen name="edit" options={fitted} />
             <Stack.Screen
               name="session/index"
@@ -84,6 +91,7 @@ export default function Layout() {
                 navigationBarHidden: true,
                 animation: Platform.OS === 'android' ? 'fade' : undefined,
                 contentStyle: { backgroundColor: '#000000' },
+                ...statusBar({ statusBarHidden: true }),
               }}
             />
             <Stack.Screen name="session/more" options={fitted} />
