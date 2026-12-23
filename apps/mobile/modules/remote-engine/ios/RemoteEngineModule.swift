@@ -125,7 +125,7 @@ public class RemoteEngineModule: Module {
 
     AsyncFunction("sendClipboard") { (id: String, options: ClipboardOptions) -> String in
       guard let session = Sessions[id] else { return "empty" }
-      return Clipboard.send(to: session, paste: options.paste)
+      return try Clipboard.send(to: session, paste: options.paste)
     }.runOnQueue(clipboard)
 
     AsyncFunction("snapshot") { (id: String, options: SnapshotOptions) -> String? in

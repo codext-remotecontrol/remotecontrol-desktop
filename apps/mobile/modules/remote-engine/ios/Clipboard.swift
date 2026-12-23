@@ -1,3 +1,4 @@
+import ExpoModulesCore
 import UIKit
 import UniformTypeIdentifiers
 
@@ -19,25 +20,35 @@ enum Clipboard {
 
   /// Sends the phone's clipboard. Reading may show the system's paste prompt and wait for the answer, so this must
   /// not run on the main thread.
-  static func send(to session: Session, paste: Bool) -> String {
+  static func send(to session: Session, paste: Bool) throws -> String {
     let board = UIPasteboard.general
     if board.hasStrings, let text = board.string, !text.isEmpty {
-      session.clipboard(text: text, paste: paste)
-      return "text"
+      if session.clipboard(text: text, paste: paste) { return "text" }
+    } else if board.hasImages, let png = png(from: board) {
+      if session.clipboard(png: png, paste: paste) { return "image" }
+    } else {
+      return "empty"
     }
-    if board.hasImages, let png = png(from: board) {
-      session.clipboard(png: png, paste: paste)
-      return "image"
-    }
-    return "empty"
+    throw Exception(
+      name: "ClipboardException", description: "The computer did not take the clipboard", code: "ERR_CLIPBOARD")
   }
 
+  /// Larger pictures, such as photos from the camera, would be over the engine's limit.
+  private static let maxSide: CGFloat = 3000
+
   private static func png(from board: UIPasteboard) -> Data? {
-    if let png = board.data(forPasteboardType: "public.png") { return png }
     guard let image = board.image else { return nil }
-    if image.imageOrientation == .up { return image.pngData() }
+    let pixels = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+    let shrink = min(1, maxSide / max(pixels.width, pixels.height))
+    if shrink == 1, image.imageOrientation == .up {
+      return board.data(forPasteboardType: UTType.png.identifier) ?? image.pngData()
+    }
     let format = UIGraphicsImageRendererFormat()
-    format.scale = image.scale
-    return UIGraphicsImageRenderer(size: image.size, format: format).pngData { _ in image.draw(at: .zero) }
+    format.scale = 1
+    format.preferredRange = .standard
+    let size = CGSize(width: (pixels.width * shrink).rounded(), height: (pixels.height * shrink).rounded())
+    return UIGraphicsImageRenderer(size: size, format: format).pngData { _ in
+      image.draw(in: CGRect(origin: .zero, size: size))
+    }
   }
 }

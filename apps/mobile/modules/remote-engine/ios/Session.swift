@@ -133,14 +133,15 @@ final class Session {
     use { Engine.take(rc_session_offered_fingerprint($0)) } ?? nil
   }
 
-  func clipboard(text: String, paste: Bool) {
-    use { rc_session_clipboard_text($0, text, paste) }
+  /// These can wait a few seconds for the computer. False when nothing was sent.
+  func clipboard(text: String, paste: Bool) -> Bool {
+    use { rc_session_clipboard_text($0, text, paste) } ?? false
   }
 
-  func clipboard(png: Data, paste: Bool) {
+  func clipboard(png: Data, paste: Bool) -> Bool {
     use { s in
       png.withUnsafeBytes { rc_session_clipboard_image(s, $0.bindMemory(to: UInt8.self).baseAddress, $0.count, paste) }
-    }
+    } ?? false
   }
 
   // MARK: App lifecycle
