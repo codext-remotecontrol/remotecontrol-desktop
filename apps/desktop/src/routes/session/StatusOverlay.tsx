@@ -115,12 +115,12 @@ function OverlayCard({ actions, t }: { actions: OverlayActions; t: TFn }) {
     return <CodeCard key={codePrompts} name={name} actions={actions} t={t} />
   }
 
-  if (status === 'restarting') {
+  if (status === 'restarting' || status === 'switching') {
     return (
       <Card>
         <Pulse os={os} />
-        <Title>{t('session.restarting', { name })}</Title>
-        <Sub>{t('session.restartingBody')}</Sub>
+        <Title>{t(`session.${status}`, { name })}</Title>
+        <Sub>{t(`session.${status}Body`, { name })}</Sub>
         <Actions>
           <Button variant="secondary" onClick={actions.cancel}>
             {t('session.cancel')}

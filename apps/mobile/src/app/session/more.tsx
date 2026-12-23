@@ -6,12 +6,14 @@ import { t } from '@/i18n'
 import { duration } from '@/lib/time'
 import { ActionTile } from '@/session/ActionTile'
 import { command, sendClipboard, setQuality, setSound, shareScreenshot, toggleRecording } from '@/session/controller'
+import { atLoginScreen } from '@/session/covering'
 import type { Stats } from '@/session/state'
 import { useSession, useSessionName } from '@/session/store'
 import { useNow } from '@/session/useNow'
 import { Group, Row } from '@/ui/Group'
 import { Segmented } from '@/ui/Segmented'
 import { SheetHeader } from '@/ui/SheetHeader'
+import { Text } from '@/ui/Text'
 import { Toggle } from '@/ui/Toggle'
 import { GUTTER, SHEET_WIDTH } from '@/ui/theme'
 import { useSheetPadding } from '@/ui/useSheetPadding'
@@ -22,7 +24,9 @@ const statsLine = ({ path, rttMs, fps }: Stats) =>
 
 function confirmRestart(name: string, host: HostInfo) {
   const notes = [t('restart.body')]
-  if (!host.features.includes('autostart')) notes.push(t('restart.noAutostart', { name }))
+  const starts = host.features.includes('autostart')
+  if (atLoginScreen(host)) notes.push(...(starts ? [] : [t('restart.diskLocked', { name })]))
+  else if (!starts) notes.push(t('restart.noAutostart', { name }))
   else if (host.authMode !== 'permanent-password') notes.push(t('restart.approval', { name }))
   Alert.alert(t('restart.title', { name }), notes.join(' '), [
     { text: t('common.cancel'), style: 'cancel' },
@@ -38,6 +42,7 @@ export default function More() {
   const now = useNow(!!recording)
   const off = status !== 'connected' || !host
   const control = !!permissions?.control
+  const loginScreen = atLoginScreen(host)
 
   /** Closes the sheet first, so that the result shows on the picture. */
   const close = (action: () => void) => () => {
@@ -68,7 +73,7 @@ export default function More() {
             icon="chat"
             label={t('more.chat')}
             badge={unread > 0 ? String(unread) : undefined}
-            disabled={off}
+            disabled={off || loginScreen}
             onPress={() => router.replace('/session/chat')}
             testID="chat"
           />
@@ -95,6 +100,11 @@ export default function More() {
             testID="lock"
           />
         </View>
+        {loginScreen && (
+          <Text kind="footnote" color="muted" center>
+            {t('more.loginScreen', { name })}
+          </Text>
+        )}
         <Segmented<Quality>
           label={t('more.quality')}
           value={quality}

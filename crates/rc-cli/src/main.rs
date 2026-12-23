@@ -3,7 +3,8 @@
 //! ```text
 //! rc-cli host [--synthetic] [--relay URL] [--password PW] [--data DIR]
 //! rc-cli connect <id> [--password PW] [--relay URL] [--frames N] [--fps N] [--synthetic] [--json]
-//!                     [--click X,Y] [--type TEXT] [--send-file F] [--fetch-file F] [--clipboard TEXT] ...
+//!                     [--secure-attention] [--click X,Y] [--type TEXT] [--send-file F] [--fetch-file F]
+//!                     [--clipboard TEXT] ...
 //! rc-cli relay-check [--relay URL]
 //! ```
 
@@ -62,6 +63,9 @@ enum Cmd {
         id: String,
         #[arg(long, env = "RC_PASSWORD", hide_env_values = true)]
         password: Option<String>,
+        /// Code from the authenticator app, if the host asks for one.
+        #[arg(long)]
+        code: Option<String>,
         #[arg(long, env = "RC_RELAY", default_value = rc_proto::DEFAULT_RELAY)]
         relay: String,
         /// Exit successfully after this many frames.
@@ -72,6 +76,9 @@ enum Cmd {
         synthetic: bool,
         #[arg(long)]
         no_direct: bool,
+        /// Connect again after network failures and when someone logs in or out there.
+        #[arg(long)]
+        reconnect: bool,
         /// Decode video in Rust (I420) instead of passing H.264 through.
         #[arg(long)]
         native: bool,
@@ -86,6 +93,9 @@ enum Cmd {
         /// Wait up to this many seconds for the host to come online before connecting.
         #[arg(long, default_value_t = 0)]
         wait_online: u64,
+        /// Send Ctrl+Alt+Del once the picture arrives, before the clicks (Windows sign-in and lock screens).
+        #[arg(long)]
+        secure_attention: bool,
         /// Once the picture arrives, click at x,y (fractions of the screen, 0..1), optionally `,right` or
         /// `,middle`. Repeatable.
         #[arg(long, value_name = "X,Y[,BUTTON]", value_parser = script::parse_click)]
@@ -155,11 +165,14 @@ async fn main() -> ExitCode {
             frames,
             synthetic,
             no_direct,
+            code,
+            reconnect,
             native,
             timeout,
             data,
             quality,
             wait_online,
+            secure_attention,
             click,
             r#type,
             send_file,
@@ -179,15 +192,18 @@ async fn main() -> ExitCode {
             let opts = ConnectArgs {
                 id,
                 password,
+                code,
                 relay,
                 frames,
                 synthetic,
                 no_direct,
+                reconnect,
                 native,
                 timeout,
                 data,
                 quality,
                 wait_online,
+                secure_attention,
                 clicks: click,
                 type_text: r#type,
                 send_files: send_file,

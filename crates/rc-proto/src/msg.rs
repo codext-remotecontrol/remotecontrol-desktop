@@ -335,6 +335,8 @@ pub mod feature {
     pub const AUTOSTART: &str = "autostart";
     /// The host sends `WakeInfo`.
     pub const WAKE_INFO: &str = "wake-info";
+    /// Nobody is logged in there: view and control only, everything else comes with the login.
+    pub const LOGIN_SCREEN: &str = "login-screen";
     /// The viewer can answer `SecondFactorRequired`.
     pub const SECOND_FACTOR: &str = "second-factor";
 }

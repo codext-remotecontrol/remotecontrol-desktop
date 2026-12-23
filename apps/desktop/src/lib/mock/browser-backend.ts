@@ -15,6 +15,7 @@ import type {
   HostSession,
   IncomingRequest,
   InputEvent,
+  LoginScreen,
   Os,
   PathKind,
   Permissions,
@@ -209,6 +210,7 @@ const macForId = (id: string) => `00:00:5e:00:53:${(Number(id.slice(-2)) + 64).t
 const WAKE_DELAY = flags.has('instant') ? 3000 : 8000
 
 const defaultPermissions: Permissions = { control: true, clipboard: true, files: true, audio: true }
+const loginPermissions: Permissions = { control: true, clipboard: false, files: false, audio: false }
 
 function osForId(id: string, devices: SavedDevice[]): Os {
   const d = devices.find((x) => x.id === id)
@@ -282,7 +284,7 @@ class Bus {
   }
 }
 
-type Freeze = 'connecting' | 'awaiting' | 'code' | 'connected' | CloseCode | null
+type Freeze = 'connecting' | 'awaiting' | 'code' | 'connected' | 'switching' | CloseCode | null
 
 class MockSession {
   status: SessionStatus = 'connecting'
@@ -312,6 +314,8 @@ class MockSession {
   private path: PathKind = 'relay'
   private flowToken = 0
   permissions: Permissions = { ...defaultPermissions }
+  /** The other computer shows its login screen; Enter there logs in. */
+  private loginScreen = flags.has('loginscreen-host')
 
   constructor(
     readonly id: string,
@@ -376,10 +380,13 @@ class MockSession {
       )
       return
     }
-    if (this.freeze === 'connected') {
+    if (this.freeze === 'connected' || this.freeze === 'switching') {
       this.later(
         200,
-        guard(() => this.connected('approved')),
+        guard(() => {
+          this.connected(this.loginScreen ? 'permanent-password' : 'approved')
+          if (this.freeze === 'switching') this.later(1000, () => this.setStatus('switching'))
+        }),
       )
       return
     }
@@ -479,7 +486,7 @@ class MockSession {
     let s = this.screens.get(this.display)
     if (!s) {
       const d = this.displays().find((x) => x.id === this.display)!
-      s = new MockScreen(d.width, d.height, this.os, this.name)
+      s = new MockScreen(d.width, d.height, this.os, this.name, this.loginScreen)
       this.screens.set(this.display, s)
     }
     return s
@@ -488,6 +495,7 @@ class MockSession {
   private connected(authMode: HostEvent['authMode']) {
     this.startedAt = performance.now()
     this.path = 'relay'
+    this.permissions = { ...(this.loginScreen ? loginPermissions : defaultPermissions) }
     this.host = {
       type: 'host',
       name: this.name,
@@ -498,7 +506,7 @@ class MockSession {
       permissions: this.permissions,
       authMode,
       fingerprint: this.backend.devices.find((d) => d.id === this.deviceId)?.fingerprint ?? '4C1E 8A02 F7B3 61D9',
-      features: ['restart', 'lock', 'autostart', 'wake-info'],
+      features: ['restart', 'wake-info', 'autostart', this.loginScreen ? 'login-screen' : 'lock'],
     }
     const d = this.displays().find((x) => x.id === this.display)!
     this.video = { type: 'video-config', display: d.id, width: d.width, height: d.height, codec: 'h264' }
@@ -609,6 +617,7 @@ class MockSession {
         this.cursor = { x: e.x, y: e.y }
         this.emit({ type: 'cursor-pos', x: e.x, y: e.y, visible: true })
       } else if (e.t === 'key') {
+        if (this.loginScreen && e.down && e.code === 'Enter') return this.handOver()
         if (e.code.startsWith('Shift')) this.shift = e.down
         else if (e.down) this.screen().key(e.code, this.shift)
       } else if (e.t === 'text') {
@@ -717,6 +726,15 @@ class MockSession {
         else this.stopRecording()
         break
     }
+  }
+
+  /** Someone logs in or out there: the other host takes over a moment later. */
+  handOver() {
+    this.stop()
+    this.loginScreen = !this.loginScreen
+    this.screens.clear()
+    this.setStatus('switching')
+    this.later(4000, () => this.connected('permanent-password'))
   }
 
   /** Simulated recording; `startedAt` can be moved back for screenshots. */
@@ -886,6 +904,20 @@ function arrowCursorPng(): Promise<string> {
   return cursorPng
 }
 
+function loginScreen(): LoginScreen {
+  const notes: LoginScreen['notes'] = []
+  if (flags.has('filevault')) notes.push('disk-encryption')
+  if (flags.has('wayland')) notes.push('wayland-login')
+  if (flags.has('loginscreen-unsupported'))
+    return { state: 'unsupported', reason: 'Move RemoteControl to the Applications folder first', notes }
+  if (flags.has('loginscreen-foreign')) return { state: 'foreign', notes }
+  return {
+    state: flags.has('loginscreen') ? 'on' : 'off',
+    notes,
+    error: flags.has('loginscreen-error') ? 'Screen Recording is not allowed' : undefined,
+  }
+}
+
 export class MockBackend {
   readonly bus = new Bus()
   settings: Settings
@@ -936,7 +968,7 @@ export class MockBackend {
       os,
       relay: { url: 'wss://rc-relay.codext.de', custom: false, status: 'connecting' },
       oneTimePassword: 'k7m2xq',
-      permanentPasswordSet: flags.has('unattended'),
+      permanentPasswordSet: flags.has('unattended') || flags.has('loginscreen'),
       permissions: {
         screenRecording: os !== 'macos' ? 'not-needed' : needsPerms ? 'denied' : 'granted',
         accessibility: os !== 'macos' ? 'not-needed' : needsPerms ? 'unknown' : 'granted',
@@ -945,6 +977,7 @@ export class MockBackend {
       viewerSessions: [],
       secondFactor: flags.has('2fa'),
       trustedDevices: flags.has('2fa') ? 2 : 0,
+      loginScreen: loginScreen(),
     }
     const offline = flags.has('offline')
     setTimeout(
@@ -1030,8 +1063,8 @@ export class MockBackend {
             ? scenario
             : scenario === 'connecting'
               ? 'connecting'
-              : scenario === 'connected'
-                ? 'connected'
+              : scenario === 'connected' || scenario === 'switching'
+                ? scenario
                 : (scenario as CloseCode)
         const os = (flags.get('hostos') as Os | null) ?? 'macos'
         const demo = this.devices.find((d) => d.os === os) ?? SEED_DEVICES[0]
@@ -1133,6 +1166,17 @@ export class MockBackend {
         if (!a.password) this.state.secondFactor = false
         this.publish()
         return null
+      case 'login_screen_enable':
+      case 'login_screen_disable': {
+        const on = cmd === 'login_screen_enable'
+        if (on && !this.state.permanentPasswordSet) throw err('password-needed', 'Set a permanent password first')
+        await sleep(1000)
+        if (flags.has('loginscreen-cancel')) throw err('cancelled', 'Cancelled')
+        this.state.loginScreen = { ...this.state.loginScreen, state: on ? 'on' : 'off' }
+        if (on) this.settings.launchAtLogin = true
+        this.publish()
+        return null
+      }
       case 'second_factor_setup':
         return {
           secret: 'JBSW Y3DP EHPK 3PXP JBSW Y3DP EHPK 3PXP',

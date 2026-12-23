@@ -295,7 +295,10 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
     let id = event.id().as_ref();
     match id {
         "open" => windows::show_main(app),
-        "quit" => app.exit(0),
+        "quit" => {
+            crate::QUIT.store(true, std::sync::atomic::Ordering::Relaxed);
+            app.exit(0)
+        }
         "copy-id" => {
             let device_id = app
                 .try_state::<TrayState>()

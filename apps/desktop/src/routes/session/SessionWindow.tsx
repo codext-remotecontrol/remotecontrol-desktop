@@ -21,6 +21,7 @@ import {
 import { recordingOutcome, revealLabelKey } from '@/lib/recording'
 import { bytesToBase64 } from '@/lib/screenshot'
 import { formatId } from '@/lib/id'
+import { atLoginScreen } from '@/lib/login-screen'
 import { useApp, useT } from '@/lib/store'
 import type { Quality, SessionCommand, SessionEvent } from '@/lib/types'
 import { VideoPipeline, type DecodeMode } from '@/lib/video/pipeline'
@@ -219,6 +220,13 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
     if (name) void setWindowTitle(`${name} - RemoteControl`)
   }, [host?.name, savedName])
 
+  const loginScreen = atLoginScreen(host)
+  useEffect(() => {
+    if (!loginScreen) return
+    useSession.setState({ panel: null })
+    setRemoteFilesOpen(false)
+  }, [loginScreen])
+
   const appliedDefaults = useRef(false)
   useEffect(() => {
     if (status !== 'connected' || appliedDefaults.current || !settings) return
@@ -343,6 +351,10 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
           setDragging(false)
           const st = useSession.getState()
           if (st.status !== 'connected' || !e.paths.length) return
+          if (atLoginScreen(st.host)) {
+            toast(t('tb.afterLogin', { feature: t('tb.files') }))
+            return
+          }
           if (st.permissions && !st.permissions.files) {
             toast(t('files.noPermission', { name: st.host?.name ?? '' }), 'error')
             return
@@ -459,6 +471,7 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
     status === 'connected' ||
     status === 'reconnecting' ||
     status === 'restarting' ||
+    status === 'switching' ||
     (status === 'closed' && firstFrame)
 
   return (
@@ -548,7 +561,7 @@ export default function SessionWindow({ sessionId }: { sessionId: string }) {
         }}
       />
       <AnimatePresence>
-        {dragging && status === 'connected' && (
+        {dragging && status === 'connected' && !loginScreen && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}

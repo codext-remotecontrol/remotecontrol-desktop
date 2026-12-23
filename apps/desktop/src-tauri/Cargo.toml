@@ -40,6 +40,8 @@ tauri-plugin-clipboard-manager = "2.5.0"
 rc-proto.workspace = true
 rc-engine.workspace = true
 rc-media.workspace = true
+rc-service.workspace = true
+anyhow.workspace = true
 async-trait = "0.1"
 serde.workspace = true
 serde_json.workspace = true
@@ -60,5 +62,6 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString"] }
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSNotification", "NSOperation", "NSString"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKPreferences", "WKWebViewConfiguration"] }

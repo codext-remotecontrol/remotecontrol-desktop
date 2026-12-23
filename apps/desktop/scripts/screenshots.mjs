@@ -114,6 +114,46 @@ await shot('two-factor-setup', {
 })
 await shot('settings-security-dark', { url: '?mock=instant,dark&settings=security', scheme: 'dark', wait: 1000 })
 
+// "Available before login": the setting, the suggestion in the main window and the way through the password dialog.
+for (const [suffix, look, lang] of [
+  ['', 'light', 'en'],
+  ['-dark', 'dark', 'en'],
+  ['-german', 'light', 'de'],
+]) {
+  const page = (flags, rest = '') => ({ url: `?mock=instant,${look},${flags}&lang=${lang}${rest}`, scheme: look })
+  await shot(`settings-before-login-off${suffix}`, { ...page('filevault', '&settings=general'), wait: 1000 })
+  await shot(`settings-before-login${suffix}`, { ...page('loginscreen,filevault', '&settings=general'), wait: 1000 })
+  await shot(`main-before-login${suffix}`, { ...page('unattended'), run: revealOtp })
+  await shot(`settings-before-login-password${suffix}`, {
+    ...page('', '&settings=general'),
+    wait: 1000,
+    run: async (page) => {
+      await page.getByRole('switch', { name: /Available before login|Schon vor der Anmeldung/ }).click()
+      await page.waitForTimeout(500)
+    },
+  })
+}
+await shot('settings-before-login-waiting', {
+  url: '?mock=instant,light,unattended&settings=general',
+  wait: 1000,
+  run: async (page) => {
+    await page.getByRole('switch', { name: 'Available before login' }).click()
+    await page.waitForTimeout(400)
+  },
+})
+await shot('settings-before-login-unsupported', {
+  url: '?mock=instant,light,loginscreen-unsupported&settings=general',
+  wait: 1000,
+})
+await shot('settings-remove-password', {
+  url: '?mock=instant,light,loginscreen&settings=security',
+  wait: 1000,
+  run: async (page) => {
+    await page.getByRole('button', { name: 'Remove', exact: true }).click()
+    await page.waitForTimeout(400)
+  },
+})
+
 const session = { width: 1280, height: 800 }
 await shot('session-connecting', { ...session, url: '?mock=instant#/session/demo-connecting', wait: 1200 })
 await shot('session-awaiting-approval', { ...session, url: '?mock=instant#/session/demo-awaiting', wait: 1200 })
@@ -254,6 +294,37 @@ await shot('session-restarting', {
     await page.evaluate(`${mock()}.sessions.get('demo').command({ t: 'restart' })`)
     await page.mouse.move(640, 700)
     await page.waitForTimeout(1600)
+  },
+})
+for (const [suffix, lang] of [
+  ['', 'en'],
+  ['-german', 'de'],
+]) {
+  await shot(`session-login-screen${suffix}`, {
+    ...session,
+    url: `?mock=instant,loginscreen-host&lang=${lang}#/session/demo`,
+    wait: 2600,
+    run: async (page) => {
+      await page.mouse.move(640, 3)
+      await page.waitForTimeout(300)
+      await page.getByText(/^(Login screen|Anmeldebildschirm)$/).hover()
+      await page.waitForTimeout(900)
+    },
+  })
+  await shot(`session-switching${suffix}`, {
+    ...session,
+    url: `?mock=instant,loginscreen-host&lang=${lang}#/session/demo-switching`,
+    wait: 3200,
+  })
+}
+await shot('session-login-screen-actions', {
+  ...session,
+  url: '?mock=instant,loginscreen-host#/session/demo',
+  wait: 2600,
+  run: async (page) => {
+    await revealToolbar(page)
+    await page.getByRole('button', { name: 'Actions' }).click()
+    await page.waitForTimeout(400)
   },
 })
 await shot('session-code', { ...session, url: '?mock=instant#/session/demo-code', wait: 1200 })

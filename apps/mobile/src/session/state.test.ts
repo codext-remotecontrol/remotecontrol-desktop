@@ -114,6 +114,14 @@ describe('overlay', () => {
     expect(overlay(closed('offline'))).toMatchObject({ canRetry: true })
   })
 
+  test('explains what the computer says in words', () => {
+    const closed = (reason: string) => run([{ type: 'status', status: 'closed', code: 'closed-by-host', reason }])
+    expect(overlay(closed('Nobody is logged in there to approve this device.'))).toMatchObject({ code: 'nobody-there' })
+    expect(overlay(closed('This computer is busy with other requests.'))).toMatchObject({ code: 'busy' })
+    expect(overlay(closed('Too many wrong codes or passwords. Try again in 5 min.'))).toMatchObject({ canRetry: false })
+    expect(overlay(closed('the other side ended the session'))).toMatchObject({ code: 'closed-by-host' })
+  })
+
   test('reconnects on return only after a lost connection', () => {
     const lost = run([
       { type: 'status', status: 'connected' },

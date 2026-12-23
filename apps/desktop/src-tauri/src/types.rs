@@ -157,6 +157,41 @@ pub struct AppState {
     /// Viewer devices that skip the code for now.
     #[serde(default)]
     pub trusted_devices: usize,
+    #[serde(default)]
+    pub login_screen: LoginScreen,
+}
+
+/// Whether this computer can be reached before anyone logs in (docs/SERVICE.md).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginScreen {
+    pub state: LoginScreenState,
+    /// Why it is unsupported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub notes: Vec<LoginScreenNote>,
+    /// What went wrong at the last login screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LoginScreenState {
+    Unsupported,
+    #[default]
+    Off,
+    On,
+    /// Turned on by another user of this computer.
+    Foreign,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LoginScreenNote {
+    DiskEncryption,
+    WaylandLogin,
 }
 
 /// A viewer device the user approved (`list_approved_devices`).
@@ -581,6 +616,7 @@ pub enum SessionStatus {
     Connected,
     Reconnecting,
     Restarting,
+    Switching,
     Closed,
 }
 

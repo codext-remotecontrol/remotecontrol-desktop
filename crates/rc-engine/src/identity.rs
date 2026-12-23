@@ -100,7 +100,7 @@ impl Identity {
     }
 
     /// The folder the identity is saved in (`None` for an in-memory identity).
-    pub(crate) fn data_dir(&self) -> Option<&Path> {
+    pub fn data_dir(&self) -> Option<&Path> {
         self.path.as_deref().and_then(Path::parent)
     }
 
@@ -478,6 +478,10 @@ impl UsedCodes {
             last: Mutex::new(last),
             path: Some(path),
         }
+    }
+
+    pub fn last(&self) -> u64 {
+        *self.last.lock()
     }
 
     /// Accepts a code's time step once: false when this step or a later one was accepted before.

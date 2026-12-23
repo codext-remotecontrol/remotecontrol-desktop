@@ -18,6 +18,7 @@
     "allow-list-devices",
     "allow-connect",
     "allow-session-attach",
+    "allow-save-screenshot",
     "allow-session-input",
     "allow-session-command",
     "allow-session-retry-with-password",

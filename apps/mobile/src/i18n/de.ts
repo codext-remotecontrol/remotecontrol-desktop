@@ -115,6 +115,8 @@ export const de: Record<MessageKey, string> = {
     'Auf {name} läuft eine Version von RemoteControl, die nicht zu dieser passt. Aktualisieren Sie beide.',
   'closed.busy.title': 'Zu viele Versuche',
   'closed.busy.body': 'Versuchen Sie es in einer Minute noch einmal.',
+  'closed.nobody-there.title': 'Dort ist niemand angemeldet',
+  'closed.nobody-there.body': 'Verbinden Sie sich einmal mit {name}, während dort jemand angemeldet ist und dieses Gerät erlauben kann.',
   'closed.network.title': 'Verbindung unterbrochen',
   'closed.network.body': 'Prüfen Sie Ihre Internetverbindung und verbinden Sie sich erneut.',
   'closed.peer-left.title': 'Sitzung beendet',
@@ -153,6 +155,7 @@ export const de: Record<MessageKey, string> = {
   'more.restart': 'Neu starten …',
   'more.cad': 'Strg+Alt+Entf',
   'more.fps': '{n} fps',
+  'more.loginScreen': 'Dateien, Zwischenablage, Ton und Chat gibt es nach der Anmeldung an {name}.',
   'more.unread': '{n} ungelesen',
 
   'quality.speed': 'Tempo',
@@ -167,6 +170,7 @@ export const de: Record<MessageKey, string> = {
   'restart.title': '{name} neu starten?',
   'restart.body': 'Der Computer startet sofort neu. Nicht gesicherte Arbeit dort kann verloren gehen.',
   'restart.noAutostart': 'RemoteControl startet auf {name} nicht von selbst. Danach muss jemand die App dort öffnen.',
+  'restart.diskLocked': 'Die Festplatte von {name} ist verschlüsselt: Jemand muss sie dort entsperren, bevor Sie sich wieder verbinden können.',
   'restart.approval': 'Danach muss jemand an {name} die Verbindung annehmen.',
   'restart.confirm': 'Neu starten',
 

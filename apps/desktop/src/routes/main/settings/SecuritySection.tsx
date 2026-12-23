@@ -24,11 +24,12 @@ import {
 import { Segmented } from '@/components/common'
 import { toast } from '@/components/toast'
 import { api } from '@/lib/api'
-import { authCode, formatRelative, passwordStrength, type Strength } from '@/lib/format'
+import { authCode, formatRelative } from '@/lib/format'
 import { formatId } from '@/lib/id'
 import { useApp, useT } from '@/lib/store'
 import type { AcceptIncoming, ApprovedDevice, Permissions, SecondFactorSetup } from '@/lib/types'
 import { cn } from '@/lib/utils'
+import { PermanentPasswordDialog } from './PermanentPasswordDialog'
 import { Group, Row } from './primitives'
 import { useSettings } from './useSetting'
 
@@ -37,6 +38,7 @@ export function SecuritySection() {
   const { settings, patch, locked } = useSettings()
   const permanentSet = useApp((s) => s.state?.permanentPasswordSet ?? false)
   const secondFactor = useApp((s) => s.state?.secondFactor ?? false)
+  const beforeLogin = useApp((s) => s.state?.loginScreen.state === 'on')
   const trusted = useApp((s) => s.state?.trustedDevices ?? 0)
   const [pwOpen, setPwOpen] = useState(false)
   const [removeOpen, setRemoveOpen] = useState(false)
@@ -190,13 +192,11 @@ export function SecuritySection() {
             <AlertDialogCancel asChild>
               <Button variant="secondary">{t('common.cancel')}</Button>
             </AlertDialogCancel>
-            <AlertDialogAction asChild>
-              <Button
-                variant="destructive"
-                onClick={() => void api.secondFactorDisable().catch((e) => toast(String(e?.message ?? e), 'error'))}
-              >
-                {t('security.twoFactorOff')}
-              </Button>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => void api.secondFactorDisable().catch((e) => toast(String(e?.message ?? e), 'error'))}
+            >
+              {t('security.twoFactorOff')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -205,21 +205,20 @@ export function SecuritySection() {
         <AlertDialogContent size="sm">
           <AlertDialogHeader>
             <AlertDialogTitle>{t('security.removeTitle')}</AlertDialogTitle>
-            <AlertDialogDescription>{t('security.removeBody')}</AlertDialogDescription>
+            <AlertDialogDescription>
+              {t('security.removeBody')}
+              {beforeLogin && ` ${t('security.removeBodyLogin')}`}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel asChild>
               <Button variant="secondary">{t('common.cancel')}</Button>
             </AlertDialogCancel>
-            <AlertDialogAction asChild>
-              <Button
-                variant="destructive"
-                onClick={() =>
-                  void api.setPermanentPassword(null).catch((e) => toast(String(e?.message ?? e), 'error'))
-                }
-              >
-                {t('common.remove')}
-              </Button>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => void api.setPermanentPassword(null).catch((e) => toast(String(e?.message ?? e), 'error'))}
+            >
+              {t('common.remove')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -391,106 +390,6 @@ function SecondFactorDialog({ open, onOpenChange }: { open: boolean; onOpenChang
             </Button>
             <Button type="submit" disabled={code.length !== 6 || saving || !setup}>
               {t('twoFactor.turnOn')}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-const STRENGTH_LEVEL: Record<Strength, number> = { short: 0, weak: 1, fair: 2, good: 3, strong: 4 }
-const STRENGTH_COLOR: Record<Strength, string> = {
-  short: 'bg-tertiary',
-  weak: 'bg-destructive',
-  fair: 'bg-warning',
-  good: 'bg-success',
-  strong: 'bg-success',
-}
-
-function PermanentPasswordDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
-  const t = useT()
-  const [pw, setPw] = useState('')
-  const [confirm, setConfirm] = useState('')
-  const [saving, setSaving] = useState(false)
-  const strength = passwordStrength(pw)
-  const mismatch = confirm.length > 0 && confirm !== pw
-  const valid = strength !== 'short' && pw === confirm
-
-  const close = (o: boolean) => {
-    if (!o) {
-      setPw('')
-      setConfirm('')
-    }
-    onOpenChange(o)
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={close}>
-      <DialogContent showCloseButton={false} className="sm:max-w-[380px]">
-        <form
-          className="grid gap-4"
-          onSubmit={async (e) => {
-            e.preventDefault()
-            if (!valid) return
-            setSaving(true)
-            try {
-              await api.setPermanentPassword(pw)
-              close(false)
-            } catch (err) {
-              toast(err instanceof Error ? err.message : String(err), 'error')
-            } finally {
-              setSaving(false)
-            }
-          }}
-        >
-          <DialogHeader>
-            <DialogTitle>{t('security.permanentTitle')}</DialogTitle>
-            <DialogDescription>{t('security.permanentBody')}</DialogDescription>
-          </DialogHeader>
-          <div className="grid gap-2">
-            <Input
-              type="password"
-              placeholder={t('security.newPassword')}
-              aria-label={t('security.newPassword')}
-              value={pw}
-              onChange={(e) => setPw(e.target.value)}
-              autoFocus
-              autoComplete="new-password"
-            />
-            <div className="flex items-center gap-2 px-0.5" aria-live="polite">
-              <div className="flex flex-1 gap-1">
-                {[1, 2, 3, 4].map((i) => (
-                  <span
-                    key={i}
-                    className={cn(
-                      'h-1 flex-1 rounded-full transition-colors duration-200',
-                      pw && STRENGTH_LEVEL[strength] >= i ? STRENGTH_COLOR[strength] : 'bg-fill-strong',
-                    )}
-                  />
-                ))}
-              </div>
-              <span className="w-[150px] text-right text-[11px] text-muted-foreground">
-                {pw ? t(`strength.${strength}`) : ''}
-              </span>
-            </div>
-            <Input
-              type="password"
-              placeholder={t('security.confirmPassword')}
-              aria-label={t('security.confirmPassword')}
-              value={confirm}
-              onChange={(e) => setConfirm(e.target.value)}
-              aria-invalid={mismatch}
-              autoComplete="new-password"
-            />
-            {mismatch && <p className="px-0.5 text-xs text-destructive">{t('security.mismatch')}</p>}
-          </div>
-          <DialogFooter>
-            <Button type="button" variant="secondary" onClick={() => close(false)}>
-              {t('common.cancel')}
-            </Button>
-            <Button type="submit" disabled={!valid || saving}>
-              {t('common.save')}
             </Button>
           </DialogFooter>
         </form>

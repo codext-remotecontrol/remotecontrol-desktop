@@ -62,6 +62,7 @@ describe('history', () => {
     expect(endReasonKey(entry({ direction: 'incoming', endReason: 'closed-by-viewer' }))).toBe('history.end.byOther')
     expect(endReasonKey(entry({ endReason: 'closed-by-me' }))).toBe('history.end.byYou')
     expect(endReasonKey(entry({ endReason: 'network' }))).toBe('history.end.network')
+    expect(endReasonKey(entry({ direction: 'incoming', endReason: 'handover' }))).toBe('history.end.handover')
     expect(endReasonKey(entry({ endReason: 'something-new' }))).toBe('history.end.ended')
   })
 
