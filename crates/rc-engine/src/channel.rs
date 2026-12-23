@@ -832,16 +832,14 @@ impl Receiver {
         self.deliver(ChannelEvent::Closed(cause));
     }
 
-    /// Lets the sender flush. After a `Bye` the links stay a moment, so that it arrives; without one the peer has
-    /// gone already.
+    /// Lets the sender flush (and say `Bye`), then waits briefly for the writers to finish.
     async fn shutdown(&mut self, bye: Option<String>) {
         self.shut = true;
-        let linger = Duration::from_secs(if bye.is_some() { 2 } else { 0 });
         let (done_tx, done_rx) = oneshot::channel();
         if self.tx.send(TxCmd::Close { bye, done: done_tx }).is_ok() {
             let _ = tokio::time::timeout(Duration::from_secs(3), done_rx).await;
         }
-        let deadline = tokio::time::Instant::now() + linger;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         for l in self.links.values_mut() {
             let _ = tokio::time::timeout_at(deadline, &mut l.tasks.writer).await;
             l.tasks.abort();
