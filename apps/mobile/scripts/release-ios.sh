@@ -1,15 +1,19 @@
 #!/bin/bash
 # App Store build: archive, export, and with --upload send it to App Store Connect.
 # Needs the distribution certificate in the keychain and, in the environment or ~/.config/remotecontrol/ios:
-#   PROFILE_UUID (file profile-uuid), ASC_KEY_ID, ASC_ISSUER_ID (file asc.env), key in ~/.appstoreconnect/private_keys
+#   PROFILE_UUID (file profile-uuid), ASC_KEY_ID, ASC_ISSUER_ID, SIGN_IDENTITY (file asc.env), keychain.pass for the
+#   keychain remotecontrol-signing, the API key in ~/.appstoreconnect/private_keys
 set -euo pipefail
 export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
 cd "$(dirname "$0")/.."
 conf="$HOME/.config/remotecontrol/ios"
 [ -f "$conf/asc.env" ] && . "$conf/asc.env"
+if [ -f "$conf/keychain.pass" ]; then
+  security unlock-keychain -p "$(cat "$conf/keychain.pass")" "$HOME/Library/Keychains/remotecontrol-signing.keychain-db"
+fi
 PROFILE_UUID="${PROFILE_UUID:-$(cat "$conf/profile-uuid")}"
 team=STSYBH724K
-identity="Apple Distribution: Codext GmbH ($team)"
+identity="${SIGN_IDENTITY:-Apple Distribution: Codext GmbH ($team)}"
 out="${OUT:-/tmp/remotecontrol-ios}"
 rm -rf "$out" && mkdir -p "$out"
 

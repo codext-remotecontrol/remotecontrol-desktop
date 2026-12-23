@@ -55,6 +55,7 @@ const config: ExpoConfig = {
     ],
   },
   plugins: [
+    './plugins/with-microphone-text',
     'expo-router',
     [
       'expo-build-properties',
@@ -105,6 +106,7 @@ const config: ExpoConfig = {
         NSFaceIDUsageDescription: 'Entsperren Sie RemoteControl mit Face ID.',
         NSLocalNetworkUsageDescription:
           'RemoteControl verbindet sich direkt mit Ihrem Computer, wenn beide im selben Netzwerk sind. So kommt das Bild schneller an.',
+        NSMicrophoneUsageDescription: 'RemoteControl nutzt die Kamera zum Scannen von Codes und nimmt keinen Ton auf.',
         NSPhotoLibraryAddUsageDescription: 'Sichern Sie Bildschirmfotos Ihres Computers in Fotos.',
         NSPhotoLibraryUsageDescription: 'Wählen Sie Fotos aus, die Sie an Ihren Computer senden möchten.',
       },
