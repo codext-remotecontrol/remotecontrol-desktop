@@ -36,12 +36,14 @@ export default function Files() {
   const [folder, setFolder] = useState(HOME)
   const [opened, setOpened] = useState({ folder: HOME, req: Infinity })
 
+  const connected = useSession((s) => s.status === 'connected')
   const uploaded = transfers.filter((x) => x.direction === 'upload' && x.status === 'done').length
   useEffect(() => {
+    if (!connected) return
     const req = list(folder)
     // While a folder is read again after an upload the old list stays.
     setOpened((o) => (o.folder === folder && o.req < req ? o : { folder, req }))
-  }, [folder, uploaded])
+  }, [folder, uploaded, connected])
 
   const shown = listing && opened.folder === folder && listing.req >= opened.req ? listing : null
   const entries = shown && !shown.error ? visibleEntries(shown.entries) : []

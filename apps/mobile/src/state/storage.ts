@@ -1,9 +1,9 @@
-import { Paths } from 'expo-file-system'
 import { openDatabaseSync } from 'expo-sqlite'
 import { createJSONStorage } from 'zustand/middleware'
 
-/** The Files app shows the documents folder with the downloads; it leaves out names with a dot. */
-const db = openDatabaseSync('state.db', {}, `${Paths.document.uri.replace(/\/$/, '')}/.state`)
+import { privateFolder } from './privateFolder'
+
+const db = openDatabaseSync('state.db', {}, privateFolder)
 db.execSync('CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)')
 
 /** Synchronous, so the first frame already shows what is stored. */

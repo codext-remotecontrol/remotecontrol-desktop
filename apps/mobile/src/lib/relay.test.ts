@@ -5,7 +5,9 @@ import { byRelay, normalizeRelay, relayHost } from './relay'
 test('relay addresses', () => {
   expect(normalizeRelay(' wss://relay.example.com/ ')).toBe('wss://relay.example.com')
   expect(normalizeRelay('ws://10.0.0.5:8080/rc')).toBe('ws://10.0.0.5:8080/rc')
-  expect(normalizeRelay('https://relay.example.com')).toBeNull()
+  expect(normalizeRelay('https://relay.example.com')).toBe('wss://relay.example.com')
+  expect(normalizeRelay('relay.example.com')).toBe('wss://relay.example.com')
+  expect(normalizeRelay('')).toBeNull()
   expect(normalizeRelay('wss://user@relay.example.com')).toBeNull()
   expect(normalizeRelay('wss://')).toBeNull()
   expect(relayHost('wss://relay.example.com:444/rc')).toBe('relay.example.com:444')

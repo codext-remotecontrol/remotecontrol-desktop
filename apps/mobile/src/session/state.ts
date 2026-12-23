@@ -54,8 +54,11 @@ export const INITIAL: SessionState = {
 }
 
 function upsert(transfers: FileTransfer[], next: FileTransfer): FileTransfer[] {
-  const known = transfers.some((t) => t.id === next.id)
-  return known ? transfers.map((t) => (t.id === next.id ? next : t)) : [next, ...transfers]
+  const known = transfers.find((t) => t.id === next.id)
+  if (!known) return [next, ...transfers]
+  // A refused transfer comes back without its name and size.
+  const merged = { ...next, name: next.name || known.name, size: next.size || known.size }
+  return transfers.map((t) => (t === known ? merged : t))
 }
 
 export function reduceSession(state: SessionState, event: SessionEvent): SessionState {

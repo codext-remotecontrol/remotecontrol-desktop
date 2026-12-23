@@ -5,7 +5,7 @@ import { StyleSheet, View } from 'react-native'
 import { t } from '@/i18n'
 import { formatId, idDigits, idProblem, ID_LENGTH } from '@/lib/id'
 import { type ConnectTarget, parsePasted } from '@/lib/links'
-import { relayHost } from '@/lib/relay'
+import { DEFAULT_RELAY, relayHost } from '@/lib/relay'
 import { useOpenSession } from '@/session/open'
 import { usePendingLink } from '@/state/pending-link'
 import { Button } from '@/ui/Button'
@@ -41,7 +41,7 @@ export default function Connect() {
   const hint =
     problem === 'leading-zero'
       ? t('connect.leadingZero')
-      : target.relay
+      : target.relay && target.relay !== DEFAULT_RELAY
         ? t('connect.via', { relay: relayHost(target.relay) })
         : t('connect.idHint')
 

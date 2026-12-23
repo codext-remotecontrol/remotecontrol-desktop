@@ -21,7 +21,7 @@ export default function Server() {
   const [result, setResult] = useState<Result | null>(null)
 
   const check = async () => {
-    const relayUrl = normalizeRelay(url.includes('://') ? url : `wss://${url.trim()}`)
+    const relayUrl = normalizeRelay(url)
     if (!relayUrl) return setResult({ ok: false, text: t('settings.server.invalid') })
     setBusy(true)
     const answer = await RemoteEngine.checkRelay(relayUrl).catch(() => ({ ok: false, latencyMs: undefined }))

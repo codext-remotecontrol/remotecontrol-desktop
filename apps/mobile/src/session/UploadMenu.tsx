@@ -30,13 +30,35 @@ async function pickFiles(): Promise<string[]> {
   return result.canceled ? [] : result.assets.map((a) => toOutbox(a.uri, a.name))
 }
 
+const LOSS_SHOWS_MS = 300
+const RECONNECT_WAIT_MS = 30_000
+
+/** Android stops the app while a picker is in front of it, and after a while that costs the connection. */
+async function connectedAgain(): Promise<boolean> {
+  // It turns out a moment after the app is back.
+  await new Promise((resolve) => setTimeout(resolve, LOSS_SHOWS_MS))
+  if (useSession.getState().status === 'connected') return true
+  toast(t('session.reconnecting'))
+  return new Promise((resolve) => {
+    const finish = (connected: boolean) => {
+      unsubscribe()
+      clearTimeout(timer)
+      resolve(connected)
+    }
+    const unsubscribe = useSession.subscribe(({ status }) => status === 'connected' && finish(true))
+    const timer = setTimeout(() => finish(false), RECONNECT_WAIT_MS)
+  })
+}
+
 /** Sends photos or files into the folder that is open. */
 export function UploadMenu({ folder }: { folder: string | null }) {
   const colors = useColors()
   const send = async (pick: () => Promise<string[]>) => {
     try {
       const paths = (await pick()).map(toPath)
-      if (paths.length > 0 && folder) command({ t: 'send-files', paths, destDir: folder })
+      if (paths.length === 0 || !folder) return
+      if (await connectedAgain()) command({ t: 'send-files', paths, destDir: folder })
+      else toast(t('toast.failed'))
     } catch {
       toast(t('toast.failed'))
     }

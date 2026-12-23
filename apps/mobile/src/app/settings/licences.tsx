@@ -15,6 +15,10 @@ const LICENCES: [name: string, licence: string, url: string][] = [
   ['React Native SVG', MIT, 'https://github.com/software-mansion/react-native-svg'],
   ['Zustand', MIT, 'https://github.com/pmndrs/zustand'],
   ['Opus', 'BSD', 'https://opus-codec.org/license/'],
+  ['Tokio', MIT, 'https://github.com/tokio-rs/tokio'],
+  ['rustls', 'Apache 2.0', 'https://github.com/rustls/rustls'],
+  ['RustCrypto', 'Apache 2.0', 'https://github.com/RustCrypto'],
+  ['ZXing', 'Apache 2.0', 'https://github.com/zxing/zxing'],
 ]
 
 export default function Licences() {

@@ -17,6 +17,7 @@ import { useApp, useT } from '@/lib/store'
 export function PhoneDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const t = useT()
   const state = useApp((s) => s.state)
+  const settings = useApp((s) => s.settings)
   const link = open && state ? phoneLink(state) : null
   const [svg, setSvg] = useState<string | null>(null)
   const password = state?.oneTimePassword
@@ -60,7 +61,11 @@ export function PhoneDialog({ open, onOpenChange }: { open: boolean; onOpenChang
               />
             )}
           </div>
-          {!state.oneTimePassword && <p className="text-xs text-muted-foreground">{t('main.phoneAsk')}</p>}
+          {!state.oneTimePassword && (
+            <p className="text-center text-xs text-muted-foreground">
+              {t(settings?.acceptIncoming === 'password-only' ? 'main.hintPasswordOnly' : 'main.phoneAsk')}
+            </p>
+          )}
         </div>
         <DialogFooter>
           <Button onClick={() => onOpenChange(false)}>{t('common.done')}</Button>

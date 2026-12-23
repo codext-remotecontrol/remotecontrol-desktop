@@ -12,7 +12,7 @@ export type Overlay =
   | { kind: 'password'; wrong: boolean }
   | { kind: 'restarting' }
   | { kind: 'changed-key' }
-  | { kind: 'closed'; code: CloseCode; canRetry: boolean }
+  | { kind: 'closed'; code: CloseCode | 'busy'; canRetry: boolean }
 
 const FINAL: CloseCode[] = ['locked-out', 'version']
 
@@ -45,6 +45,8 @@ export function overlayFor(s: Input): Overlay {
         return { kind: 'password', wrong: code === 'wrong-password' }
       }
       if (code === 'host-key-changed') return { kind: 'changed-key' }
+      // The relay's limit; the engine has no code of its own for it.
+      if (s.reason?.startsWith('too many connection attempts')) return { kind: 'closed', code: 'busy', canRetry: true }
       return { kind: 'closed', code, canRetry: !FINAL.includes(code) }
     }
   }

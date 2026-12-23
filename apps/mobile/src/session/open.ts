@@ -3,7 +3,7 @@ import { Alert } from 'react-native'
 
 import { t } from '@/i18n'
 import type { ConnectTarget } from '@/lib/links'
-import { relayHost } from '@/lib/relay'
+import { DEFAULT_RELAY, relayHost } from '@/lib/relay'
 import { findComputer } from '@/state/computers'
 import { settings } from '@/state/settings'
 
@@ -20,7 +20,7 @@ export function useOpenSession() {
     }
     // From then on that server sees when this computer is used, so a code must not switch it silently.
     const known = findComputer(id)
-    if (!known || !relay || relay === (known.relay ?? settings().relayUrl)) return open()
+    if (!known || !relay || relay === (known.relay ?? settings().relayUrl ?? DEFAULT_RELAY)) return open()
     Alert.alert(
       t('connect.otherServer', { name: known.name }),
       t('connect.otherServerText', { relay: relayHost(relay) }),

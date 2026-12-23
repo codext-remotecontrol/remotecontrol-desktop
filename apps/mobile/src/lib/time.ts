@@ -29,6 +29,13 @@ export function ago(ts: number, now: number, locale: string, t: Translate): stri
   }).format(ts)
 }
 
+/** The relay only knows the UTC day of the last visit, sent as its first moment. */
+export function agoDay(utcDay: number, now: number, locale: string, t: Translate): string {
+  const day = new Date(utcDay)
+  const local = new Date(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate()).getTime()
+  return local >= midnight(now) ? t('time.today') : ago(local, now, locale, t)
+}
+
 export function bytes(n: number, locale: string): string {
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
   let value = n

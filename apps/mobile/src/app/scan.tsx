@@ -2,7 +2,7 @@ import { useCameraPermissions } from 'expo-camera'
 import { useRouter } from 'expo-router'
 import { StatusBar } from 'expo-status-bar'
 import { useEffect, useRef, useState } from 'react'
-import { Linking, StyleSheet, View } from 'react-native'
+import { AppState, Linking, StyleSheet, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { QrScanner } from '@/engine'
@@ -20,33 +20,44 @@ export default function Scan() {
   const router = useRouter()
   const insets = useSafeAreaInsets()
   const openSession = useOpenSession()
-  const [permission, ask] = useCameraPermissions()
+  const [permission, ask, read] = useCameraPermissions()
   const [wrong, setWrong] = useState(false)
   const done = useRef(false)
+  const asked = useRef(false)
+  const refused = useRef<string | null>(null)
 
   useEffect(() => {
-    if (permission && !permission.granted && permission.canAskAgain) void ask()
+    if (!permission || permission.granted || !permission.canAskAgain || asked.current) return
+    asked.current = true
+    void ask()
   }, [permission, ask])
 
-  const read = (data: string) => {
-    if (done.current) return
+  useEffect(() => {
+    // Back from the system's settings, where the camera may be allowed now.
+    const subscription = AppState.addEventListener('change', (state) => state === 'active' && void read())
+    return () => subscription.remove()
+  }, [read])
+
+  const scanned = (data: string) => {
+    if (done.current || data === refused.current) return
     const target = parseConnectLink(data)
     setWrong(!target)
     if (!target) return
     done.current = true
     success()
     openSession(target, true, () => {
+      refused.current = data
       done.current = false
     })
   }
 
-  const denied = permission && !permission.granted && !permission.canAskAgain
+  const denied = permission && !permission.granted && (asked.current || !permission.canAskAgain)
 
   return (
     <ColorOverride value={night}>
       <StatusBar style="light" />
       <View style={styles.page}>
-        {permission?.granted && <QrScanner style={StyleSheet.absoluteFill} onCode={read} />}
+        {permission?.granted && <QrScanner style={StyleSheet.absoluteFill} onCode={scanned} />}
         <View style={[styles.top, { paddingTop: Math.max(insets.top, 16) }]}>
           <Glass style={styles.round}>
             <IconButton icon="close" size={18} label={t('common.close')} onPress={() => router.back()} testID="close" />

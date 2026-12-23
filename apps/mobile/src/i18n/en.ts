@@ -33,6 +33,7 @@ export const en = {
   'time.minutes': '{n} min ago',
   'time.hour': '1 hour ago',
   'time.hours': '{n} hours ago',
+  'time.today': 'today',
   'time.yesterday': 'yesterday',
 
   'menu.rename': 'Rename',
@@ -108,6 +109,8 @@ export const en = {
   'closed.timeout.body': '{name} did not respond in time.',
   'closed.version.title': 'Update required',
   'closed.version.body': '{name} runs a version of RemoteControl that does not work with this one. Update both.',
+  'closed.busy.title': 'Too many attempts',
+  'closed.busy.body': 'Try again in a minute.',
   'closed.network.title': 'Connection lost',
   'closed.network.body': 'Check your internet connection and reconnect.',
   'closed.peer-left.title': 'Session ended',

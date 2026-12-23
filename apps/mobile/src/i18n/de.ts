@@ -35,6 +35,7 @@ export const de: Record<MessageKey, string> = {
   'time.minutes': 'vor {n} Min.',
   'time.hour': 'vor 1 Stunde',
   'time.hours': 'vor {n} Stunden',
+  'time.today': 'heute',
   'time.yesterday': 'gestern',
 
   'menu.rename': 'Umbenennen',
@@ -112,6 +113,8 @@ export const de: Record<MessageKey, string> = {
   'closed.version.title': 'Update erforderlich',
   'closed.version.body':
     'Auf {name} läuft eine Version von RemoteControl, die nicht zu dieser passt. Aktualisieren Sie beide.',
+  'closed.busy.title': 'Zu viele Versuche',
+  'closed.busy.body': 'Versuchen Sie es in einer Minute noch einmal.',
   'closed.network.title': 'Verbindung unterbrochen',
   'closed.network.body': 'Prüfen Sie Ihre Internetverbindung und verbinden Sie sich erneut.',
   'closed.peer-left.title': 'Sitzung beendet',

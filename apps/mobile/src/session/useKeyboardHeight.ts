@@ -14,3 +14,17 @@ export function useKeyboardHeight(): number {
   }, [])
   return height
 }
+
+const SETTLES_MS = 700
+
+/** The keyboard is open but floats or is a real one: nothing at the bottom moves, so the key bar comes on its own. */
+export function useDetachedKeyboard(open: boolean, height: number): boolean {
+  const [detached, setDetached] = useState(false)
+  const waiting = open && height === 0
+  useEffect(() => {
+    if (!waiting) return setDetached(false)
+    const timer = setTimeout(() => setDetached(true), SETTLES_MS)
+    return () => clearTimeout(timer)
+  }, [waiting])
+  return detached
+}

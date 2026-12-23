@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import { de } from '@/i18n/de'
 import { en, type MessageKey } from '@/i18n/en'
 
-import { ago, bytes, duration } from './time'
+import { ago, agoDay, bytes, duration } from './time'
 
 const translate = (messages: Record<MessageKey, string>) => (key: MessageKey, vars?: Record<string, string | number>) =>
   messages[key].replace(/\{(\w+)\}/g, (_, name: string) => String(vars?.[name]))
@@ -31,6 +31,13 @@ describe('ago', () => {
     expect(ago(new Date(2026, 11, 22, 8, 0).getTime(), now, 'de', translate(de))).toBe('gestern')
     expect(ago(new Date(2026, 11, 21, 8, 0).getTime(), now, 'de', translate(de))).toBe('Montag')
   })
+})
+
+test('days of the relay', () => {
+  const on = (day: number) => agoDay(Date.UTC(2026, 11, day), now, 'en-GB', translate(en))
+  expect(on(23)).toBe('today')
+  expect(on(22)).toBe('yesterday')
+  expect(on(21)).toBe('Monday')
 })
 
 test('sizes and durations', () => {

@@ -1,6 +1,7 @@
 import { findId, idProblem } from './id'
-import { normalizeRelay } from './relay'
+import { DEFAULT_RELAY, normalizeRelay } from './relay'
 
+/** `relay` is missing when only an ID is known; a link always means one. */
 export type ConnectTarget = { id: string; password?: string; relay?: string }
 
 const LINK = /(?:https:\/\/codext\.de\/remotecontrol\/connect\/?|remotecontrol:\/{2,3}connect\/?)[?#](\S+)/i
@@ -27,11 +28,11 @@ export function parseConnectLink(text: string): ConnectTarget | null {
   const values = params(query)
   const id = values.get('id') ?? ''
   if (!/^\d+$/.test(id) || idProblem(id)) return null
-  const target: ConnectTarget = { id }
+  const relay = values.has('relay') ? normalizeRelay(values.get('relay') ?? '') : DEFAULT_RELAY
+  if (!relay) return null
+  const target: ConnectTarget = { id, relay }
   const password = values.get('pw')
   if (password && password.length <= MAX_PASSWORD) target.password = password
-  const relay = normalizeRelay(values.get('relay') ?? '')
-  if (relay) target.relay = relay
   return target
 }
 

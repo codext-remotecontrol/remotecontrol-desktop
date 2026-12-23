@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 
 import { findId, formatId, idProblem } from './id'
 import { parseConnectLink, parsePasted } from './links'
+import { DEFAULT_RELAY } from './relay'
 
 describe('IDs', () => {
   test('group themselves while typing', () => {
@@ -32,21 +33,27 @@ describe('connect links', () => {
     expect(parseConnectLink('https://codext.de/remotecontrol/connect#id=123456789&pw=ab12cd')).toEqual({
       id: '123456789',
       password: 'ab12cd',
+      relay: DEFAULT_RELAY,
     })
     expect(parseConnectLink('remotecontrol://connect?id=123456789&pw=ab12cd')).toEqual({
       id: '123456789',
       password: 'ab12cd',
+      relay: DEFAULT_RELAY,
     })
   })
 
   test('without a password, with escapes, inside a text', () => {
-    expect(parseConnectLink('remotecontrol://connect?id=123456789')).toEqual({ id: '123456789' })
+    expect(parseConnectLink('remotecontrol://connect?id=123456789')).toEqual({
+      id: '123456789',
+      relay: DEFAULT_RELAY,
+    })
     expect(parseConnectLink('https://codext.de/remotecontrol/connect#pw=a%26b%2B1&id=123456789')?.password).toBe(
       'a&b+1',
     )
     expect(parsePasted('Open https://codext.de/remotecontrol/connect#id=123456789&pw=x1 please')).toEqual({
       id: '123456789',
       password: 'x1',
+      relay: DEFAULT_RELAY,
     })
   })
 
@@ -55,9 +62,8 @@ describe('connect links', () => {
     const target = { id: '123456789', password: 'ab12cd', relay: 'wss://relay.example.com' }
     expect(parseConnectLink(`https://codext.de/remotecontrol/connect#${query}`)).toEqual(target)
     expect(parseConnectLink(`remotecontrol://connect?${query}`)).toEqual(target)
-    expect(parseConnectLink('remotecontrol://connect?id=123456789&relay=https%3A%2F%2Fx.com')).toEqual({
-      id: '123456789',
-    })
+    expect(parseConnectLink('remotecontrol://connect?id=123456789&relay=https%3A%2F%2Fx.com')?.relay).toBe('wss://x.com')
+    expect(parseConnectLink('remotecontrol://connect?id=123456789&relay=x%20y')).toBeNull()
   })
 
   test('a plus stays a plus', () => {
@@ -73,6 +79,9 @@ describe('connect links', () => {
   })
 
   test('a broken escape does not throw', () => {
-    expect(parseConnectLink('remotecontrol://connect?id=123456789&pw=%E0%A4%A')).toEqual({ id: '123456789' })
+    expect(parseConnectLink('remotecontrol://connect?id=123456789&pw=%E0%A4%A')).toEqual({
+      id: '123456789',
+      relay: DEFAULT_RELAY,
+    })
   })
 })

@@ -19,7 +19,8 @@ import { overlayFor } from '@/session/covering'
 import { Overlay, StatusPill } from '@/session/Overlay'
 import { useSession, useSessionComputer, useSessionName } from '@/session/store'
 import { useCameraSide } from '@/session/useCameraSide'
-import { useKeyboardHeight } from '@/session/useKeyboardHeight'
+import { useDetachedKeyboard, useKeyboardHeight } from '@/session/useKeyboardHeight'
+import { useLock } from '@/state/lock'
 import { changeSettings, isTablet, useSettings } from '@/state/settings'
 import { ColorOverride, night } from '@/ui/theme'
 
@@ -50,6 +51,7 @@ function LiveSession() {
   const session = useSession()
   const name = useSessionName()
   const savedAspect = useSessionComputer()?.aspect
+  const locked = useLock((s) => s.locked)
 
   const screen = useRef<RemoteScreenRef>(null)
   const leaving = useRef(false)
@@ -62,13 +64,14 @@ function LiveSession() {
   const landscapePhone = orientation === 'landscape' && !isTablet
   const rows = view.width > 700 ? 1 : 2
   const keyboardHeight = useKeyboardHeight()
-  const typing = keyboard && keyboardHeight > 0
+  const detached = useDetachedKeyboard(keyboard, keyboardHeight)
+  const typing = keyboard && (keyboardHeight > 0 || detached)
 
   const obscured = {
     top: insets.top,
     left: insets.left,
     right: insets.right,
-    bottom: typing ? keyboardHeight + keyBarHeight(rows) : 0,
+    bottom: typing ? (keyboardHeight || insets.bottom) + keyBarHeight(rows) : 0,
   }
   const rect = fitPicture(view, obscured, session.aspect ?? savedAspect ?? 1.6)
   const overlay = overlayFor(session)
@@ -86,10 +89,16 @@ function LiveSession() {
   const besidePicture = (dock === 'bottom' ? below : beside) >= offset + CONTROLS_SIZE
   const coversPicture = zoomed || !(fitsBelow || besidePicture)
 
+  // Keys that are held down go with the bar that shows them.
+  const hideKeyboard = () => {
+    setKeyboard(false)
+    setSticky(NO_MODIFIERS)
+  }
+
   const leave = async () => {
     if (leaving.current) return
     leaving.current = true
-    setKeyboard(false)
+    hideKeyboard()
     await Promise.race([keepLastPicture(), new Promise((resolve) => setTimeout(resolve, LEAVE_WITHIN_MS))])
     if (router.canGoBack()) router.back()
     else router.replace('/')
@@ -101,7 +110,7 @@ function LiveSession() {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
       // A sheet is open and closes itself.
       if (!navigation.isFocused()) return false
-      if (keyboard) setKeyboard(false)
+      if (keyboard) hideKeyboard()
       else void leave()
       return true
     })
@@ -125,6 +134,7 @@ function LiveSession() {
             style={StyleSheet.absoluteFill}
             pointerMode={session.pointerMode}
             keyboard={keyboard}
+            inputEnabled={!locked}
             modifiers={sticky.armed | sticky.locked}
             naturalScrolling={settings.naturalScrolling}
             pointerSpeed={settings.pointerSpeed}
@@ -133,7 +143,7 @@ function LiveSession() {
             obscured={obscured}
             onFirstFrame={() => useSession.setState({ hasPicture: true, seen: true })}
             onModifiersUsed={() => setSticky(usedModifiers)}
-            onKeyboardClosed={() => setKeyboard(false)}
+            onKeyboardClosed={hideKeyboard}
             onZoomChange={({ nativeEvent }) => {
               const next = nativeEvent.scale > 1.01
               if (zoomed && !next) setControls(true)
@@ -182,7 +192,7 @@ function LiveSession() {
         {working && (
           <KeyboardStickyView
             style={styles.keys}
-            offset={{ closed: keyBarHeight(rows), opened: 0 }}
+            offset={{ closed: detached ? -insets.bottom : keyBarHeight(rows), opened: 0 }}
             pointerEvents={typing ? 'auto' : 'none'}
             accessibilityElementsHidden={!typing}
             importantForAccessibility={typing ? 'auto' : 'no-hide-descendants'}
@@ -191,7 +201,7 @@ function LiveSession() {
               rows={rows}
               sticky={sticky}
               onSticky={setSticky}
-              onHide={() => setKeyboard(false)}
+              onHide={hideKeyboard}
               inset={Math.max(insets.left, insets.right)}
             />
           </KeyboardStickyView>

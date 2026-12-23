@@ -6,6 +6,7 @@ import { type ConnectOptions, type Quality, RemoteEngine, type SessionCommand, t
 import { t } from '@/i18n'
 import { toUri } from '@/lib/paths'
 import { findComputer, rememberHost, savePassword, savePicture, updateComputer } from '@/state/computers'
+import { useLock } from '@/state/lock'
 import { readPassword } from '@/state/passwords'
 import { changeSettings, settings } from '@/state/settings'
 import { toast } from '@/state/toast'
@@ -25,6 +26,9 @@ const systemShowsCopies = Platform.OS === 'android' && Platform.Version >= 33
 /** Kept outside the store: a password never becomes part of state that is shown or logged. */
 let attempt: Attempt = { password: undefined, remember: true }
 
+/** What the engine asks for on its own after an interruption. */
+let openedWith: Quality | null = null
+
 const live = new Set<string>()
 
 let started = 0
@@ -38,9 +42,11 @@ function folder(name: string): string {
 }
 
 function open(id: string): void {
-  const { relayUrl, quality, clipboardSync, keyboardLayout } = settings()
+  const { relayUrl, deviceName, clipboardSync, keyboardLayout } = settings()
+  const { quality, chat } = state()
   const options: ConnectOptions = {
     deviceId: id,
+    name: deviceName,
     quality,
     maxFps: 0,
     direct: true,
@@ -52,11 +58,10 @@ function open(id: string): void {
   if (attempt.password) options.password = attempt.password
   const relay = state().relay ?? relayUrl
   if (relay) options.relayUrl = relay
-  const name = findComputer(id)?.name
-  if (name) options.name = name
   const handle = RemoteEngine.connect(options)
   live.add(handle)
-  useSession.setState({ ...INITIAL, quality, handle, hasPicture: false })
+  openedWith = quality
+  useSession.setState({ ...INITIAL, quality, chat, handle, hasPicture: false })
 }
 
 function close(): void {
@@ -64,16 +69,19 @@ function close(): void {
   if (handle && live.delete(handle)) RemoteEngine.disconnect(handle)
 }
 
+/** iOS keeps passwords when the app is deleted; without its computer an old one doesn't count. */
+const savedPassword = (id: string) => (findComputer(id)?.hasPassword ? (readPassword(id) ?? undefined) : undefined)
+
 export type Given = { password?: string; remember: boolean; relay?: string | null }
 
 export function startSession(id: string, given?: Given): void {
   close()
   started += 1
   emptyOutbox()
-  const { pointerMode, sound } = settings()
-  attempt = { password: given?.password ?? readPassword(id) ?? undefined, remember: given?.remember ?? true }
+  const { pointerMode, sound, quality } = settings()
+  attempt = { password: given?.password ?? savedPassword(id), remember: given?.remember ?? true }
   const relay = given?.relay === undefined ? (findComputer(id)?.relay ?? null) : given.relay
-  useSession.setState({ ...IDLE, deviceId: id, relay, pointerMode, sound }, true)
+  useSession.setState({ ...IDLE, deviceId: id, relay, pointerMode, sound, quality }, true)
   open(id)
 }
 
@@ -186,6 +194,8 @@ function rememberComputer(id: string): void {
   rememberHost(id, host, relay)
   const { password, remember } = attempt
   if (password && remember && host.authMode === 'permanent-password') savePassword(id, password)
+  // It worked once and never again, another try would only count as a wrong password.
+  if (host.authMode === 'one-time-password') attempt.password = savedPassword(id)
 }
 
 function react(id: string, event: SessionEvent): void {
@@ -195,11 +205,16 @@ function react(id: string, event: SessionEvent): void {
       if (event.status === 'connected') {
         rememberComputer(id)
         if (state().sound) command({ t: 'audio', enabled: true })
+        if (state().quality !== openedWith) setQuality(state().quality)
       }
       if (event.status === 'closed') void keepLastPicture()
       break
     case 'host':
       if (state().status === 'connected') rememberComputer(id)
+      if (!event.permissions.control) toast(t('session.viewOnly', { name: event.name }))
+      break
+    case 'permissions':
+      if (!event.permissions.control) toast(t('session.viewOnly', { name }))
       break
     case 'wake-info':
       updateComputer(id, { macs: event.macs })
@@ -232,8 +247,12 @@ export function listenToSessions(): void {
     useSession.setState((s) => reduceSession(s, event))
     react(deviceId, event)
   })
+  const comeBack = () => {
+    if (!useLock.getState().locked && reconnectsOnReturn(state())) reconnect()
+  }
   AppState.addEventListener('change', (next) => {
     if (next === 'background') void keepLastPicture()
-    if (next === 'active' && reconnectsOnReturn(state())) reconnect()
+    if (next === 'active') comeBack()
   })
+  useLock.subscribe(comeBack)
 }
