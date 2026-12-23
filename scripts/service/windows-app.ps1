@@ -134,6 +134,17 @@ try {
   # It could be another user's desktop.
   Changed 'signed-in' 'desktop-again' 0.5
 
+  Step 'MEASURE'
+  foreach ($n in 1..6) {
+    Lock
+    Until 'the login screen host is online' 30 { Online } | Out-Null
+    See "m$n-password" '--secure-attention'
+    View "m$n-signed-in" '--type', "$account`n" | Out-Null
+    Until 'no login screen host' 20 { -not (Hosts) } | Out-Null
+    Until 'the app hosts again' 20 { (App-State).relay.status -eq 'online' } | Out-Null
+    Write-Host ("  MEASURED round $n`: {0:p1}" -f (Difference "$Out\desktop-again.png" "$Out\m$n-signed-in.png" 0 0 1 1))
+  }
+
   Step 'The sign-in screen, while users switch'
   Switch-User
   Until 'the login screen host is online' 30 { (Online) -and (Hosts).SessionId -eq (Console) } | Out-Null
