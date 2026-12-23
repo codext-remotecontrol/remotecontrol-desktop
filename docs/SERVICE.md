@@ -35,6 +35,8 @@ may use the computer; that is what logging in is for.
   permissions count. macOS may ask once at the login window whether RemoteControl may record the screen; the viewer
   can answer that. With FileVault, someone has to unlock the disk at the Mac after a restart.
 - **Windows**: the host moves its threads to the desktop that receives input. Ctrl+Alt+Del goes through the service.
+  Uninstalling the app removes the service of its user too, which asks for the administrator
+  (`src-tauri/windows/hooks.nsh`). `scripts/service/windows.ps1` tests it on a real lock screen.
 - **Linux**: needs an X11 login screen (LightDM, SDDM, GDM with `WaylandEnable=false`).
 
 ## The copy
