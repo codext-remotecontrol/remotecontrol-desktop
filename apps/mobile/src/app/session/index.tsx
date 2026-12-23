@@ -68,12 +68,16 @@ function LiveSession() {
   const keyboardHeight = useKeyboardHeight()
   const detached = useDetachedKeyboard(keyboard, keyboardHeight)
   const typing = keyboard && (keyboardHeight > 0 || detached)
+  // A small window of an iPad can end above the keyboard.
+  const [keyboardOutside, setKeyboardOutside] = useState(0)
+  const keyboardInside = Math.max(0, keyboardHeight - keyboardOutside)
+  const keyboardBelow = keyboardHeight > 0 && keyboardInside === 0
 
   const obscured = {
     top: insets.top,
     left: insets.left,
     right: insets.right,
-    bottom: typing ? (keyboardHeight || insets.bottom) + keyBarHeight(rows) : 0,
+    bottom: typing ? (keyboardInside || insets.bottom) + keyBarHeight(rows) : 0,
   }
   const rect = fitPicture(view, obscured, session.aspect ?? savedAspect ?? 1.6)
   const overlay = overlayFor(session)
@@ -146,6 +150,7 @@ function LiveSession() {
             onFirstFrame={() => useSession.setState({ hasPicture: true, seen: true })}
             onModifiersUsed={() => setSticky(usedModifiers)}
             onKeyboardClosed={hideKeyboard}
+            onKeyboardOutside={({ nativeEvent }) => setKeyboardOutside(nativeEvent.height)}
             onZoomChange={({ nativeEvent }) => {
               const next = nativeEvent.scale > 1.01
               if (zoomed && !next) setControls(true)
@@ -194,7 +199,10 @@ function LiveSession() {
         {working && (
           <KeyboardStickyView
             style={styles.keys}
-            offset={{ closed: detached ? -insets.bottom : keyBarHeight(rows), opened: 0 }}
+            offset={{
+              closed: detached ? -insets.bottom : keyBarHeight(rows),
+              opened: keyboardOutside - (keyboardBelow ? insets.bottom : 0),
+            }}
             pointerEvents={typing ? 'auto' : 'none'}
             accessibilityElementsHidden={!typing}
             importantForAccessibility={typing ? 'auto' : 'no-hide-descendants'}

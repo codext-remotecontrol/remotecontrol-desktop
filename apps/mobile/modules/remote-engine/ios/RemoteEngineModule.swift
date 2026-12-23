@@ -136,7 +136,7 @@ public class RemoteEngineModule: Module {
 
     View(ScreenView.self) {
       Events(
-        "onFirstFrame", "onModifiersUsed", "onKeyboardClosed", "onZoomChange", "onToggleControls", "onInteraction")
+        "onFirstFrame", "onModifiersUsed", "onKeyboardClosed", "onKeyboardOutside", "onZoomChange", "onToggleControls", "onInteraction")
 
       Prop("session") { (view: ScreenView, id: String) in view.sessionId = id }
       Prop("pointerMode") { (view: ScreenView, mode: String) in view.pointerMode = PointerMode(rawValue: mode) ?? .touch }

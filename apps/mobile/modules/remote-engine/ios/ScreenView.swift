@@ -14,6 +14,7 @@ final class ScreenView: ExpoView {
   let onFirstFrame = EventDispatcher()
   let onModifiersUsed = EventDispatcher()
   let onKeyboardClosed = EventDispatcher()
+  let onKeyboardOutside = EventDispatcher()
   let onZoomChange = EventDispatcher()
   let onToggleControls = EventDispatcher()
   let onInteraction = EventDispatcher()
@@ -31,7 +32,12 @@ final class ScreenView: ExpoView {
   var wantsKeyboard = false { didSet { if wantsKeyboard != oldValue { updateFocus() } } }
   /// False while the app is locked: nothing reaches the computer.
   var inputEnabled = true { didSet { if inputEnabled != oldValue { inputEnabledChanged() } } }
-  var modifiers: Modifiers = []
+  var modifiers: Modifiers = [] {
+    didSet {
+      // Else the keyboard puts a space before a swiped word, or deletes a whole one: the shortcut would be another.
+      if oldValue.isEmpty, !modifiers.isEmpty { typing.forget() }
+    }
+  }
   var naturalScrolling = true
   var pointerSpeed: CGFloat = 1
   var scrollSpeed: CGFloat = 1
@@ -58,7 +64,9 @@ final class ScreenView: ExpoView {
   var pointerBeforeMove = CGPoint.zero
   var scrollMomentum = CGVector.zero
   var dragLocation: CGPoint?
-  var keyboardVisible = false
+  /// On the screen, null without one.
+  var keyboardFrame = CGRect.null
+  var keyboardOutside: CGFloat = 0
   let lightTap = UIImpactFeedbackGenerator(style: .light)
   let mediumTap = UIImpactFeedbackGenerator(style: .medium)
 
@@ -193,6 +201,7 @@ final class ScreenView: ExpoView {
   override func layoutSubviews() {
     super.layoutSubviews()
     layOut(animated: false)
+    measureKeyboard()
   }
 
   private func layOut(animated: Bool) {

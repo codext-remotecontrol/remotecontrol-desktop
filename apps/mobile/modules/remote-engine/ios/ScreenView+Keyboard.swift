@@ -5,17 +5,14 @@ import UIKit
 extension ScreenView {
   func setUpKeyboard() {
     typing.typed = { [weak self] in self?.type($0) }
-    typing.backspaced = { [weak self] in self?.backspace($0) }
+    typing.backspaced = { [weak self] in self?.backspace($0, replacing: $1) }
     typing.lost = { [weak self] in self?.keyboardLost() }
     typing.pressesChanged = { [weak self] presses, down in
       guard let self else { return false }
       return down ? self.keys.began(presses) : self.keys.ended(presses)
     }
-    let center = NotificationCenter.default
-    center.addObserver(
-      self, selector: #selector(keyboardShown), name: UIResponder.keyboardWillShowNotification, object: nil)
-    center.addObserver(
-      self, selector: #selector(keyboardHidden), name: UIResponder.keyboardDidHideNotification, object: nil)
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(keyboardMoved), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
   }
 
   // MARK: Focus
@@ -55,6 +52,8 @@ extension ScreenView {
   }
 
   private func takeFreeFocus() {
+    // Behind an open sheet nobody would see where the keys go; iOS gives the focus back when it closes.
+    guard window?.rootViewController?.presentedViewController == nil else { return }
     if UIResponder.first == nil { becomeFirstResponder() }
   }
 
@@ -72,21 +71,28 @@ extension ScreenView {
     session?.releaseAll()
   }
 
-  @objc private func keyboardShown(_: Notification) {
-    keyboardVisible = true
+  /// The only message that a floating keyboard sends, too. What a real keyboard leaves on the screen is a flat bar.
+  @objc private func keyboardMoved(_ n: Notification) {
+    let frame = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect ?? .zero
+    keyboardFrame = frame.intersection(window?.screen.bounds ?? .zero).height > 100 ? frame : .null
+    measureKeyboard()
+    if keyboardFrame.isNull { checkKeyboard(after: 0.5) }
   }
 
-  @objc private func keyboardHidden(_ n: Notification) {
-    keyboardVisible = false
-    // A floating keyboard reports an empty frame; it is still there.
-    let frame = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect ?? .zero
-    if frame.height > 0 { checkKeyboard(after: 0.3) }
+  /// In a window that is smaller than the screen, a part of the keyboard or all of it lies beside the window.
+  func measureKeyboard() {
+    guard !keyboardFrame.isNull, let window else { return }
+    let inside = window.bounds.intersection(window.convert(keyboardFrame, from: window.screen.coordinateSpace)).height
+    let outside = (keyboardFrame.height - inside).rounded()
+    guard outside != keyboardOutside else { return }
+    keyboardOutside = outside
+    onKeyboardOutside(["height": outside])
   }
 
   /// Without a keyboard on the screen, somebody closed it or a hardware keyboard replaced it.
   private func checkKeyboard(after seconds: TimeInterval) {
     DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
-      guard let self, self.wantsKeyboard, self.typing.isFirstResponder, !self.keyboardVisible,
+      guard let self, self.wantsKeyboard, self.typing.isFirstResponder, self.keyboardFrame.isNull,
         UIApplication.shared.applicationState == .active
       else { return }
       self.typing.close()
@@ -97,18 +103,22 @@ extension ScreenView {
 
   // MARK: Typing
 
+  /// Modifiers are for one key: of a whole word at once only the first letter is a shortcut.
   private func type(_ text: String) {
-    if modifiers.isEmpty {
+    guard !modifiers.isEmpty else {
       session?.text(text)
-    } else {
-      session?.shortcut(text, modifiers)
-      modifiersUsedByKey()
+      return
     }
+    session?.shortcut(String(text.prefix(1)), modifiers)
+    let rest = String(text.dropFirst())
+    if !rest.isEmpty { session?.text(rest) }
+    modifiersUsedByKey()
   }
 
-  private func backspace(_ count: Int) {
-    for _ in 0..<count { session?.tapKey("Backspace", modifiers) }
-    if !modifiers.isEmpty { modifiersUsedByKey() }
+  private func backspace(_ count: Int, replacing: Bool) {
+    let used = replacing ? [] : modifiers
+    for i in 0..<count { session?.tapKey("Backspace", i == 0 ? used : []) }
+    if !used.isEmpty { modifiersUsedByKey() }
   }
 
   private func modifiersUsedByKey() {
