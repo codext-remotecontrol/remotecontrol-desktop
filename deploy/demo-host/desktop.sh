@@ -3,7 +3,7 @@
 umask 007 # rc-cli moves files here through the group
 export XDG_CURRENT_DESKTOP=XFCE XDG_CONFIG_DIRS=/etc/xdg GSETTINGS_BACKEND=keyfile NO_AT_BRIDGE=1 GTK_A11Y=none \
   GSK_RENDERER=cairo SAL_USE_VCLPLUGIN=gtk3
-cd ~
+cd ~ || exit
 
 keep() { while :; do "$@"; sleep 1; done & }
 

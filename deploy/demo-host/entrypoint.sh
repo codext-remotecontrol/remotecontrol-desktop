@@ -37,7 +37,6 @@ stop_all() {
     as "$user" ipcrm --all 2>/dev/null || true
   done
   wait "$xvfb" "$desktop" "$rc" 2>/dev/null || true
-  rm -f "$STATE"/session-* "$STATE/ended"
 }
 
 start_desktop() {
@@ -64,6 +63,7 @@ start_desktop() {
 }
 
 start_rc() {
+  rm -f "$STATE/registered" "$STATE/used"
   [[ ! -f $IDENTITY ]] || install -m 600 -o rc -g rc "$IDENTITY" /run/rc/identity.json
   # The password goes through a file descriptor: command lines are visible to every user.
   as rc bash -c 'umask 007; RC_PASSWORD=$(cat <&3) exec "$@" 3<&-' - \
@@ -76,19 +76,24 @@ start_rc() {
     install -m 600 /run/rc/identity.json "$IDENTITY.tmp" && mv "$IDENTITY.tmp" "$IDENTITY"
     log "new id saved"
   fi
-  rm -f /run/rc/identity.json "$STATE/registered"
+  rm -f /run/rc/identity.json
 }
 
-# Follows rc-cli's output: who is connected. Its one-time password and viewer names stay out of the log.
+# Follows rc-cli's output. Viewers can put text into it (names, chat), so nothing here is trusted beyond "somebody was
+# here"; names and the one-time password stay out of the log.
 watch_rc() {
   while read -r line; do
     case $line in
       "relay: Online"*) touch "$STATE/registered" && log "relay online" ;;
-      "relay: "*) log "$line" ;;
-      "session "*" started: "*) set -- $line && touch "$STATE/session-$2" && log "session started" ;;
-      "session "*" ended: "*) set -- $line && rm -f "$STATE/session-$2" && touch "$STATE/ended" && log "session ended" ;;
+      "session "*" started: "*) touch "$STATE/used" && log "session started" ;;
+      "session "*" ended: "*) touch "$STATE/used" && log "session ended" ;;
     esac
   done
+}
+
+# Is a viewer connected? Then rc-cli has more than its one connection to the relay.
+connected() {
+  (($(awk -v uid="$(id -u rc)" '$4 == "01" && $8 == uid' /proc/net/tcp | wc -l) > 1))
 }
 
 age() { echo $(($(date +%s) - $(stat -c %Y "$1" 2>/dev/null || echo 0))); }
@@ -107,8 +112,8 @@ reset_reason() {
   running "$desktop" || { echo "desktop ended" && return; }
   running "$rc" || { echo "rc-cli ended" && return; }
   (($(age "$STATE/started") < 300 || $(age "$STATE/online") < 300)) || { echo "offline for 5 minutes" && return; }
-  compgen -G "$STATE/session-*" >/dev/null && return
-  [[ ! -f $STATE/ended ]] || (($(age "$STATE/ended") < 1800)) || { echo "30 minutes after the last session" && return; }
+  connected && touch "$STATE/used" && return
+  [[ ! -f $STATE/used ]] || (($(age "$STATE/used") < 1800)) || { echo "30 minutes after the last session" && return; }
   [[ $(date -u +%H) != 03 ]] || (($(age "$STATE/started") < 3600)) || echo "nightly reset"
 }
 
