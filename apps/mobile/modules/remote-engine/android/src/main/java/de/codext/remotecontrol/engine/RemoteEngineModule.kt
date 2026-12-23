@@ -87,15 +87,16 @@ class RemoteEngineModule : Module() {
     Function("acceptHostKey") { session: String -> Sessions[session]?.acceptHostKey() }
     Function("offeredFingerprint") { session: String -> Sessions[session]?.offeredFingerprint() }
 
-    Function("text") { session: String, text: String -> Sessions[session]?.text(text) }
-    Function("tapKey") { session: String, modifiers: Int, code: String -> Sessions[session]?.tapKey(modifiers, code) }
-    Function("keyDown") { session: String, code: String -> Sessions[session]?.key(code, true) }
+    Function("text") { session: String, text: String -> forKeyBar(session)?.text(text) }
+    Function("tapKey") { session: String, modifiers: Int, code: String -> forKeyBar(session)?.tapKey(modifiers, code) }
+    Function("keyDown") { session: String, code: String -> forKeyBar(session)?.key(code, true) }
     Function("keyUp") { session: String, code: String -> Sessions[session]?.key(code, false) }
 
     AsyncFunction("sendClipboard") { session: String, options: Map<String, Any?>, promise: Promise ->
-      val open = Sessions[session] ?: return@AsyncFunction promise.resolve("empty")
+      val paste = options["paste"] == true
+      val open = (if (paste) forKeyBar(session) else Sessions[session]) ?: return@AsyncFunction promise.resolve("empty")
       promise.answerFromThread("rc-clipboard") {
-        open.sendClipboard(options["paste"] == true) ?: throw EngineException("The clipboard was not sent")
+        open.sendClipboard(paste) ?: throw EngineException("The clipboard was not sent")
       }
     }
     AsyncFunction("saveToDownloads") { uri: String, mimeType: String?, promise: Promise ->
@@ -159,6 +160,8 @@ class RemoteEngineModule : Module() {
       OnViewDestroys { view: QrScannerView -> view.destroy() }
     }
   }
+
+  private fun forKeyBar(id: String) = Sessions[id]?.also { it.screen?.onKeyBar() }
 
   /** On the main thread, which the events of the activity don't always come on. */
   private fun onActivity(block: (Activity) -> Unit) {

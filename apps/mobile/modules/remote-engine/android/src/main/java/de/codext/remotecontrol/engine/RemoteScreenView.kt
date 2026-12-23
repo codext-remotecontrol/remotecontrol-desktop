@@ -46,7 +46,7 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
   private val surface = SurfaceView(context)
   private val pointerView = PointerView(context)
   private val pointer = Pointer(pointerView, settings)
-  private val input = InputSender(this) { onModifiersUsed(Unit) }
+  private val input = InputSender(this, { onModifiersUsed(Unit) }, ::endWord)
   private val keyboard = SoftKeyboard(this, input) { onKeyboardClosed(Unit) }
   private val picture = Picture(surface, pointer, { keyboard.wanted }, ::zoomChanged)
   private val mouse = MouseInput(picture, pointer, input, settings)
@@ -138,6 +138,10 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
     cancel.recycle()
   }
 
+  private fun endWord() {
+    keyboard.endWord()
+  }
+
   fun setModifiers(bits: Int) {
     input.modifiers = bits
   }
@@ -211,6 +215,9 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
 
   /** Before the on-screen keyboard, which would compose words from what a real one types. */
   override fun dispatchKeyEventPreIme(event: KeyEvent): Boolean {
+    // Android turns these buttons of a mouse into keys as well; here they are clicks, see MouseInput.
+    val extraButton = event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_FORWARD
+    if (extraButton && inputEnabled && event.isFromSource(InputDevice.SOURCE_MOUSE)) return true
     val code = domCode(event)?.takeIf { inputEnabled } ?: return super.dispatchKeyEventPreIme(event)
     input.key(code, event.action == KeyEvent.ACTION_DOWN)
     return true
@@ -224,9 +231,6 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
         parent?.requestDisallowInterceptTouchEvent(true)
         NativeGestureUtil.notifyNativeGestureStarted(this, event)
         // Every report of the touch screen at once instead of all of them with the next display frame.
-    // Android turns these buttons of a mouse into keys as well; here they are clicks, see MouseInput.
-    val extraButton = event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_FORWARD
-    if (extraButton && inputEnabled && event.isFromSource(InputDevice.SOURCE_MOUSE)) return true
         requestUnbufferedDispatch(event)
         interaction(true)
       }
@@ -366,6 +370,10 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
     override fun snapshot(maxWidth: Int, png: Boolean, done: (String?) -> Unit) =
       this@RemoteScreenView.snapshot(maxWidth, png, done)
 
+    override fun onKeyBar() {
+      post(::endWord)
+    }
+
     override fun keepPicture() = copyPicture(STILL_WIDTH) {}
 
     override fun onStatus(connected: Boolean) {
@@ -391,10 +399,10 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
   }
 
   private companion object {
+    const val FOCUS_TRIES = 20
+    const val FOCUS_RETRY_MS = 50L
     const val IDLE_MS = 300L
     const val ZOOM_REPORT_MS = 100L
     const val STILL_WIDTH = 1280
   }
 }
-    const val FOCUS_TRIES = 20
-    const val FOCUS_RETRY_MS = 50L

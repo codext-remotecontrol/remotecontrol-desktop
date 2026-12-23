@@ -20,6 +20,7 @@ internal class SoftKeyboard(private val view: View, private val input: InputSend
   var wanted = false
     private set
   private var seen = false
+  private var connection: Connection? = null
   private val giveUp = Runnable { if (!seen) closed() }
 
   fun setWanted(on: Boolean) {
@@ -64,6 +65,11 @@ internal class SoftKeyboard(private val view: View, private val input: InputSend
     onClosed()
   }
 
+  /** Something else than typing may have moved the cursor on the computer: a correction would delete other text there. */
+  fun endWord() {
+    connection?.endWord()
+  }
+
   fun connect(info: EditorInfo): InputConnection? {
     if (!wanted) return null
     info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -74,7 +80,7 @@ internal class SoftKeyboard(private val view: View, private val input: InputSend
       EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
     info.initialSelStart = 0
     info.initialSelEnd = 0
-    return Connection()
+    return Connection().also { connection = it }
   }
 
   private fun usesGoogleKeyboard() =
@@ -157,11 +163,14 @@ internal class SoftKeyboard(private val view: View, private val input: InputSend
         while (ends.next() != BreakIterator.DONE) input.tapKey("Backspace", withModifiers = false)
       }
       composing = text
-      if (input.text(text.substring(kept))) {
-        // The computer got a shortcut instead of a letter, so there is no word to go on with.
-        endComposing()
-        manager.restartInput(view)
-      }
+      // The computer got a shortcut instead of a letter, so there is no word to go on with.
+      if (input.text(text.substring(kept))) endWord()
+    }
+
+    fun endWord() {
+      if (composing.isEmpty()) return
+      endComposing()
+      manager.restartInput(view)
     }
 
     private fun endComposing() {
@@ -181,6 +190,6 @@ internal class SoftKeyboard(private val view: View, private val input: InputSend
   }
 
   private companion object {
-    const val APPEAR_MS = 1500L
+    const val APPEAR_MS = 4000L
   }
 }

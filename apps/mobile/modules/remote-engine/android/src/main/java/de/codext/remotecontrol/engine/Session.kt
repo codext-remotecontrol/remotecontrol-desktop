@@ -20,6 +20,9 @@ internal interface SessionScreen {
   fun onCursor()
   fun onStatus(connected: Boolean)
 
+  /** A key was sent past this screen. */
+  fun onKeyBar()
+
   /** On the main thread, before the app goes away: the surface with the picture won't survive that. */
   fun keepPicture()
 

@@ -18,7 +18,11 @@ private val MODIFIERS = listOf(1 to "ControlLeft", 2 to "AltLeft", 4 to "ShiftLe
  * Sends input in order. The first motion after a pause leaves at once, further ones at most every [INTERVAL_MS];
  * everything else goes out immediately, after the motion before it.
  */
-internal class InputSender(private val view: View, private val onModifiersUsed: () -> Unit) {
+internal class InputSender(
+  private val view: View,
+  private val onModifiersUsed: () -> Unit,
+  private val onClickOrKey: () -> Unit,
+) {
   var session: Session? = null
 
   /** Held in the key bar for the next click or character. */
@@ -78,6 +82,7 @@ internal class InputSender(private val view: View, private val onModifiersUsed: 
   fun button(button: Int, down: Boolean) {
     val bit = 1 shl button
     if ((buttons and bit != 0) == down) return
+    if (down) onClickOrKey()
     flush()
     if (down) {
       if (buttons == 0 && modifiers != 0) {
@@ -104,6 +109,7 @@ internal class InputSender(private val view: View, private val onModifiersUsed: 
 
   /** A key of a real keyboard. */
   fun key(code: String, down: Boolean) {
+    if (down) onClickOrKey()
     flush()
     if (!down) {
       if (keys.remove(code)) session?.key(code, false)
