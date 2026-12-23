@@ -5,12 +5,12 @@ store screenshots. Debian, Xvfb 1920x1200, XFCE parts, a few offline apps. It on
 
 **Run**, from the repository root: `RC_PASSWORD=... docker compose --project-directory . -f deploy/demo-host/docker-compose.yml up -d --build`.
 In Coolify it is a Docker Compose resource: base directory `/`, compose file `/deploy/demo-host/docker-compose.yml`, one
-runtime variable `RC_PASSWORD`. To redeploy press Deploy there (or push, when auto deploy is on).
+runtime variable `RC_PASSWORD`. A push deploys nothing; press Redeploy there.
 
 **Id**: made on the first start and kept with its key in the volume `identity`. Delete the volume and the id changes.
 Read it with `docker exec <container> cat /data/identity.json` (this also shows the key).
 
-**Lockdown**: three users in one container without capabilities to spare, read-only except for tmpfs.
+**Lockdown**: three users in one container, read-only except for tmpfs.
 
 * `demo` runs the desktop: no network at all (nftables, loopback included), no capabilities, no setuid programs,
   nothing executable in its home folder, limits on processes and memory.

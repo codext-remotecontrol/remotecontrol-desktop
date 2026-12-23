@@ -8,7 +8,7 @@ services:
     hostname: demo-computer
     restart: always
     environment:
-      RC_PASSWORD: ${RC_PASSWORD:?}
+      RC_PASSWORD: ${RC_PASSWORD} # the entrypoint refuses to start without it
     volumes:
       - identity:/data # id and key: keep it, or the id changes
     read_only: true
