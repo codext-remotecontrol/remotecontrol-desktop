@@ -57,7 +57,7 @@ the comparison.
 | Remote sound | yes [[22]][s22] | yes [[32]][s32] | yes [[6]][s6] | partial (macOS hosts only; tested: `audio.rs audio_only_when_enabled_and_permitted`, `captures_system_audio_when_permitted`) |
 | Quality and speed settings | yes [[22]][s22] | yes [[33]][s33] | yes [[6]][s6] | yes (Speed, Balanced, Quality; tested: `video_input.rs video_flows_and_displays_switch`) |
 | View only | yes [[34]][s34] | yes [[31]][s31] | yes [[6]][s6] | yes (tested: `video_input.rs input_needs_control_and_permissions_change_live`) |
-| Ctrl+Alt+Del | yes [[22]][s22] | yes [[26]][s26] | yes, Windows service [[35]][s35] | yes, with "Available before login" on (new in 2.1.0; Windows accepts it only from a system service; tested on a real lock screen: `scripts/service/windows.ps1`) |
+| Ctrl+Alt+Del | yes [[22]][s22] | yes [[26]][s26] | yes, Windows service [[35]][s35] | partial: at the sign-in and lock screen, with "Available before login" on (new in 2.1.0; tested on a real lock screen: `scripts/service/windows.ps1`); not on the unlocked desktop |
 | Send key combinations | yes [[22]][s22] | yes [[9]][s9] | ? | yes (keyboard menu per host OS (Cmd+Tab, Alt+Tab, Win+L, ...), sent as ordinary key events (`InputController.sendCombo`); tested: `input.test.ts`, `video_input.rs input_needs_control_and_permissions_change_live`) |
 | Privacy screen (black screen on the host) | paid [[36]][s36] | yes [[37]][s37] | yes, Windows; macOS initial [[38]][s38] [[39]][s39] | no (skipped) |
 | Block the host's mouse and keyboard | yes [[22]][s22] | yes [[31]][s31] | partial, Windows [[6]][s6] | no (skipped) |
