@@ -16,6 +16,7 @@ const config: ExpoConfig = {
     buildNumber: '1',
     supportsTablet: true,
     requireFullScreen: false,
+    associatedDomains: ['applinks:codext.de'],
     infoPlist: {
       CADisableMinimumFrameDurationOnPhone: true,
       ITSAppUsesNonExemptEncryption: false,
@@ -38,6 +39,14 @@ const config: ExpoConfig = {
       backgroundColor: blue,
     },
     predictiveBackGestureEnabled: false,
+    intentFilters: [
+      {
+        action: 'VIEW',
+        autoVerify: true,
+        data: [{ scheme: 'https', host: 'codext.de', path: '/remotecontrol/connect' }],
+        category: ['BROWSABLE', 'DEFAULT'],
+      },
+    ],
     blockedPermissions: [
       'android.permission.RECORD_AUDIO',
       'android.permission.READ_EXTERNAL_STORAGE',
@@ -69,6 +78,7 @@ const config: ExpoConfig = {
     'expo-sharing',
     'expo-status-bar',
     'expo-web-browser',
+    './plugins/with-release-signing',
   ],
   experiments: { typedRoutes: true, reactCompiler: true },
 }
