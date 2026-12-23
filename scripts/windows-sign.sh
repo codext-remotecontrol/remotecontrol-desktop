@@ -54,6 +54,15 @@ export WINDOWS_SIGNING_TOKEN
 endpoint="${WINDOWS_SIGNING_ENDPOINT#https://}"
 endpoint="${endpoint%%/*}"
 echo "Signing ${files[*]}"
-MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "${jsign[@]}" --storetype TRUSTEDSIGNING --keystore "$endpoint" \
-  --storepass env:WINDOWS_SIGNING_TOKEN --alias "$WINDOWS_SIGNING_ACCOUNT/$WINDOWS_SIGNING_PROFILE" \
-  --tsaurl http://timestamp.acs.microsoft.com --tsmode RFC3161 --tsretries 5 --replace "${files[@]}"
+sign() {
+  MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "${jsign[@]}" --storetype TRUSTEDSIGNING --keystore "$endpoint" \
+    --storepass env:WINDOWS_SIGNING_TOKEN --alias "$WINDOWS_SIGNING_ACCOUNT/$WINDOWS_SIGNING_PROFILE" \
+    --tsaurl http://timestamp.acs.microsoft.com --tsmode RFC3161 --tsretries 5 --replace "${files[@]}"
+}
+# A release signs dozens of files, and one request that Azure drops would fail all of it.
+for wait in ${WINDOWS_SIGNING_WAITS:-5 20 60}; do
+  if sign; then exit 0; fi
+  echo "::warning::signing failed, trying again in $wait s"
+  sleep "$wait"
+done
+sign
