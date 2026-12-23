@@ -1178,6 +1178,8 @@ export class MockBackend {
       }
       case 'open_permission_settings':
         return null
+      case 'qr_code':
+        return secondFactorQr
       case 'copy_text':
         await navigator.clipboard?.writeText(String(a.text)).catch(() => {})
         return null

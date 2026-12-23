@@ -112,6 +112,7 @@ export const api = {
     call<void>('host_session_update', { sessionId, permissions }),
   hostSessionDisconnect: (sessionId: string) => call<void>('host_session_disconnect', { sessionId }),
   hostChat: (sessionId: string, text: string) => call<void>('host_chat', { sessionId, text }),
+  qrCode: (text: string) => call<string>('qr_code', { text }),
   secondFactorSetup: () => call<SecondFactorSetup>('second_factor_setup'),
   secondFactorEnable: (code: string) => call<void>('second_factor_enable', { code }),
   secondFactorDisable: () => call<void>('second_factor_disable'),

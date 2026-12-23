@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Eye, EyeOff, RefreshCw } from 'lucide-react'
+import { Eye, EyeOff, RefreshCw, Smartphone } from 'lucide-react'
 import { motion } from 'motion/react'
 import { CopyIconButton, IconButton, StatusDot, type DotTone } from '@/components/common'
 import { toast } from '@/components/toast'
@@ -8,6 +8,7 @@ import { formatId } from '@/lib/id'
 import { useApp, useT, type TFn } from '@/lib/store'
 import type { AppState, Settings } from '@/lib/types'
 import { cn } from '@/lib/utils'
+import { PhoneDialog } from './PhoneDialog'
 
 function relayLabel(state: AppState, t: TFn): { tone: DotTone; label: string; detail?: string } {
   const r = state.relay
@@ -40,6 +41,7 @@ export function ThisComputer({ showHint = true }: { showHint?: boolean }) {
   const settings = useApp((s) => s.settings)
   const [revealed, setRevealed] = useState(() => localStorage.getItem('rc.revealOtp') === '1')
   const [spin, setSpin] = useState(0)
+  const [phoneOpen, setPhoneOpen] = useState(false)
 
   if (!state) return <ThisComputerSkeleton />
 
@@ -78,7 +80,14 @@ export function ThisComputer({ showHint = true }: { showHint?: boolean }) {
             >
               {formatId(state.deviceId)}
             </div>
-            <CopyIconButton text={state.deviceId} label={t('main.copyId')} copiedMessage={t('main.idCopied')} />
+            <div className="-mr-1 flex items-center">
+              {!off && (
+                <IconButton label={t('main.phone')} onClick={() => setPhoneOpen(true)}>
+                  <Smartphone />
+                </IconButton>
+              )}
+              <CopyIconButton text={state.deviceId} label={t('main.copyId')} copiedMessage={t('main.idCopied')} />
+            </div>
           </div>
         </div>
         <div className="mx-4 h-px bg-separator" />
@@ -139,6 +148,7 @@ export function ThisComputer({ showHint = true }: { showHint?: boolean }) {
           {settings?.directConnections && !off ? ` ${t('main.directOn')}` : ''}
         </p>
       )}
+      <PhoneDialog open={phoneOpen} onOpenChange={setPhoneOpen} />
     </section>
   )
 }
