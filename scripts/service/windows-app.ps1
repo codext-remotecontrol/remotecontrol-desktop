@@ -19,10 +19,10 @@ function App($command, $arguments = @{}) {
   $never = [Threading.CancellationToken]::None
   try {
     $socket.ConnectAsync($page.webSocketDebuggerUrl, $never).Wait()
-    $socket.SendAsync([Text.Encoding]::UTF8.GetBytes($request), 'Text', $true, $never).Wait()
+    $socket.SendAsync([ArraySegment[byte]]::new([Text.Encoding]::UTF8.GetBytes($request)), 'Text', $true, $never).Wait()
     $buffer = [byte[]]::new(65536); $answer = [IO.MemoryStream]::new()
     do {
-      $part = $socket.ReceiveAsync($buffer, $never).Result
+      $part = $socket.ReceiveAsync([ArraySegment[byte]]::new($buffer), $never).Result
       $answer.Write($buffer, 0, $part.Count)
     } until ($part.EndOfMessage)
   } finally { $socket.Dispose() }
@@ -30,7 +30,7 @@ function App($command, $arguments = @{}) {
   if ($result.error) { throw "the app: $command`: $($result.error | ConvertTo-Json -Compress)" }
   $result.value
 }
-function App-State { try { App 'app_state' } catch { } }
+function App-State { try { App 'app_state' } catch { $script:trouble = $_ } }
 
 # A viewer; its result, with its last picture in $Out\<name>.png.
 function View($name, [string[]]$more, $key = $password) {
@@ -145,5 +145,7 @@ try {
   Show-State $_
   Get-Content "$Out\app.log" -Tail 40 -ErrorAction Ignore | Write-Host
   App-State | ConvertTo-Json -Depth 5 | Write-Host
+  Write-Host "$trouble"
+  Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Select-Object -First 1 -ExpandProperty CommandLine | Write-Host
   exit 1
 }
