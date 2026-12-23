@@ -85,12 +85,14 @@
     "linux": {
       "deb": {
         "depends": ["libayatana-appindicator3-1"],
-        "recommends": ["xdg-desktop-portal", "pipewire"],
-        "section": "net"
+        "recommends": ["xdg-desktop-portal", "pipewire", "pkexec | policykit-1"],
+        "section": "net",
+        "preRemoveScript": "linux/preremove.sh"
       },
       "rpm": {
         "depends": ["libayatana-appindicator-gtk3"],
-        "recommends": ["xdg-desktop-portal", "pipewire"]
+        "recommends": ["xdg-desktop-portal", "pipewire", "/usr/bin/pkexec"],
+        "preRemoveScript": "linux/preremove.sh"
       },
       "appimage": {
         "bundleMediaFramework": false
