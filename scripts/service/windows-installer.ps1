@@ -30,5 +30,9 @@ Assert 'service installed' ((Service).Status -eq 'Running')
 Assert 'an update leaves the service alone' ((Uninstall '/UPDATE') -eq 0 -and (Service).Status -eq 'Running')
 
 Install
+Copy-Item C:\Windows\System32\whoami.exe "$app\remotecontrol.exe" -Force
+Assert 'the app stays when removing the service fails' ((Uninstall '') -ne 0 -and (Test-Path "$app\remotecontrol.exe") -and (Service))
+
+Install
 Assert 'uninstalling removes the service' ((Uninstall '') -eq 0 -and -not (Service) -and -not (Test-Path $base))
 Assert 'and the app' (-not (Test-Path "$app\remotecontrol.exe"))

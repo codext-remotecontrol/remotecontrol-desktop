@@ -58,7 +58,7 @@ function Screenshot($file) {
   Start-Sleep -Milliseconds 300
   Add-Type -AssemblyName System.Drawing.Common
   $image = [Drawing.Bitmap]::new("$state\screenshot.bmp")
-  $image.Save("$Out\$file.png")
+  $image.Save("$Out\$file.png", [Drawing.Imaging.ImageFormat]::Png)
   $colors = for ($y = 0; $y -lt $image.Height; $y += 8) { for ($x = 0; $x -lt $image.Width; $x += 8) { $image.GetPixel($x, $y).ToArgb() } }
   $image.Dispose()
   Remove-Item "$state\screenshot.bmp"
@@ -147,7 +147,7 @@ try {
   $after = Screenshot 'locked-after-ctrl-alt-del'
   $changed = 0
   for ($i = 0; $i -lt $before.Count; $i++) { if ($before[$i] -ne $after[$i]) { $changed++ } }
-  Write-Host ("  {0:p1} of the screen changed" -f ($changed / $before.Count))
+  Assert ("the lock screen asks for the password, {0:p0} of the picture changed" -f ($changed / $before.Count)) ($changed -gt $before.Count / 2)
 
   Step 'A host that crashes starts again'
   $old = (Hosts).ProcessId
@@ -203,6 +203,8 @@ try {
 
   Step 'Switching users: a sign-in screen in another session'
   $mine = (Get-Process -Id $PID).SessionId
+  # Or Windows signs in again at once.
+  Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' AutoAdminLogon '0'
   tsdiscon $mine
   Until 'another session on the console' 20 { $c = Console; $c -ne $mine -and $c -ne [uint32]::MaxValue } | Out-Null
   $r = Until 'host at the sign-in screen' 20 { $r = Report; if ($r.session -eq (Console)) { $r } }
