@@ -128,13 +128,15 @@ export async function keepLastPicture(): Promise<void> {
 }
 
 function endSession(): void {
-  const { deviceId, everConnected, host } = state()
+  const { deviceId, everConnected, host, recording } = state()
   if (everConnected && host?.authMode === 'one-time-password' && settings().passwordHint === null) {
     changeSettings({ passwordHint: deviceId })
   }
   close()
   attempt = { password: undefined, remember: true }
   useSession.setState(IDLE, true)
+  // Nobody asked for a share sheet, so only say where the recording is.
+  if (recording && Platform.OS === 'ios') toast(t('toast.recordingKept'))
   // By then the engine has completed a recording that was still running.
   setTimeout(() => void saveLeftovers(), SWEEP_AFTER_MS)
 }

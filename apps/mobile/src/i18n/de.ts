@@ -177,6 +177,7 @@ export const de: Record<MessageKey, string> = {
   'toast.lockFailed': '{name} konnte nicht gesperrt werden',
   'toast.restartFailed': '{name} konnte nicht neu gestartet werden',
   'toast.recordingFailed': 'Die Aufnahme wurde beendet',
+  'toast.recordingKept': 'Die Aufnahme liegt in der App „Dateien“',
   'toast.noPicture': 'Es gibt noch kein Bild',
   'toast.copied': 'Kopiert',
   'toast.saved': 'In Downloads gespeichert',

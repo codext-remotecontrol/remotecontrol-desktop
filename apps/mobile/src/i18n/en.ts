@@ -173,6 +173,7 @@ export const en = {
   'toast.lockFailed': '{name} could not be locked',
   'toast.restartFailed': '{name} could not be restarted',
   'toast.recordingFailed': 'The recording stopped',
+  'toast.recordingKept': 'The recording is in the Files app',
   'toast.noPicture': 'There is no picture yet',
   'toast.copied': 'Copied',
   'toast.saved': 'Saved to Downloads',
