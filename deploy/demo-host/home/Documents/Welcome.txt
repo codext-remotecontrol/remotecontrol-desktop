@@ -1,0 +1,17 @@
+Welcome!
+
+This is a demo computer for app review.
+Everything on it is made up, so feel free to try anything.
+
+Some ideas
+
+  •  Open an app from the bar at the bottom.
+  •  Type a few words right here.
+  •  Copy a line here and paste it on your phone.
+  •  Download a picture, or send a file to the Downloads folder.
+
+Good to know
+
+  •  There is no internet connection and no sound.
+  •  Nothing is kept: 30 minutes after the last visitor leaves,
+      and every night, the computer starts fresh.

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-terminal" version="1.0">
+  <property name="misc-menubar-default" type="bool" value="false"/>
+  <property name="misc-default-geometry" type="string" value="80x22"/>
+  <property name="font-use-system" type="bool" value="true"/>
+  <property name="color-foreground" type="string" value="#e6edf3"/>
+  <property name="color-background" type="string" value="#1f2937"/>
+  <property name="scrolling-bar" type="string" value="TERMINAL_SCROLLBAR_NONE"/>
+</channel>
