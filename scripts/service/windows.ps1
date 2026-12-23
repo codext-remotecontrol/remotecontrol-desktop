@@ -241,6 +241,22 @@ try {
   Restart-Service $name
   Until 'the host reads the settings of the ordinary user' 15 { (Report).device -eq '123456789' } | Out-Null
 
+  Step 'Install again, for the same user'
+  function Again {
+    $run = Start-Process $Probe -ArgumentList '--service-install', $user.SID.Value -Wait -PassThru
+    Assert 'installs' ($run.ExitCode -eq 0)
+  }
+  Again
+  Until 'the host still has the settings' 15 { (Report).device -eq '123456789' } | Out-Null
+  # The user can turn an empty folder of theirs into a link.
+  New-Item -ItemType Directory "$public\victim" | Out-Null
+  $rights = (Get-Acl "$public\victim").Sddl
+  Remove-Item "$base\inbox" -Recurse
+  New-Item -ItemType Junction "$base\inbox" -Target "$public\victim" | Out-Null
+  Again
+  Assert 'a linked inbox is replaced' (-not (Get-Item "$base\inbox").LinkType)
+  Assert 'what it led to is untouched' ((Get-Acl "$public\victim").Sddl -eq $rights)
+
   Step 'Uninstall'
   & $Probe uninstall
   Assert 'uninstalls' ($LASTEXITCODE -eq 0)
@@ -253,12 +269,13 @@ try {
   Assert 'twice does no harm' ($LASTEXITCODE -eq 0)
 
   Step 'Failures tell why'
-  Set-Content $base 'in the way'
+  New-Item -ItemType Directory $base | Out-Null
+  Set-Content $state 'in the way'
   $said = & $Probe install
-  Remove-Item $base
-  Write-Host "  $said"
-  Assert 'install fails' ($LASTEXITCODE -ne 0)
+  Assert "install fails: $said" ($LASTEXITCODE -ne 0 -and $said -match 'RemoteControl Service.*state: ')
+  Remove-Item $base -Recurse
   Write-Host "`nall passed"
+  exit 0
 } catch {
   Write-Host "::error::$_"
   Write-Host $_.ScriptStackTrace
