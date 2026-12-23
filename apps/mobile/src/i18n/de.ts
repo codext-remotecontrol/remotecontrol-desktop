@@ -60,6 +60,8 @@ export const de: Record<MessageKey, string> = {
   'connect.remember': 'Passwort merken',
   'connect.scan': 'Code scannen',
   'connect.via': 'über {relay}',
+  'connect.otherServer': '{name} über einen anderen Server erreichen?',
+  'connect.otherServerText': 'Dieser Code nutzt {relay}. Verbinden Sie sich nur, wenn Sie diesen Server kennen.',
   'connect.leadingZero': 'IDs beginnen nie mit 0.',
 
   'scan.title': 'Code scannen',

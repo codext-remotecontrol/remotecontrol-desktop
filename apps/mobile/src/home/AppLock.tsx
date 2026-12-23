@@ -3,7 +3,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState, Platform, StyleSheet, View } from 'react-native'
 import { FullWindowOverlay } from 'react-native-screens'
 
+import { RemoteEngine } from '@/engine'
 import { t } from '@/i18n'
+import { useLock } from '@/state/lock'
 import { useSettings } from '@/state/settings'
 import { Button } from '@/ui/Button'
 import { Icon } from '@/ui/Icon'
@@ -13,7 +15,7 @@ import { useColors } from '@/ui/theme'
 /** Covers the app until the owner unlocks it, and its picture in the app switcher. */
 export function AppLock() {
   const enabled = useSettings((s) => s.appLock)
-  const [locked, setLocked] = useState(enabled)
+  const locked = useLock((s) => s.locked)
   const [covered, setCovered] = useState(false)
   const [failed, setFailed] = useState(false)
   const asking = useRef(false)
@@ -24,17 +26,21 @@ export function AppLock() {
     setFailed(false)
     const result = await authenticateAsync({ promptMessage: t('lock.prompt'), cancelLabel: t('common.cancel') })
     asking.current = false
-    if (result.success) setLocked(false)
+    if (result.success) useLock.setState({ locked: false })
     else setFailed(true)
   }, [])
 
   useEffect(() => {
-    if (!enabled) return
+    RemoteEngine.setPrivate?.(enabled)
+    if (!enabled) {
+      useLock.setState({ locked: false })
+      return
+    }
     const subscription = AppState.addEventListener('change', (state) => {
       // The Face ID prompt itself makes the app inactive.
       if (asking.current) return
       setCovered(state !== 'active')
-      if (state === 'background') setLocked(true)
+      if (state === 'background') useLock.setState({ locked: true })
     })
     return () => subscription.remove()
   }, [enabled])

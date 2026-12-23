@@ -35,7 +35,9 @@ export default function Scan() {
     if (!target) return
     done.current = true
     success()
-    openSession(target)
+    openSession(target, true, () => {
+      done.current = false
+    })
   }
 
   const denied = permission && !permission.granted && !permission.canAskAgain

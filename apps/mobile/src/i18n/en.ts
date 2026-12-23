@@ -57,6 +57,8 @@ export const en = {
   'connect.remember': 'Remember password',
   'connect.scan': 'Scan code',
   'connect.via': 'via {relay}',
+  'connect.otherServer': 'Reach {name} through another server?',
+  'connect.otherServerText': 'This code uses {relay}. Only connect if you know this server.',
   'connect.leadingZero': 'IDs never start with 0.',
 
   'scan.title': 'Scan code',
