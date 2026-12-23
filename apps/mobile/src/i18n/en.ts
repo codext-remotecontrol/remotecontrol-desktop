@@ -111,6 +111,8 @@ export const en = {
   'closed.version.body': '{name} runs a version of RemoteControl that does not work with this one. Update both.',
   'closed.busy.title': 'Too many attempts',
   'closed.busy.body': 'Try again in a minute.',
+  'closed.nobody-there.title': 'Nobody is logged in there',
+  'closed.nobody-there.body': 'Connect to {name} once while someone is logged in and can allow this device.',
   'closed.network.title': 'Connection lost',
   'closed.network.body': 'Check your internet connection and reconnect.',
   'closed.peer-left.title': 'Session ended',
@@ -149,6 +151,7 @@ export const en = {
   'more.restart': 'Restart…',
   'more.cad': 'Ctrl+Alt+Del',
   'more.fps': '{n} fps',
+  'more.loginScreen': 'Files, clipboard, sound and chat are available after you log in to {name}.',
   'more.unread': '{n} unread',
 
   'quality.speed': 'Speed',
@@ -163,6 +166,7 @@ export const en = {
   'restart.title': 'Restart {name}?',
   'restart.body': 'It restarts right away. Unsaved work there may be lost.',
   'restart.noAutostart': 'RemoteControl does not start by itself on {name}. Someone has to open it there afterwards.',
+  'restart.diskLocked': 'The disk of {name} is encrypted: someone has to unlock it there before you can connect again.',
   'restart.approval': 'Afterwards someone at {name} has to accept the connection.',
   'restart.confirm': 'Restart',
 

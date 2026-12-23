@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { t } from '@/i18n'
 import { command } from '@/session/controller'
+import { atLoginScreen } from '@/session/covering'
 import type { ChatMessage } from '@/session/state'
 import { useSession, useSessionName } from '@/session/store'
 import { Field } from '@/ui/Field'
@@ -36,7 +37,7 @@ export default function Chat() {
   const insets = useSafeAreaInsets()
   const name = useSessionName()
   const chat = useSession((s) => s.chat)
-  const connected = useSession((s) => s.status === 'connected')
+  const connected = useSession((s) => s.status === 'connected' && !atLoginScreen(s.host))
   const [text, setText] = useState('')
   const { fontScale } = useWindowDimensions()
   // A cleared multiline field keeps its height until the next letter.

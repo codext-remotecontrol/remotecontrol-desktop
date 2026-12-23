@@ -1,4 +1,4 @@
-import type { CloseCode } from '@/engine/types'
+import type { CloseCode, HostInfo } from '@/engine/types'
 
 import type { SessionState } from './state'
 
@@ -12,9 +12,22 @@ export type Overlay =
   | { kind: 'password'; wrong: boolean }
   | { kind: 'restarting' }
   | { kind: 'changed-key' }
-  | { kind: 'closed'; code: CloseCode | 'busy'; canRetry: boolean }
+  | { kind: 'closed'; code: CloseCode | 'busy' | 'nobody-there'; canRetry: boolean }
 
-const FINAL: CloseCode[] = ['locked-out', 'version']
+type ClosedCode = Extract<Overlay, { kind: 'closed' }>['code']
+
+const FINAL: ClosedCode[] = ['locked-out', 'version', 'nobody-there']
+
+/** What the relay and the computer only say in words. */
+const REASONS: [string, ClosedCode][] = [
+  ['too many connection attempts', 'busy'],
+  ['This computer is busy', 'busy'],
+  ['Too many wrong codes', 'locked-out'],
+  ['Nobody is logged in there', 'nobody-there'],
+]
+
+/** Only viewing and control work there, the rest comes with the login. */
+export const atLoginScreen = (host: HostInfo | null) => !!host?.features.includes('login-screen')
 
 type Input = Pick<SessionState, 'status' | 'code' | 'reason' | 'sas' | 'codePrompts'> & {
   hasPicture: boolean
@@ -45,8 +58,8 @@ export function overlayFor(s: Input): Overlay {
         return { kind: 'password', wrong: code === 'wrong-password' }
       }
       if (code === 'host-key-changed') return { kind: 'changed-key' }
-      // The relay's limit; the engine has no code of its own for it.
-      if (s.reason?.startsWith('too many connection attempts')) return { kind: 'closed', code: 'busy', canRetry: true }
+      const told = REASONS.find(([start]) => s.reason?.startsWith(start))
+      if (told) return { kind: 'closed', code: told[1], canRetry: !FINAL.includes(told[1]) }
       return { kind: 'closed', code, canRetry: !FINAL.includes(code) }
     }
   }
