@@ -117,7 +117,9 @@ final class Session {
 
   @discardableResult
   func command(_ command: [String: Any]) -> Bool {
-    if command["t"] as? String == "audio", command["enabled"] as? Bool == false { sound.stop() }
+    if command["t"] as? String == "audio", let on = command["enabled"] as? Bool {
+      if on { sound.allow(.switchedOff) } else { sound.block(.switchedOff) }
+    }
     return use { rc_session_command($0, JSON.string(command)) } ?? false
   }
 
@@ -149,11 +151,12 @@ final class Session {
   func suspend() {
     releaseAll()
     video.suspend()
-    sound.stop()
+    sound.block(.background)
   }
 
   func resume() {
     video.resume()
+    sound.allow(.background)
     command(["t": "keyframe"])
   }
 

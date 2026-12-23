@@ -26,6 +26,7 @@ final class VideoDecoder {
   private var needsKey = true
   private var active = true
   private var askedAt: CFTimeInterval = 0
+  private var askAgain: DispatchWorkItem?
 
   /// More than this waiting means the decoder stalled; catching up from a key frame is faster.
   private static let maxBacklog = 30
@@ -42,7 +43,7 @@ final class VideoDecoder {
   }
 
   func push(_ annexB: UnsafeBufferPointer<UInt8>, key: Bool) {
-    guard let unit = AccessUnit(annexB: annexB) else { return }
+    guard let unit = AccessUnit(annexB: annexB) else { return queue.async { [self] in fail() } }
     let backlog = output.withLockUnchecked { o in
       o.backlog += 1
       return o.backlog
@@ -94,8 +95,8 @@ final class VideoDecoder {
       decoder, sampleBuffer: sample, flags: ._EnableAsynchronousDecompression, infoFlagsOut: nil
     ) { [weak self] status, _, image, _, _ in
       guard let self else { return }
-      if status == noErr {
-        if let image { self.deliver(image, generation) }
+      if status == noErr, let image {
+        self.deliver(image, generation)
       } else {
         self.queue.async { self.failed(generation) }
       }
@@ -170,10 +171,18 @@ final class VideoDecoder {
     decoder = nil
   }
 
+  /// Not too often, but again until one has worked: a still screen sends nothing else that could ask.
   private func askForKeyframe() {
-    let now = CACurrentMediaTime()
-    guard now - askedAt > 0.5 else { return }
-    askedAt = now
-    requestKeyframe()
+    let wait = askedAt + 0.5 - CACurrentMediaTime()
+    if wait <= 0 {
+      askedAt = CACurrentMediaTime()
+      requestKeyframe()
+    }
+    askAgain?.cancel()
+    let again = DispatchWorkItem { [weak self] in
+      if let self, self.needsKey, self.active { self.askForKeyframe() }
+    }
+    askAgain = again
+    queue.asyncAfter(deadline: .now() + (wait > 0 ? wait : 2), execute: again)
   }
 }

@@ -18,6 +18,22 @@ final class SoundPlayer {
     if ring.write(pcm) { queue.async { [weak self] in self?.start() } }
   }
 
+  /// Why nothing may play, although packets still come in.
+  struct Block: OptionSet {
+    let rawValue: Int
+    static let switchedOff = Block(rawValue: 1)
+    static let background = Block(rawValue: 2)
+  }
+
+  func block(_ reason: Block) {
+    ring.blocked { $0.insert(reason) }
+    stop()
+  }
+
+  func allow(_ reason: Block) {
+    ring.blocked { $0.remove(reason) }
+  }
+
   func stop() {
     queue.async { [self] in tearDown() }
   }
@@ -101,6 +117,7 @@ private final class SoundRing: @unchecked Sendable {
     var count = 0
     var playing = false
     var open = false
+    var blocked: SoundPlayer.Block = []
     var wroteAt = DispatchTime.now()
     var openAgainAt = DispatchTime(uptimeNanoseconds: 0)
   }
@@ -121,6 +138,7 @@ private final class SoundRing: @unchecked Sendable {
     let frames = min(pcm.count / 2, Self.capacity)
     guard frames > 0, let from = pcm.baseAddress else { return false }
     return lock.withLockUnchecked { s in
+      guard s.blocked.isEmpty else { return false }
       let now = DispatchTime.now()
       s.wroteAt = now
       if s.count + frames > Self.limit {
@@ -163,6 +181,10 @@ private final class SoundRing: @unchecked Sendable {
       (right + got).update(repeating: 0, count: frames - got)
     }
     return got > 0
+  }
+
+  func blocked(_ change: (inout SoundPlayer.Block) -> Void) {
+    lock.withLockUnchecked { change(&$0.blocked) }
   }
 
   /// The next sound opens it again, but not before `seconds` are over.

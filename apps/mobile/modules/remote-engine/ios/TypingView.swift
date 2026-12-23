@@ -5,7 +5,8 @@ import UIKit
 /// keyboard has committed, replacements as backspaces and new text.
 final class TypingView: UITextView, UITextViewDelegate {
   var typed: (String) -> Void = { _ in }
-  var backspaced: (Int) -> Void = { _ in }
+  /// `replacing`: the keyboard takes something back that it types differently right after.
+  var backspaced: (Int, _ replacing: Bool) -> Void = { _, _ in }
   /// The keyboard went to someone else without `close`.
   var lost: () -> Void = {}
   var pressesChanged: (Set<UIPress>, _ down: Bool) -> Bool = { _, _ in false }
@@ -77,7 +78,7 @@ final class TypingView: UITextView, UITextViewDelegate {
     let removed = sent.count - common
     let added = String(committed.dropFirst(common))
     sent = committed
-    if removed > 0 { backspaced(removed) }
+    if removed > 0 { backspaced(removed, !added.isEmpty) }
     if !added.isEmpty { typed(added) }
     let refill = added.contains(where: \.isNewline) || sent.count > Self.context || sent.count < 20
     if markedTextRange == nil, refill { forget() }
