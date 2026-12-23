@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from '@/components/toast'
 import { Button } from '@/components/ui/button'
 import {
@@ -19,6 +19,15 @@ export function PhoneDialog({ open, onOpenChange }: { open: boolean; onOpenChang
   const state = useApp((s) => s.state)
   const link = open && state ? phoneLink(state) : null
   const [svg, setSvg] = useState<string | null>(null)
+  const password = state?.oneTimePassword
+  const shown = useRef<string | null | undefined>(undefined)
+
+  // A used password is replaced at once. The next one must not show up in the picture the phone now sees.
+  useEffect(() => {
+    if (!open) shown.current = undefined
+    else if (shown.current === undefined) shown.current = password
+    else if (shown.current !== password) onOpenChange(false)
+  }, [open, password, onOpenChange])
 
   useEffect(() => {
     if (!link) return
