@@ -204,6 +204,8 @@ fn install_for(owner: &str, version: &str) -> Result<()> {
     let inbox = layout.inbox();
     let same_owner = layout.installed().is_some_and(|i| i.owner == owner);
     if !(same_owner && std::fs::symlink_metadata(&inbox).is_ok_and(|m| m.is_dir())) {
+        // Should this end halfway, the next try has to know that the folder is not the old owner's any more.
+        let _ = std::fs::remove_file(layout.install_file());
         remove(&inbox)?;
         folder(&inbox, &security::inbox(&owner))?;
     }
