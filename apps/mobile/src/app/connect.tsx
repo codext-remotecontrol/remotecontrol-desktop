@@ -9,6 +9,7 @@ import { relayHost } from '@/lib/relay'
 import { useOpenSession } from '@/session/open'
 import { usePendingLink } from '@/state/pending-link'
 import { Button } from '@/ui/Button'
+import { digits } from '@/ui/digits'
 import { Field } from '@/ui/Field'
 import { SheetHeader } from '@/ui/SheetHeader'
 import { Text } from '@/ui/Text'
@@ -55,7 +56,8 @@ export default function Connect() {
             value={formatId(target.id)}
             onChangeText={changeId}
             placeholder="000 000 000"
-            keyboardType="number-pad"
+            keyboardType={digits}
+            onSubmitEditing={() => !problem && openSession(target, remember)}
             autoComplete="off"
             accessibilityLabel={t('connect.id')}
             testID="id"

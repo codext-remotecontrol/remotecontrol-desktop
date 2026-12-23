@@ -11,6 +11,7 @@ import type {
   SessionCommand,
   SessionEvent,
 } from '../../modules/remote-engine/types'
+import type { Computer } from '../../src/state/computers'
 import { computers, hostInfo, listFolder, type MockComputer } from './computers'
 
 type Events = { onSessionEvent: (e: { session: string; event: SessionEvent }) => void }
@@ -277,8 +278,10 @@ async function seed() {
   const shown = computers.slice(0, 7)
   const { keepPicture } = await import('../../src/state/pictures')
   const { useComputers } = await import('../../src/state/computers')
-  const list = await Promise.all(
-    shown.map(async (c, i) => ({
+  const list: Computer[] = []
+  // One after the other: some share a picture, and two downloads of one file get in each other's way.
+  for (const [i, c] of shown.entries()) {
+    list.push({
       id: c.id,
       name: c.name,
       renamed: false,
@@ -291,8 +294,8 @@ async function seed() {
       lastConnected: Date.now() - (i + 1) * 37 * MINUTE,
       pinned: false,
       hasPassword: c.authMode === 'permanent-password',
-    })),
-  )
+    })
+  }
   useComputers.setState({ computers: list })
 }
 setTimeout(() => void seed(), 0)

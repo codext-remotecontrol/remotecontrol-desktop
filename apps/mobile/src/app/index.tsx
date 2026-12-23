@@ -13,7 +13,7 @@ import { Text } from '@/ui/Text'
 import { GUTTER } from '@/ui/theme'
 
 const GAP = 16
-const MIN_CARD = 280
+const MIN_CARD = 240
 /** On a phone in landscape, where big cards would not fit on the screen. */
 const MIN_CARD_LOW = 210
 const LOW_SCREEN = 500

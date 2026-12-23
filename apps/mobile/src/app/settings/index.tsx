@@ -19,13 +19,16 @@ import type { MessageKey } from '@/i18n/en'
 import { relayHost } from '@/lib/relay'
 import { PRIVACY, SOURCE, WEBSITE } from '@/lib/website'
 import { changeAppearance } from '@/state/appearance'
-import { changeSettings, type Settings, useSettings } from '@/state/settings'
+import { changeSettings, isTablet, type Settings, useSettings } from '@/state/settings'
 import { toast } from '@/state/toast'
 import { Choice } from '@/ui/Choice'
 import { Group, Row } from '@/ui/Group'
 import { Page } from '@/ui/Page'
 import { Toggle } from '@/ui/Toggle'
 import { useColors } from '@/ui/theme'
+
+/** iPads have no haptic motor. */
+const canVibrate = !(isTablet && Platform.OS === 'ios')
 
 type FlagName = { [K in keyof Settings]: Settings[K] extends boolean ? K : never }[keyof Settings]
 
@@ -136,7 +139,7 @@ export default function SettingsPage() {
         <Speed name="pointerSpeed" label="settings.pointerSpeed" />
         <Speed name="scrollSpeed" label="settings.scrollSpeed" />
         <Flag name="naturalScrolling" label="settings.naturalScrolling" />
-        <Flag name="haptics" label="settings.haptics" />
+        {canVibrate && <Flag name="haptics" label="settings.haptics" />}
       </Group>
 
       <Group footer={t('settings.layoutHint')}>

@@ -6,6 +6,7 @@ import { RemoteEngine } from '@/engine'
 import { canWake, wake } from '@/home/menu'
 import { t } from '@/i18n'
 import { Button } from '@/ui/Button'
+import { digits } from '@/ui/digits'
 import { Field } from '@/ui/Field'
 import { Glass } from '@/ui/Glass'
 import { Text } from '@/ui/Text'
@@ -126,7 +127,8 @@ function AuthenticatorCode({ name, wrong, cancel }: { name: string; wrong: boole
         value={code.length > 3 ? `${code.slice(0, 3)} ${code.slice(3)}` : code}
         onChangeText={(text) => setCode(text.replace(/\D/g, '').slice(0, 6))}
         placeholder="000 000"
-        keyboardType="number-pad"
+        keyboardType={digits}
+        onSubmitEditing={() => submit(code)}
         keyboardAppearance="dark"
         textContentType="oneTimeCode"
         autoComplete="one-time-code"
