@@ -1,10 +1,32 @@
-import { openDatabaseSync } from 'expo-sqlite'
+import { deleteDatabaseSync, openDatabaseSync } from 'expo-sqlite'
 import { createJSONStorage } from 'zustand/middleware'
 
 import { privateFolder } from './privateFolder'
 
-const db = openDatabaseSync('state.db', {}, privateFolder)
-db.execSync('CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)')
+const FILE = 'state.db'
+
+function open() {
+  const db = openDatabaseSync(FILE, {}, privateFolder)
+  try {
+    db.execSync('CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)')
+    return db
+  } catch (e) {
+    db.closeSync()
+    throw e
+  }
+}
+
+/** A damaged file costs the list of computers, but the app still starts. */
+function openOrStartAgain() {
+  try {
+    return open()
+  } catch {
+    deleteDatabaseSync(FILE, privateFolder)
+    return open()
+  }
+}
+
+const db = openOrStartAgain()
 
 /** Synchronous, so the first frame already shows what is stored. */
 export const syncStorage = <T>() =>
