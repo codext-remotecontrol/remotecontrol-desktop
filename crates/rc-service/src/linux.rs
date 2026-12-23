@@ -495,6 +495,9 @@ fn entries(file: PathBuf) -> Vec<String> {
 
 /// Display and X authority of a greeter, as its own programs have them in their environment.
 fn screen_of(greeter: &Greeter) -> Option<Screen> {
+    if greeter.wayland {
+        return None;
+    }
     let mut found = None;
     for process in processes().filter(|p| uid_of(p) == Some(greeter.uid)) {
         let env = entries(process.join("environ"));
@@ -604,11 +607,7 @@ pub fn run_service() -> Result<()> {
                     tracing::info!("the app was updated, starting again");
                     return Ok(());
                 }
-                match if greeter.wayland {
-                    None
-                } else {
-                    screen_of(greeter)
-                } {
+                match screen_of(greeter) {
                     Some(screen) => {
                         tracing::info!("login screen {seen} on {}", screen.display);
                         let child = start_host(&exe, &screen)
@@ -634,11 +633,8 @@ pub fn run_service() -> Result<()> {
             }
         }
         // Quicker while hosting: what comes next on the screen may be another user's desktop.
-        std::thread::sleep(Duration::from_millis(if host.is_some() {
-            250
-        } else {
-            1000
-        }));
+        let every = if host.is_some() { 250 } else { 1000 };
+        std::thread::sleep(Duration::from_millis(every));
     }
     if let Some(h) = host {
         end(h.child);

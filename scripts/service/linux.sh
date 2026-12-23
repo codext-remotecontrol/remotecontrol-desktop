@@ -33,8 +33,8 @@ diagnostics() {
   head -50 /run/systemd/seats/* /run/systemd/sessions/* 2>/dev/null
   systemctl status remotecontrol.service display-manager.service --no-pager -l
   sudo journalctl -b --no-pager -n 200 -u remotecontrol -u display-manager
-  sudo tail -n 40 "$BASE"/state/*.txt "$BASE"/state/host.* "$BASE/status.json"
-  sudo tail -n 60 /var/log/Xorg.0.log /var/log/lightdm/*.log
+  sudo sh -c "tail -n 40 $BASE/status.json $BASE/state/*.txt $BASE/state/host.*"
+  sudo sh -c "tail -n 25 /var/log/Xorg.*.log /var/log/lightdm/*.log"
   head -5 "$LAB"/user/*
   echo "::endgroup::"
 }
@@ -100,7 +100,11 @@ make_appimage() { # file
 # ------------------------------------------------------------------------------------------------------ packages
 
 packages() {
-  mkdir -p target/release apps/desktop/dist
+  mkdir -p target/release apps/desktop/dist "$OUT/pc"
+  # All that bundling wants of the library's development package.
+  printf 'libdir=/usr/lib/x86_64-linux-gnu\nName: x\nDescription: x\nVersion: 1\nLibs: -L${libdir}\n' \
+    >"$OUT/pc/ayatana-appindicator3-0.1.pc"
+  export PKG_CONFIG_PATH="$OUT/pc"
   (cd apps/desktop && pnpm install --frozen-lockfile --silent)
   for version in 9.0.0 9.0.1; do
     cp "$PROBE" target/release/remotecontrol
@@ -259,8 +263,7 @@ SESSION
 #!/bin/bash
 while sleep 0.3; do $APP session >"\$1.new" && mv "\$1.new" "\$1"; done
 SAY
-  # What the login screen host runs: a real host. reboot.target is masked, so asking for a restart gets as far as
-  # systemd can go without this machine going down.
+  # What the login screen host runs: a real host, and once a restart, which reboot.target below makes harmless.
   sudo tee "$LAB/host" >/dev/null <<HOST
 #!/bin/bash
 cd "$BASE/state"
@@ -351,7 +354,9 @@ login() {
   prepare_screen
   step "packages"
   prepare_dm "$dm"
-  sudo systemctl mask reboot.target
+  printf '[Unit]\nDescription=Not a restart\nDefaultDependencies=no\n' |
+    sudo tee /etc/systemd/system/reboot.target >/dev/null
+  sudo systemctl daemon-reload
 
   step "the service, then the login screen"
   sudo systemctl stop display-manager
@@ -368,7 +373,8 @@ login() {
   probe_says '^uid=0$' || fail "not root"
   probe_says '^XAUTHORITY=/' || fail "no X authority"
   expect "notes" "[]" "$APP" notes
-  expect "restart" "reboot.target is masked" sudo cat "$BASE/state/restart.txt"
+  expect "restart" ok sudo cat "$BASE/state/restart.txt"
+  systemctl is-active reboot.target
 
   step "seeing it"
   wait_for 40 "the relay" online
