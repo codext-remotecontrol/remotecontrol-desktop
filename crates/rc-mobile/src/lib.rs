@@ -404,7 +404,11 @@ fn key(code: impl Into<String>, down: bool) -> InputEvent {
 }
 
 /// Presses the modifiers, taps the key and lets go in reverse order.
+/// Windows only takes Ctrl+Alt+Del as a request of its own.
 fn chord(mods: u32, code: &str) -> Vec<InputEvent> {
+    if mods == keys::CTRL | keys::ALT && code == "Delete" {
+        return vec![InputEvent::SecureAttention];
+    }
     let mut v: Vec<_> = keys::modifiers(mods).map(|m| key(m, true)).collect();
     v.push(key(code, true));
     v.push(key(code, false));
@@ -556,6 +560,15 @@ mod tests {
                 key("ShiftLeft", false),
             ]
         );
+    }
+
+    #[test]
+    fn ctrl_alt_del_is_its_own_request() {
+        assert_eq!(
+            chord(keys::CTRL | keys::ALT, "Delete"),
+            [InputEvent::SecureAttention]
+        );
+        assert_eq!(chord(keys::ALT, "Delete").len(), 4);
     }
 
     #[test]
