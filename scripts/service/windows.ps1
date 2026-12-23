@@ -1,8 +1,8 @@
-# End-to-end test of the Windows service with crates/rc-service/examples/service_probe.rs standing in for the app.
+# End-to-end test of the Windows service with crates/rc-service/examples/windows_probe.rs standing in for the app.
 # Run as an administrator on a throwaway computer: it locks and disconnects the session on the console, adds a user
 # and trusts a test certificate.
 #
-#   pwsh scripts/service/windows.ps1 -Probe <service_probe.exe, 2.1.0> -Update <the same, 2.2.0> -Out <folder>
+#   pwsh scripts/service/windows.ps1 -Probe <windows_probe.exe, 2.1.0> -Update <the same, 2.2.0> -Out <folder>
 param([Parameter(Mandatory)][string]$Probe, [Parameter(Mandatory)][string]$Update, [Parameter(Mandatory)][string]$Out)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false

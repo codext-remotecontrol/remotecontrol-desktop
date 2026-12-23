@@ -199,9 +199,13 @@ pub fn publish(handoff: &Handoff) -> Result<()> {
 }
 
 /// Whether version `a` is newer than `b`; anything that isn't three numbers is not.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub(crate) fn newer(a: &str, b: &str) -> bool {
     let parse = |v: &str| -> Option<[u32; 3]> {
-        let parts: Vec<u32> = v.split('.').map(|p| p.parse().ok()).collect::<Option<_>>()?;
+        let parts: Vec<u32> = v
+            .split('.')
+            .map(|p| p.parse().ok())
+            .collect::<Option<_>>()?;
         parts.try_into().ok()
     };
     matches!((parse(a), parse(b)), (Some(a), Some(b)) if a > b)
