@@ -2,7 +2,7 @@
 //! that records where it runs, and the calls the app makes.
 
 use std::process::{Child, Command, ExitCode};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rc_service::{Handoff, Layout, Stop};
 
@@ -20,6 +20,13 @@ fn main() -> ExitCode {
         ["status"] => Ok(format!("{:?}", rc_service::status())),
         ["notes"] => Ok(format!("{:?}", rc_service::notes())),
         ["session"] => Ok(format!("{:?}", rc_service::session())),
+        ["cost"] => {
+            let start = Instant::now();
+            for _ in 0..1000 {
+                let _ = (rc_service::status(), rc_service::session());
+            }
+            Ok(format!("{:?}", start.elapsed() / 1000))
+        }
         ["install"] => rc_service::install("CI").map(ok),
         ["uninstall"] => rc_service::uninstall("CI").map(ok),
         ["publish", device_id] => rc_service::publish(&Handoff {
@@ -31,7 +38,7 @@ fn main() -> ExitCode {
         ["restart"] => rc_service::restart_computer().map(ok),
         _ => {
             eprintln!(
-                "status | notes | session | install | uninstall | publish ID | read | restart"
+                "status | notes | session | cost | install | uninstall | publish ID | read | restart"
             );
             return ExitCode::from(2);
         }
