@@ -17,6 +17,7 @@ use crate::script::{self, Click};
 pub struct ConnectArgs {
     pub id: String,
     pub password: Option<String>,
+    pub code: Option<String>,
     pub relay: String,
     pub frames: u64,
     pub synthetic: bool,
@@ -288,6 +289,7 @@ pub async fn connect(a: ConnectArgs) -> ExitCode {
     let mut errors: Vec<String> = Vec::new();
     let mut host_os = None;
 
+    let mut otp = a.code.clone();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(a.timeout);
     let mut stats: Option<(f32, u32, f32, PathKind, String)> = None;
     let mut done_at: Option<Instant> = None;
@@ -367,6 +369,9 @@ pub async fn connect(a: ConnectArgs) -> ExitCode {
                             break 2;
                         }
                         s => {
+                            if s == SessionStatus::AwaitingCode && let Some(code) = otp.take() {
+                                session.command(SessionCommand::SecondFactor { code, trust: false });
+                            }
                             if s == SessionStatus::Connected {
                                 connected_at.get_or_insert_with(Instant::now);
                                 sum.connected = true;

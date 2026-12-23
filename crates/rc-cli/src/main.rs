@@ -62,6 +62,9 @@ enum Cmd {
         id: String,
         #[arg(long, env = "RC_PASSWORD", hide_env_values = true)]
         password: Option<String>,
+        /// Code from the authenticator app, if the host asks for one.
+        #[arg(long)]
+        code: Option<String>,
         #[arg(long, env = "RC_RELAY", default_value = rc_proto::DEFAULT_RELAY)]
         relay: String,
         /// Exit successfully after this many frames.
@@ -158,6 +161,7 @@ async fn main() -> ExitCode {
             frames,
             synthetic,
             no_direct,
+            code,
             reconnect,
             native,
             timeout,
@@ -183,6 +187,7 @@ async fn main() -> ExitCode {
             let opts = ConnectArgs {
                 id,
                 password,
+                code,
                 relay,
                 frames,
                 synthetic,
