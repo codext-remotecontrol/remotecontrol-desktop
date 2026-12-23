@@ -4,7 +4,7 @@ name: Service
 
 on:
   push:
-    branches: [system-service, "system-service-*"]
+    branches: [main, "system-service-*"]
   pull_request:
     paths:
       - "crates/rc-service/**"

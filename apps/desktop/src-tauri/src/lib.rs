@@ -20,11 +20,14 @@ pub mod windows;
 
 use std::sync::Arc;
 
-#[cfg(target_os = "macos")]
-use objc2::{msg_send, runtime::AnyObject};
 use tauri::{Manager, RunEvent, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_window_state::StateFlags;
+#[cfg(target_os = "macos")]
+use {
+    objc2::{class, msg_send, rc::Retained, runtime::AnyObject},
+    objc2_foundation::{NSNotification, NSNotificationCenter, NSString},
+};
 
 use crate::commands::BackendState;
 use crate::types::SettingsPatch;
@@ -98,6 +101,8 @@ fn use_mock_backend() -> bool {
 }
 
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    watch_logout();
     let handle = app.handle().clone();
     let data_dir = app.path().app_data_dir().ok();
     let shell = Arc::new(shell::TauriShell::new(handle.clone()));
@@ -225,24 +230,28 @@ pub fn run() {
     app.run(on_run_event);
 }
 
-/// At logout, restart and shutdown the system asks apps to quit and says why; Cmd+Q has no reason.
+/// Every way to quit the app looks the same when it exits, so remember that the system announced a logout or shutdown.
 #[cfg(target_os = "macos")]
-fn logging_out() -> bool {
-    const REASON: u32 = u32::from_be_bytes(*b"why?");
-    let events = objc2_foundation::NSAppleEventManager::sharedAppleEventManager();
-    events.currentAppleEvent().is_some_and(|e| {
-        // SAFETY: the method takes a four character code and returns an object or nil.
-        let why: *mut AnyObject = unsafe { msg_send![&e, attributeDescriptorForKeyword: REASON] };
-        !why.is_null()
-    })
+fn watch_logout() {
+    let seen = block2::RcBlock::new(|_: std::ptr::NonNull<NSNotification>| {
+        QUIT.store(false, std::sync::atomic::Ordering::Relaxed);
+    });
+    QUIT.store(true, std::sync::atomic::Ordering::Relaxed);
+    let name = NSString::from_str("NSWorkspaceWillPowerOffNotification");
+    // SAFETY: both getters take nothing and return shared objects; the observer lives as long as the app.
+    unsafe {
+        let workspace: Retained<AnyObject> = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let center: Retained<NSNotificationCenter> = msg_send![&workspace, notificationCenter];
+        let observer =
+            center.addObserverForName_object_queue_usingBlock(Some(&name), None, None, &seen);
+        std::mem::forget(observer);
+    }
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 fn on_run_event(app: &tauri::AppHandle, event: RunEvent) {
     match event {
         RunEvent::Exit => {
-            #[cfg(target_os = "macos")]
-            QUIT.store(!logging_out(), std::sync::atomic::Ordering::Relaxed);
             if let Some(backend) = app.try_state::<BackendState>() {
                 let backend = backend.inner().clone();
                 tauri::async_runtime::block_on(async move { backend.shutdown().await });
