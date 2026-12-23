@@ -4232,7 +4232,7 @@ dependencies = [
 
 [[package]]
 name = "rc-mobile"
-version = "2.0.3"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "jni 0.21.1",
