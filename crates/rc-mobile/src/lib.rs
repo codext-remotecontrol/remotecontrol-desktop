@@ -265,7 +265,7 @@ fn is_empty(png: &[u8]) -> bool {
         return false;
     };
     while let Ok(Some(row)) = reader.next_row() {
-        if row.data().chunks_exact(4).any(|px| px[3] != 0) {
+        if row.data().as_chunks::<4>().0.iter().any(|px| px[3] != 0) {
             return false;
         }
     }
