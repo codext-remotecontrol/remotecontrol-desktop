@@ -22,7 +22,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "2.2.0"
+version = "2.2.1"
 edition = "2024"
 license = "MIT"
 authors = ["Codext GmbH <info@codext.de>"]
