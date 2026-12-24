@@ -38,6 +38,7 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
   private val onFirstFrame by EventDispatcher<Unit>()
   private val onModifiersUsed by EventDispatcher<Unit>()
   private val onKeyboardClosed by EventDispatcher<Unit>()
+  private val onEditAction by EventDispatcher()
   private val onZoomChange by EventDispatcher()
   private val onToggleControls by EventDispatcher<Unit>()
   private val onInteraction by EventDispatcher()
@@ -49,7 +50,7 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
   private val pointerView = PointerView(context)
   private val pointer = Pointer(pointerView, settings)
   private val input = InputSender(this, { onModifiersUsed(Unit) }, ::endWord)
-  private val keyboard = SoftKeyboard(this, input) { onKeyboardClosed(Unit) }
+  private val keyboard = SoftKeyboard(this, input, { onEditAction(mapOf("action" to it)) }) { onKeyboardClosed(Unit) }
   private val picture = Picture(surface, pointer, { keyboard.wanted }, ::zoomChanged)
   private val mouse = MouseInput(picture, pointer, input, settings)
   private val touch = TouchInput(this, picture, pointer, input, settings, Actions())

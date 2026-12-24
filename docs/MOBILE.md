@@ -74,6 +74,8 @@ The patches in `apps/mobile/patches` have to be made again when the package gets
 
 - While the screen turns or folds, the system reports the keyboard as gone or takes the focus from the window for a
   moment. `SoftKeyboard.kt` looks again before it believes that somebody closed it.
+- Google's keyboard turns dictation off for a field with `IME_FLAG_NO_PERSONALIZED_LEARNING`. Without the flag it still
+  learns nothing typed in a session, because of `TYPE_TEXT_FLAG_NO_SUGGESTIONS` (tried with an invented word).
 - `KeyboardAvoidingView` measures a sheet while it still slides in. `src/ui/AboveKeyboard.android.tsx` does without.
 - The sound buffer starts at 20 ms and grows when the output drops out: some outputs, such as Bluetooth, fetch more than
   that at once.

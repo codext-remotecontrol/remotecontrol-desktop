@@ -35,6 +35,8 @@ export type RemoteScreenProps = ViewProps & {
   onModifiersUsed?: () => void
   /** The keyboard was closed by the system or a hardware keyboard took over. */
   onKeyboardClosed?: () => void
+  /** Android: the on-screen keyboard asks for a key of the key bar by its id, such as `paste`. */
+  onEditAction?: (e: { nativeEvent: { action: string } }) => void
   /** iPad, in a window smaller than the screen: this much of the keyboard's height is not over the window. */
   onKeyboardOutside?: (e: { nativeEvent: { height: number } }) => void
   onZoomChange?: (e: { nativeEvent: { scale: number } }) => void

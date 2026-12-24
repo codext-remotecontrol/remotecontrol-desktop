@@ -6,7 +6,7 @@ const config: ExpoConfig = {
   name: 'RemoteControl',
   slug: 'remotecontrol',
   owner: 'codext-gmbh',
-  version: '1.0.1',
+  version: '1.0.2',
   scheme: 'remotecontrol',
   orientation: 'default',
   userInterfaceStyle: 'automatic',
@@ -31,7 +31,7 @@ const config: ExpoConfig = {
   },
   android: {
     package: 'de.codext.remotecontrol',
-    versionCode: 5,
+    versionCode: 6,
     allowBackup: false,
     adaptiveIcon: {
       foregroundImage: './assets/icon-foreground.png',

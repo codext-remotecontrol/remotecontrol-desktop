@@ -15,7 +15,12 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
 /** The on-screen keyboard. What it types goes to the computer letter by letter, also while it composes a word. */
-internal class SoftKeyboard(private val view: View, private val input: InputSender, private val onClosed: () -> Unit) {
+internal class SoftKeyboard(
+  private val view: View,
+  private val input: InputSender,
+  private val onEditAction: (String) -> Unit,
+  private val onClosed: () -> Unit,
+) {
   private val manager = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
 
   var wanted = false
@@ -92,11 +97,13 @@ internal class SoftKeyboard(private val view: View, private val input: InputSend
   fun connect(info: EditorInfo): InputConnection? {
     if (!wanted) return null
     info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-    // Others go on correcting words, which ruins commands, unless they take it for a password. Google's keyboard
-    // listens, and as a password field it would hide its emoji and voice keys.
-    if (!usesGoogleKeyboard()) info.inputType = info.inputType or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-    info.imeOptions = EditorInfo.IME_ACTION_NONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or
-      EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+    info.imeOptions = EditorInfo.IME_ACTION_NONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
+    // Google's keyboard then neither corrects words nor learns them. Others need to take it for a password; Google's
+    // would hide its emoji and turn off dictation.
+    if (!usesGoogleKeyboard()) {
+      info.inputType = info.inputType or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+      info.imeOptions = info.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+    }
     info.initialSelStart = 0
     info.initialSelEnd = 0
     return Connection().also { connection = it }
@@ -148,6 +155,12 @@ internal class SoftKeyboard(private val view: View, private val input: InputSend
 
     override fun performEditorAction(actionCode: Int): Boolean {
       input.tapKey("Enter")
+      return true
+    }
+
+    /** Paste in the keyboard's suggestions, and the buttons of its editing panel. */
+    override fun performContextMenuAction(id: Int): Boolean {
+      onEditAction(EDIT_ACTIONS[id] ?: return false)
       return true
     }
 
@@ -209,6 +222,16 @@ internal class SoftKeyboard(private val view: View, private val input: InputSend
   }
 
   private companion object {
+    /** Named like the keys in the key bar, which know what the computer calls them. */
+    val EDIT_ACTIONS = mapOf(
+      android.R.id.paste to "paste",
+      android.R.id.pasteAsPlainText to "paste",
+      android.R.id.copy to "copy",
+      android.R.id.cut to "cut",
+      android.R.id.undo to "undo",
+      android.R.id.selectAll to "selectAll",
+    )
+
     const val APPEAR_MS = 4000L
     const val TURN_MS = 1500L
 

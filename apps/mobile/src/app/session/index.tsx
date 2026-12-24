@@ -8,9 +8,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { RemoteScreen, type RemoteScreenRef } from '@/engine'
 import { t } from '@/i18n'
-import { NO_MODIFIERS, usedModifiers } from '@/lib/keys'
+import { keyBar, NO_MODIFIERS, usedModifiers } from '@/lib/keys'
 import { Controls, CONTROLS_LENGTH, CONTROLS_SIZE } from '@/session/Controls'
-import { endWithScreen, keepLastPicture } from '@/session/controller'
+import { endWithScreen, keepLastPicture, pressKey } from '@/session/controller'
 import { FirstGestures } from '@/session/FirstGestures'
 import { KeyBar, keyBarHeight } from '@/session/KeyBar'
 import { LastPicture } from '@/session/LastPicture'
@@ -51,7 +51,7 @@ function LiveSession() {
   const session = useSession()
   const { zoomed } = session
   const name = useSessionName()
-  const savedAspect = useSessionComputer()?.aspect
+  const saved = useSessionComputer()
   const locked = useLock((s) => s.locked)
   const focused = useIsFocused()
   // On Android a text field in a sheet keeps the focus after it closed, unless the picture takes it back.
@@ -80,7 +80,7 @@ function LiveSession() {
     right: insets.right,
     bottom: typing ? (keyboardInside || insets.bottom) + keyBarHeight(rows) : 0,
   }
-  const rect = fitPicture(view, obscured, session.aspect ?? savedAspect ?? 1.6)
+  const rect = fitPicture(view, obscured, session.aspect ?? saved?.aspect ?? 1.6)
   const overlay = overlayFor(session)
   const working = overlay.kind === 'none' || overlay.kind === 'pill'
 
@@ -151,6 +151,11 @@ function LiveSession() {
             onFirstFrame={() => useSession.setState({ hasPicture: true, seen: true })}
             onModifiersUsed={() => setSticky(usedModifiers)}
             onKeyboardClosed={hideKeyboard}
+            onEditAction={({ nativeEvent }) => {
+              const os = session.host?.os ?? saved?.os ?? null
+              const key = keyBar(os, settings.keyboardLayout).shortcuts.find((k) => k.id === nativeEvent.action)
+              if (key) pressKey(key.action)
+            }}
             onKeyboardOutside={({ nativeEvent }) => setKeyboardOutside(nativeEvent.height)}
             onZoomChange={({ nativeEvent }) => {
               const next = nativeEvent.scale > 1.01

@@ -4,6 +4,7 @@ import { AppState, Platform } from 'react-native'
 
 import { type ConnectOptions, type Quality, RemoteEngine, type SessionCommand, type SessionEvent } from '@/engine'
 import { t } from '@/i18n'
+import type { KeyAction } from '@/lib/keys'
 import { toUri } from '@/lib/paths'
 import { findComputer, rememberHost, savePassword, savePicture, updateComputer } from '@/state/computers'
 import { useLock } from '@/state/lock'
@@ -167,6 +168,13 @@ export function setSound(sound: boolean): void {
 export function toggleRecording(): void {
   const active = !!state().recording
   command(active ? { t: 'record', enabled: false } : { t: 'record', enabled: true, dir: folder('Recordings') })
+}
+
+export function pressKey(action: KeyAction, modifiers = 0): void {
+  const { handle } = state()
+  if (!handle || action.type === 'modifier') return
+  if (action.type === 'paste') void sendClipboard(true)
+  else RemoteEngine.tapKey(handle, action.modifiers | modifiers, action.code)
 }
 
 export async function sendClipboard(paste: boolean): Promise<void> {
