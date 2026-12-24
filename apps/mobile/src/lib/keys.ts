@@ -119,6 +119,13 @@ function shortcuts(os: Os | null, layout: KeyboardLayout): KeyCap[] {
   return [...common, ...system]
 }
 
+/** What an editing button of the phone's keyboard does: the key of the bar with that id, or redo. */
+export function editAction(id: string, os: Os | null, layout: KeyboardLayout): KeyAction | undefined {
+  if (id !== 'redo') return shortcuts(os, layout).find((k) => k.id === id)?.action
+  if (os === 'windows') return tap(codeForLetter('y', layout), ctrl)
+  return tap(codeForLetter('z', layout), (os === 'macos' ? meta : ctrl) | shift)
+}
+
 export function keyBar(os: Os | null, layout: KeyboardLayout): KeyBarLayout {
   const german = layout === 'qwertz'
   return {

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native'
 
-import { RemoteEngine } from '@/engine'
 import { t } from '@/i18n'
 import { tick } from '@/lib/haptics'
 import { type KeyBarLayout, type KeyCap, keyBar, pressModifier, type Sticky, usedModifiers } from '@/lib/keys'
@@ -9,7 +8,7 @@ import { useSettings } from '@/state/settings'
 import { Icon } from '@/ui/Icon'
 import { Text } from '@/ui/Text'
 
-import { sendClipboard } from './controller'
+import { pressKey } from './controller'
 import { useSession, useSessionComputer } from './store'
 
 const KEY = 42
@@ -50,12 +49,6 @@ export function KeyBar({ rows, sticky, onSticky, onHide, inset }: Props) {
   const keyWidth = rows === 1 ? WIDE_KEY : (width - 2 * padding - (COLUMNS - 1) * GAP) / COLUMNS
 
   const press = (key: KeyCap) => {
-    const { handle } = useSession.getState()
-    if (!handle) return
-    if (key.action.type === 'paste') {
-      void sendClipboard(true)
-      return
-    }
     if (key.action.type === 'modifier') {
       const { bit } = key.action
       const doubleTap = lastTap.current.bit === bit && Date.now() - lastTap.current.at < DOUBLE_TAP_MS
@@ -64,8 +57,8 @@ export function KeyBar({ rows, sticky, onSticky, onHide, inset }: Props) {
       onSticky(pressModifier(sticky, bit, doubleTap))
       return
     }
-    RemoteEngine.tapKey(handle, key.action.modifiers | sticky.armed | sticky.locked, key.action.code)
-    onSticky(usedModifiers(sticky))
+    pressKey(key.action, sticky.armed | sticky.locked)
+    if (key.action.type === 'tap') onSticky(usedModifiers(sticky))
   }
 
   const cap = (key: KeyCap, fixedWidth?: number) => (

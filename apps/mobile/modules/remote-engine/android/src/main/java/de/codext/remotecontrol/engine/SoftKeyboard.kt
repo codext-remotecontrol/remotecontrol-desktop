@@ -15,7 +15,12 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
 /** The on-screen keyboard. What it types goes to the computer letter by letter, also while it composes a word. */
-internal class SoftKeyboard(private val view: View, private val input: InputSender, private val onClosed: () -> Unit) {
+internal class SoftKeyboard(
+  private val view: View,
+  private val input: InputSender,
+  private val onEditAction: (String) -> Unit,
+  private val onClosed: () -> Unit,
+) {
   private val manager = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
 
   var wanted = false
@@ -81,6 +86,7 @@ internal class SoftKeyboard(private val view: View, private val input: InputSend
   private fun closed() {
     if (!wanted || !view.hasWindowFocus()) return
     wanted = false
+    manager.restartInput(view)
     onClosed()
   }
 
@@ -92,11 +98,13 @@ internal class SoftKeyboard(private val view: View, private val input: InputSend
   fun connect(info: EditorInfo): InputConnection? {
     if (!wanted) return null
     info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-    // Others go on correcting words, which ruins commands, unless they take it for a password. Google's keyboard
-    // listens, and as a password field it would hide its emoji and voice keys.
-    if (!usesGoogleKeyboard()) info.inputType = info.inputType or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-    info.imeOptions = EditorInfo.IME_ACTION_NONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or
-      EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+    info.imeOptions = EditorInfo.IME_ACTION_NONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
+    // Google's keyboard then neither corrects words nor learns them. Others need to take it for a password; Google's
+    // would hide its emoji and turn off dictation.
+    if (!usesGoogleKeyboard()) {
+      info.inputType = info.inputType or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+      info.imeOptions = info.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+    }
     info.initialSelStart = 0
     info.initialSelEnd = 0
     return Connection().also { connection = it }
@@ -112,6 +120,7 @@ internal class SoftKeyboard(private val view: View, private val input: InputSend
    */
   private inner class Connection : BaseInputConnection(view, true) {
     private var composing = ""
+    private val held = HashSet<String>()
 
     override fun setComposingText(text: CharSequence, newCursorPosition: Int): Boolean {
       super.setComposingText(text, newCursorPosition)
@@ -134,6 +143,8 @@ internal class SoftKeyboard(private val view: View, private val input: InputSend
 
     override fun closeConnection() {
       endComposing()
+      // Some keyboards close without letting go of a Ctrl that was only tapped.
+      held.forEach { input.key(it, false) }
       super.closeConnection()
     }
 
@@ -151,9 +162,20 @@ internal class SoftKeyboard(private val view: View, private val input: InputSend
       return true
     }
 
+    /** Paste in the keyboard's suggestions, and the buttons of its editing panel. */
+    override fun performContextMenuAction(id: Int): Boolean {
+      onEditAction(EDIT_ACTIONS[id] ?: return false)
+      return true
+    }
+
     @Suppress("DEPRECATION")
     override fun sendKeyEvent(event: KeyEvent): Boolean {
       val down = event.action == KeyEvent.ACTION_DOWN
+      val edit = EDIT_KEYS[event.keyCode] ?: undoWithoutCtrl(event)
+      if (edit != null) {
+        if (down) onEditAction(edit)
+        return true
+      }
       if (event.action == KeyEvent.ACTION_MULTIPLE) {
         event.characters?.let(input::text)
       } else if (event.keyCode == KeyEvent.KEYCODE_DEL) {
@@ -161,11 +183,20 @@ internal class SoftKeyboard(private val view: View, private val input: InputSend
       } else if (event.unicodeChar and Character.MIN_SUPPLEMENTARY_CODE_POINT.inv() >= ' '.code) {
         // A character, not a position: on the computer's keyboard it may sit elsewhere.
         if (down) input.text(String(Character.toChars(event.unicodeChar)))
+      } else if ((event.isCtrlPressed || event.isMetaPressed) && event.getUnicodeChar(0).toChar().isLetter()) {
+        if (down) input.shortcut(event.metaState, event.getUnicodeChar(0).toChar().toString())
       } else {
-        input.key(domCode(event) ?: return super.sendKeyEvent(event), down)
+        val code = domCode(event) ?: return super.sendKeyEvent(event)
+        if (down) held += code else held -= code
+        input.key(code, down)
       }
       return true
     }
+
+    /** The undo and redo buttons of some keyboards: a Z that says it is held with Ctrl, which nobody pressed. */
+    private fun undoWithoutCtrl(event: KeyEvent) =
+      if (event.keyCode != KeyEvent.KEYCODE_Z || !event.isCtrlPressed || input.held and Mod.CTRL != 0) null
+      else if (event.isShiftPressed) "redo" else "undo"
 
     private fun backspace() {
       input.tapKey("Backspace")
@@ -209,6 +240,22 @@ internal class SoftKeyboard(private val view: View, private val input: InputSend
   }
 
   private companion object {
+    /** The names of `editAction` in keys.ts, which knows the shortcut on that computer. */
+    val EDIT_ACTIONS = mapOf(
+      android.R.id.paste to "paste",
+      android.R.id.pasteAsPlainText to "paste",
+      android.R.id.copy to "copy",
+      android.R.id.cut to "cut",
+      android.R.id.undo to "undo",
+      android.R.id.redo to "redo",
+      android.R.id.selectAll to "selectAll",
+    )
+
+    val EDIT_KEYS = mapOf(
+      KeyEvent.KEYCODE_PASTE to "paste",
+      KeyEvent.KEYCODE_COPY to "copy",
+      KeyEvent.KEYCODE_CUT to "cut",
+    )
     const val APPEAR_MS = 4000L
     const val TURN_MS = 1500L
 

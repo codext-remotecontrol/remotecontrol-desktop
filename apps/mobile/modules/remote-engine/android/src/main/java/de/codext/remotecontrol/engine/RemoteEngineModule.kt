@@ -134,6 +134,7 @@ class RemoteEngineModule : Module() {
         "onFirstFrame",
         "onModifiersUsed",
         "onKeyboardClosed",
+        "onEditAction",
         "onZoomChange",
         "onToggleControls",
         "onInteraction",
