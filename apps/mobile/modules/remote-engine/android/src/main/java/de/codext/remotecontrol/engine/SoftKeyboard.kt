@@ -2,6 +2,7 @@ package de.codext.remotecontrol.engine
 
 import android.content.Context
 import android.icu.text.BreakIterator
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.InputType
 import android.view.KeyEvent
@@ -21,7 +22,9 @@ internal class SoftKeyboard(private val view: View, private val input: InputSend
     private set
   private var seen = false
   private var connection: Connection? = null
-  private val giveUp = Runnable { if (!seen) closed() }
+  private var turnedAt = 0L
+  private val giveUp = Runnable { if (isVisible() == true) seen = true else if (!seen) closed() }
+  private val checkClosed = Runnable { if (isVisible() == true) seen = true else if (seen) closed() }
 
   fun setWanted(on: Boolean) {
     if (on == wanted) return
@@ -46,13 +49,29 @@ internal class SoftKeyboard(private val view: View, private val input: InputSend
 
   fun onInsets() {
     if (!wanted) return
-    val visible = ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) ?: return
-    if (visible) seen = true else if (seen) closed()
+    val visible = isVisible() ?: return
+    if (visible) seen = true else if (seen) checkClosedIn(BLINK_MS)
   }
+
+  /** While the screen turns or folds, the system takes the keyboard away for a moment and brings it back. */
+  fun onScreenTurned() {
+    turnedAt = SystemClock.uptimeMillis()
+    checkClosedIn(TURN_MS)
+  }
+
+  private fun checkClosedIn(ms: Long) {
+    view.removeCallbacks(checkClosed)
+    view.postDelayed(checkClosed, maxOf(ms, turnedAt + TURN_MS - SystemClock.uptimeMillis()))
+  }
+
+  private fun isVisible() = ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime())
 
   /** The system hides the keyboard while the app is away. */
   fun onWindowFocus() {
-    if (wanted) show()
+    if (!wanted) return
+    show()
+    // It may have stayed, and then nothing else tells.
+    checkClosedIn(BLINK_MS)
   }
 
   fun onFocusLost() {
@@ -191,5 +210,9 @@ internal class SoftKeyboard(private val view: View, private val input: InputSend
 
   private companion object {
     const val APPEAR_MS = 4000L
+    const val TURN_MS = 1500L
+
+    /** Long enough for a change to another keyboard. */
+    const val BLINK_MS = 300L
   }
 }

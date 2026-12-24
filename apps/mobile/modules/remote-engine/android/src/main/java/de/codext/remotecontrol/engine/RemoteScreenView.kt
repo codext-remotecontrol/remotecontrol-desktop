@@ -2,6 +2,7 @@ package de.codext.remotecontrol.engine
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -207,6 +208,11 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
   override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
     post(keyboard::onInsets)
     return super.onApplyWindowInsets(insets)
+  }
+
+  override fun onConfigurationChanged(newConfig: Configuration?) {
+    super.onConfigurationChanged(newConfig)
+    keyboard.onScreenTurned()
   }
 
   override fun onCheckIsTextEditor() = keyboard.wanted

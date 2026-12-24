@@ -37,6 +37,12 @@ internal class AudioPlayer(context: Context) {
 
   private var inBackground = false
 
+  /** What the phone's output needs on top, found out by its dropouts: Bluetooth fetches more at once than a speaker. */
+  private var extra = 0
+
+  /** When what arrives was last too little: the output runs dry then as well. */
+  private var shortAt = 0L
+
   /** Something else, such as a call, has the speaker until about then. */
   private var mutedUntil = 0L
 
@@ -107,9 +113,24 @@ internal class AudioPlayer(context: Context) {
       track.play()
       val chunk = FloatArray(CHUNK)
       var primed = false
+      var dropouts = 0
+      var frames = track.bufferSizeInFrames
       while (true) {
         primed = nextChunk(chunk, primed) ?: break
-        if (primed && track.write(chunk, 0, CHUNK, AudioTrack.WRITE_BLOCKING) < 0) break
+        if (!primed) continue
+        if (track.write(chunk, 0, CHUNK, AudioTrack.WRITE_BLOCKING) < 0) break
+        // Another output, such as headphones, starts over with a buffer of full size.
+        if (track.bufferSizeInFrames > frames) {
+          extra = 0
+          frames = track.setBufferSizeInFrames(TRACK_FRAMES)
+        }
+        val before = dropouts
+        dropouts = track.underrunCount
+        if (dropouts > before && SystemClock.uptimeMillis() - shortAt > SETTLE_MS && frames < MOST / 2) {
+          frames = track.setBufferSizeInFrames(frames + CHUNK / 2)
+          extra = maxOf(0, frames - TRACK_FRAMES) * 2
+          primed = false
+        }
       }
     } catch (e: RuntimeException) {
       Log.w("RemoteEngine", "sound: $e")
@@ -125,9 +146,12 @@ internal class AudioPlayer(context: Context) {
 
   /** Fills [chunk]. False when the buffer ran dry and has to fill up again, null when playing should end. */
   private fun nextChunk(chunk: FloatArray, primed: Boolean): Boolean? = lock.withLock {
-    val need = if (primed) CHUNK else TARGET
+    val need = if (primed) CHUNK else TARGET + extra
     var wait = TimeUnit.MILLISECONDS.toNanos(if (primed) UNDERRUN_MS else IDLE_MS)
-    while (size < need && allowed() && wait > 0) wait = changed.awaitNanos(wait)
+    while (size < need && allowed() && wait > 0) {
+      wait = changed.awaitNanos(wait)
+      shortAt = SystemClock.uptimeMillis()
+    }
     if (!allowed()) return null
     if (size < need) return if (primed) false else null
 
@@ -160,9 +184,9 @@ internal class AudioPlayer(context: Context) {
       .setAudioAttributes(attributes)
       .setAudioFormat(format)
       .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-      .setBufferSizeInBytes(maxOf(least, 2 * CHUNK * Float.SIZE_BYTES))
+      .setBufferSizeInBytes(maxOf(least, MOST * Float.SIZE_BYTES))
       .build()
-      .apply { bufferSizeInFrames = TRACK_FRAMES }
+      .apply { bufferSizeInFrames = TRACK_FRAMES + extra / 2 }
   }
 
   private companion object {
@@ -173,9 +197,11 @@ internal class AudioPlayer(context: Context) {
     /** Together with the track's own buffer about 60 ms. */
     const val TARGET = 40 * PER_MS
     const val TRACK_FRAMES = 20 * RATE / 1000
+    const val MOST = 100 * PER_MS
     const val MAX = 200 * PER_MS
     const val MAX_PACKET = 120 * PER_MS
     const val UNDERRUN_MS = 30L
+    const val SETTLE_MS = 60L
     const val IDLE_MS = 1500L
     const val CATCH_UP_MS = 3000L
     const val MUTE_MS = 5000L
