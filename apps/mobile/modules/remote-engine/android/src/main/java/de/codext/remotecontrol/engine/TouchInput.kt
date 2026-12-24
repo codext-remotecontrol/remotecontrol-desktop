@@ -51,10 +51,10 @@ internal class TouchInput(
     DONE,
   }
 
-  private val density = view.resources.displayMetrics.density
-  private val slop = ViewConfiguration.get(view.context).scaledTouchSlop.toFloat()
-  private val maxVelocity = ViewConfiguration.get(view.context).scaledMaximumFlingVelocity.toFloat()
-  private val minVelocity = MIN_GLIDE_DP * density
+  private val density get() = view.resources.displayMetrics.density
+  private val slop get() = ViewConfiguration.get(view.context).scaledTouchSlop.toFloat()
+  private val maxVelocity get() = ViewConfiguration.get(view.context).scaledMaximumFlingVelocity.toFloat()
+  private val minVelocity get() = MIN_GLIDE_DP * density
 
   private var state = State.IDLE
 

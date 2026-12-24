@@ -9,7 +9,10 @@ import { Text } from '@/ui/Text'
 import { gestures } from './gestures'
 import { useSession } from './store'
 
-/** Three gestures, once, in the first session. */
+/** The card has to fit on a small phone in landscape. */
+const LARGEST = 1.3
+
+/** The first gestures, once, in the first session. */
 export function FirstGestures({ area }: { area: { top: number; bottom: number } }) {
   const seen = useSettings((s) => s.gesturesSeen)
   const mode = useSession((s) => s.pointerMode)
@@ -27,17 +30,17 @@ export function FirstGestures({ area }: { area: { top: number; bottom: number } 
         testID="gestures-seen"
       >
         <Glass style={styles.card}>
-          {gestures[mode].slice(0, 3).map(({ does, how }) => (
+          {gestures[mode].slice(0, 4).map(({ does, how }) => (
             <View key={does} style={styles.row}>
-              <Text kind="callout" color="muted" style={styles.how}>
+              <Text kind="callout" color="muted" maxFontSizeMultiplier={LARGEST} style={styles.how}>
                 {t(how)}
               </Text>
-              <Text kind="callout" style={styles.does}>
+              <Text kind="callout" maxFontSizeMultiplier={LARGEST} style={styles.does}>
                 {t(does)}
               </Text>
             </View>
           ))}
-          <Text kind="callout" color="primary" center style={styles.done}>
+          <Text kind="callout" color="primary" center maxFontSizeMultiplier={LARGEST} style={styles.done}>
             {t('gestures.start')}
           </Text>
         </Glass>
@@ -49,7 +52,8 @@ export function FirstGestures({ area }: { area: { top: number; bottom: number } 
 const styles = StyleSheet.create({
   place: { position: 'absolute', left: 0, right: 0, alignItems: 'center', justifyContent: 'center' },
   card: {
-    width: 300,
+    width: 330,
+    maxWidth: '92%',
     borderRadius: 28,
     borderCurve: 'continuous',
     paddingHorizontal: 22,

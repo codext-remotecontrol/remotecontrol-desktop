@@ -66,7 +66,7 @@ function open(id: string): void {
   const handle = RemoteEngine.connect(options)
   live.add(handle)
   openedWith = quality
-  useSession.setState({ ...INITIAL, quality, chat, handle, hasPicture: false })
+  useSession.setState({ ...INITIAL, quality, chat, handle, hasPicture: false, zoomed: false })
 }
 
 function close(): void {

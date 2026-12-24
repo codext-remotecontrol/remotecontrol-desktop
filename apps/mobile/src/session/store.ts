@@ -19,6 +19,8 @@ export type Session = SessionState & {
   pointerMode: PointerMode
   quality: Quality
   sound: boolean
+  /** Only a part of the computer's screen is in sight. */
+  zoomed: boolean
   /** Counts up to ask the screen for the whole picture again. */
   zoomResets: number
 }
@@ -33,6 +35,7 @@ export const IDLE: Session = {
   pointerMode: 'trackpad',
   quality: 'balanced',
   sound: false,
+  zoomed: false,
   zoomResets: 0,
 }
 

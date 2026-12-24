@@ -10,7 +10,7 @@ mod jni_api;
 pub mod keys;
 mod logging;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -216,10 +216,66 @@ fn error_json(e: &dyn std::fmt::Display) -> String {
     serde_json::json!({ "error": e.to_string() }).to_string()
 }
 
-fn forward(cb: &dyn SessionCallbacks, e: SessionEvent) {
+/// The computer's pointer. Linux hides it with an empty image, for example while someone types, where the others say
+/// that it is not visible. Phones need to know: a pointer moved with the finger has to stay in sight.
+#[derive(Default)]
+struct HostPointer {
+    empty: HashSet<u64>,
+    hidden: bool,
+    position: Option<(f32, f32, bool)>,
+}
+
+impl HostPointer {
+    fn moved(&mut self, cb: &dyn SessionCallbacks, x: f32, y: f32, visible: bool) {
+        self.position = Some((x, y, visible));
+        cb.cursor(x, y, visible && !self.hidden);
+    }
+
+    fn shaped(&mut self, cb: &dyn SessionCallbacks, id: u64, hot: (u16, u16), png: &[u8]) {
+        if is_empty(png) {
+            self.empty.insert(id);
+        } else {
+            self.empty.remove(&id);
+            cb.cursor_shape(id, hot.0, hot.1, png);
+        }
+        self.hide(cb, id);
+    }
+
+    fn selected(&mut self, cb: &dyn SessionCallbacks, id: u64) {
+        if !self.empty.contains(&id) {
+            cb.cursor_ref(id);
+        }
+        self.hide(cb, id);
+    }
+
+    fn hide(&mut self, cb: &dyn SessionCallbacks, id: u64) {
+        let hidden = self.empty.contains(&id);
+        if std::mem::replace(&mut self.hidden, hidden) == hidden {
+            return;
+        }
+        if let Some((x, y, visible)) = self.position {
+            cb.cursor(x, y, visible && !hidden);
+        }
+    }
+}
+
+/// Every pixel is transparent. The engine writes these images itself, always as RGBA.
+fn is_empty(png: &[u8]) -> bool {
+    let Ok(mut reader) = png::Decoder::new(std::io::Cursor::new(png)).read_info() else {
+        return false;
+    };
+    while let Ok(Some(row)) = reader.next_row() {
+        if row.data().as_chunks::<4>().0.iter().any(|px| px[3] != 0) {
+            return false;
+        }
+    }
+    true
+}
+
+fn forward(cb: &dyn SessionCallbacks, pointer: &mut HostPointer, e: SessionEvent) {
     match &e {
-        SessionEvent::CursorPos { x, y, visible } => return cb.cursor(*x, *y, *visible),
-        SessionEvent::CursorRef { id } => return cb.cursor_ref(*id),
+        SessionEvent::CursorPos { x, y, visible } => return pointer.moved(cb, *x, *y, *visible),
+        SessionEvent::CursorRef { id } => return pointer.selected(cb, *id),
         SessionEvent::CursorShape {
             id,
             hot_x,
@@ -229,7 +285,7 @@ fn forward(cb: &dyn SessionCallbacks, e: SessionEvent) {
         } => {
             let png = png.rsplit(',').next().unwrap_or_default();
             if let Ok(png) = B64.decode(png) {
-                cb.cursor_shape(*id, *hot_x, *hot_y, &png);
+                pointer.shaped(cb, *id, (*hot_x, *hot_y), &png);
             }
             return;
         }
@@ -242,13 +298,13 @@ fn forward(cb: &dyn SessionCallbacks, e: SessionEvent) {
 
 /// The session runs before anyone listens, so its state so far goes first, ahead of every later event.
 fn attach(session: &ViewerSession, cb: Arc<dyn SessionCallbacks>) {
-    let order = Arc::new(Mutex::new(()));
-    let snapshot_first = order.lock();
+    let pointer = Arc::new(Mutex::new(HostPointer::default()));
+    let mut snapshot_first = pointer.lock();
     let events: EventSink = {
-        let (cb, order) = (cb.clone(), order.clone());
+        let (cb, pointer) = (cb.clone(), pointer.clone());
         Arc::new(move |e| {
-            let _after_snapshot = order.lock();
-            forward(&*cb, e);
+            let mut after_snapshot = pointer.lock();
+            forward(&*cb, &mut after_snapshot, e);
         })
     };
     let video: VideoSink = {
@@ -268,13 +324,14 @@ fn attach(session: &ViewerSession, cb: Arc<dyn SessionCallbacks>) {
     };
     let snap = session.attach(events, video);
     if let Some(host) = snap.host {
-        forward(&*cb, SessionEvent::Host(host));
+        forward(&*cb, &mut snapshot_first, SessionEvent::Host(host));
     }
     if let Some(v) = snap.video {
-        forward(&*cb, SessionEvent::VideoConfig(v));
+        forward(&*cb, &mut snapshot_first, SessionEvent::VideoConfig(v));
     }
     forward(
         &*cb,
+        &mut snapshot_first,
         SessionEvent::Status {
             status: snap.status,
             sas: snap.sas,
@@ -488,6 +545,64 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct Pointer(Mutex<Vec<String>>);
+
+    impl Pointer {
+        fn take(&self) -> Vec<String> {
+            std::mem::take(&mut self.0.lock())
+        }
+    }
+
+    impl SessionCallbacks for Pointer {
+        fn event(&self, _: &str) {}
+        fn cursor(&self, x: f32, _: f32, visible: bool) {
+            self.0.lock().push(format!("at {x} {visible}"));
+        }
+        fn cursor_shape(&self, id: u64, _: u16, _: u16, _: &[u8]) {
+            self.0.lock().push(format!("shape {id}"));
+        }
+        fn cursor_ref(&self, id: u64) {
+            self.0.lock().push(format!("ref {id}"));
+        }
+        fn video(&self, _: &[u8], _: bool, _: u32, _: u64) {}
+        fn audio(&self, _: &[f32]) {}
+        fn clipboard_text(&self, _: &str) {}
+        fn clipboard_image(&self, _: &[u8]) {}
+    }
+
+    fn image(alpha: u8) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, 2, 2);
+        enc.set_color(png::ColorType::Rgba);
+        let mut writer = enc.write_header().unwrap();
+        let mut pixels = [0; 16];
+        pixels[15] = alpha;
+        writer.write_image_data(&pixels).unwrap();
+        writer.finish().unwrap();
+        out
+    }
+
+    #[test]
+    fn an_empty_pointer_is_a_hidden_one() {
+        let (cb, mut p) = (Pointer::default(), HostPointer::default());
+        p.shaped(&cb, 1, (0, 0), &image(255));
+        p.moved(&cb, 0.5, 0.5, true);
+        assert_eq!(cb.take(), ["shape 1", "at 0.5 true"]);
+        p.shaped(&cb, 2, (0, 0), &image(0));
+        p.moved(&cb, 0.25, 0.5, true);
+        assert_eq!(cb.take(), ["at 0.5 false", "at 0.25 false"]);
+        p.selected(&cb, 1);
+        assert_eq!(cb.take(), ["ref 1", "at 0.25 true"]);
+        p.selected(&cb, 2);
+        p.moved(&cb, 0.25, 0.5, false);
+        p.selected(&cb, 1);
+        assert_eq!(
+            cb.take(),
+            ["at 0.25 false", "at 0.25 false", "ref 1", "at 0.25 false"]
+        );
+    }
 
     #[test]
     fn typing_splits_at_line_breaks() {

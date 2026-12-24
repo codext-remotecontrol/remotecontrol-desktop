@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 import { FlatList, StyleSheet, useWindowDimensions, View } from 'react-native'
-import { KeyboardAvoidingView } from 'react-native-keyboard-controller'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { t } from '@/i18n'
@@ -8,6 +7,7 @@ import { command } from '@/session/controller'
 import { atLoginScreen } from '@/session/covering'
 import type { ChatMessage } from '@/session/state'
 import { useSession, useSessionName } from '@/session/store'
+import { AboveKeyboard } from '@/ui/AboveKeyboard'
 import { Field } from '@/ui/Field'
 import { IconButton } from '@/ui/IconButton'
 import { SheetHeader } from '@/ui/SheetHeader'
@@ -55,12 +55,7 @@ export default function Chat() {
   return (
     <View style={styles.page} collapsable={false}>
       <SheetHeader title={t('chat.title')} subtitle={name} />
-      <KeyboardAvoidingView
-        behavior="padding"
-        style={styles.page}
-        automaticOffset
-        keyboardVerticalOffset={-Math.max(0, insets.bottom - 12)}
-      >
+      <AboveKeyboard style={styles.page}>
         <FlatList
           inverted
           data={[...chat].reverse()}
@@ -97,7 +92,7 @@ export default function Chat() {
             testID="send"
           />
         </View>
-      </KeyboardAvoidingView>
+      </AboveKeyboard>
     </View>
   )
 }
@@ -105,7 +100,7 @@ export default function Chat() {
 const styles = StyleSheet.create({
   page: { flex: 1 },
   list: { width: '100%', maxWidth: SHEET_WIDTH, alignSelf: 'center', padding: GUTTER, gap: 8, flexGrow: 1 },
-  empty: { paddingHorizontal: 24, paddingVertical: 32 },
+  empty: { paddingHorizontal: 24, paddingVertical: 24 },
   bubble: { maxWidth: '80%', borderRadius: 20, borderCurve: 'continuous', paddingHorizontal: 15, paddingVertical: 9 },
   mine: { alignSelf: 'flex-end' },
   theirs: { alignSelf: 'flex-start' },

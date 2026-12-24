@@ -43,7 +43,8 @@ class RemoteScreenView(context: Context, appContext: AppContext) : ExpoView(cont
   private val onInteraction by EventDispatcher()
 
   internal val settings = Settings()
-  private val density = resources.displayMetrics.density
+  // Changes without a new activity, see plugins/without-restarts.js.
+  private val density get() = resources.displayMetrics.density
   private val surface = SurfaceView(context)
   private val pointerView = PointerView(context)
   private val pointer = Pointer(pointerView, settings)

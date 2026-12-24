@@ -10,7 +10,7 @@ import { atLoginScreen } from '@/session/covering'
 import type { Stats } from '@/session/state'
 import { useSession, useSessionName } from '@/session/store'
 import { useNow } from '@/session/useNow'
-import { Group, Row } from '@/ui/Group'
+import { Group, GroupTitle, Row } from '@/ui/Group'
 import { Segmented } from '@/ui/Segmented'
 import { SheetHeader } from '@/ui/SheetHeader'
 import { Text } from '@/ui/Text'
@@ -38,7 +38,7 @@ export default function More() {
   const router = useRouter()
   const paddingBottom = useSheetPadding()
   const name = useSessionName()
-  const { host, permissions, stats, quality, sound, unread, recording, status, handle } = useSession()
+  const { host, permissions, stats, quality, sound, unread, recording, status, handle, zoomed } = useSession()
   const now = useNow(!!recording)
   const off = status !== 'connected' || !host
   const control = !!permissions?.control
@@ -105,16 +105,19 @@ export default function More() {
             {t('more.loginScreen', { name })}
           </Text>
         )}
-        <Segmented<Quality>
-          label={t('more.quality')}
-          value={quality}
-          options={[
-            { value: 'speed', label: t('quality.speed') },
-            { value: 'balanced', label: t('quality.balanced') },
-            { value: 'quality', label: t('quality.quality') },
-          ]}
-          onChange={setQuality}
-        />
+        <View>
+          <GroupTitle>{t('more.quality')}</GroupTitle>
+          <Segmented<Quality>
+            label={t('more.quality')}
+            value={quality}
+            options={[
+              { value: 'speed', label: t('quality.speed') },
+              { value: 'balanced', label: t('quality.balanced') },
+              { value: 'quality', label: t('quality.quality') },
+            ]}
+            onChange={setQuality}
+          />
+        </View>
         <Group>
           <Row
             icon="sound"
@@ -129,11 +132,13 @@ export default function More() {
               />
             }
           />
-          <Row
-            icon="zoomOut"
-            label={t('more.zoomOut')}
-            onPress={close(() => useSession.setState((s) => ({ zoomResets: s.zoomResets + 1 })))}
-          />
+          {zoomed && (
+            <Row
+              icon="zoomOut"
+              label={t('more.zoomOut')}
+              onPress={close(() => useSession.setState((s) => ({ zoomResets: s.zoomResets + 1 })))}
+            />
+          )}
           <Row icon="gestures" label={t('more.gestures')} onPress={() => router.replace('/session/gestures')} />
           {host?.os === 'windows' && (
             <Row

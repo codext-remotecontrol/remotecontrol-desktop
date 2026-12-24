@@ -49,22 +49,23 @@ function LiveSession() {
   const cameraSide = useCameraSide()
   const settings = useSettings()
   const session = useSession()
+  const { zoomed } = session
   const name = useSessionName()
   const savedAspect = useSessionComputer()?.aspect
   const locked = useLock((s) => s.locked)
+  const focused = useIsFocused()
   // On Android a text field in a sheet keeps the focus after it closed, unless the picture takes it back.
-  const covered = !useIsFocused() && Platform.OS === 'android'
+  const covered = !focused && Platform.OS === 'android'
 
   const screen = useRef<RemoteScreenRef>(null)
   const leaving = useRef(false)
   const [keyboard, setKeyboard] = useState(false)
   const [sticky, setSticky] = useState(NO_MODIFIERS)
   const [controls, setControls] = useState(true)
-  const [zoomed, setZoomed] = useState(false)
 
   const orientation = view.width > view.height ? 'landscape' : 'portrait'
   const landscapePhone = orientation === 'landscape' && !isTablet
-  const rows = view.width > 700 ? 1 : 2
+  const rows = view.width > 700 || orientation === 'landscape' ? 1 : 2
   const keyboardHeight = useKeyboardHeight()
   const detached = useDetachedKeyboard(keyboard, keyboardHeight)
   const typing = keyboard && (keyboardHeight > 0 || detached)
@@ -154,7 +155,7 @@ function LiveSession() {
             onZoomChange={({ nativeEvent }) => {
               const next = nativeEvent.scale > 1.01
               if (zoomed && !next) setControls(true)
-              setZoomed(next)
+              if (next !== zoomed) useSession.setState({ zoomed: next })
             }}
             onToggleControls={() => setControls((on) => !on)}
             onInteraction={({ nativeEvent }) => nativeEvent.active && coversPicture && setControls(false)}
@@ -198,7 +199,8 @@ function LiveSession() {
         )}
         {working && (
           <KeyboardStickyView
-            style={styles.keys}
+            // Beside a sheet on the iPad it would come up with the keyboard of the chat.
+            style={[styles.keys, !focused && styles.hidden]}
             offset={{
               closed: detached ? -insets.bottom : keyBarHeight(rows),
               opened: keyboardOutside - (keyboardBelow ? insets.bottom : 0),
@@ -225,4 +227,5 @@ function LiveSession() {
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: '#000000', overflow: 'hidden' },
   keys: { position: 'absolute', left: 0, right: 0, bottom: 0 },
+  hidden: { opacity: 0 },
 })

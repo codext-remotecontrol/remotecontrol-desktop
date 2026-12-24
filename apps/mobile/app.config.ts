@@ -6,14 +6,14 @@ const config: ExpoConfig = {
   name: 'RemoteControl',
   slug: 'remotecontrol',
   owner: 'codext-gmbh',
-  version: '1.0.0',
+  version: '1.0.1',
   scheme: 'remotecontrol',
   orientation: 'default',
   userInterfaceStyle: 'automatic',
   icon: './assets/icon.png',
   ios: {
     bundleIdentifier: 'de.codext.remotecontrol',
-    buildNumber: '2',
+    buildNumber: '3',
     supportsTablet: true,
     requireFullScreen: false,
     associatedDomains: ['applinks:codext.de'],
@@ -31,7 +31,7 @@ const config: ExpoConfig = {
   },
   android: {
     package: 'de.codext.remotecontrol',
-    versionCode: 4,
+    versionCode: 5,
     allowBackup: false,
     adaptiveIcon: {
       foregroundImage: './assets/icon-foreground.png',
@@ -97,7 +97,7 @@ const config: ExpoConfig = {
     'expo-web-browser',
     './plugins/with-release-signing',
     './plugins/without-mlkit',
-    './plugins/with-keyboard-changes',
+    './plugins/without-restarts',
   ],
   locales: {
     de: {
