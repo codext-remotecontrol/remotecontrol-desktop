@@ -86,6 +86,7 @@ internal class SoftKeyboard(
   private fun closed() {
     if (!wanted || !view.hasWindowFocus()) return
     wanted = false
+    manager.restartInput(view)
     onClosed()
   }
 
@@ -182,8 +183,8 @@ internal class SoftKeyboard(
       } else if (event.unicodeChar and Character.MIN_SUPPLEMENTARY_CODE_POINT.inv() >= ' '.code) {
         // A character, not a position: on the computer's keyboard it may sit elsewhere.
         if (down) input.text(String(Character.toChars(event.unicodeChar)))
-      } else if (event.isCtrlPressed && event.getUnicodeChar(0) >= ' '.code) {
-        if (down) input.shortcut(event.isShiftPressed, String(Character.toChars(event.getUnicodeChar(0))))
+      } else if ((event.isCtrlPressed || event.isMetaPressed) && event.getUnicodeChar(0).toChar().isLetter()) {
+        if (down) input.shortcut(event.metaState, event.getUnicodeChar(0).toChar().toString())
       } else {
         val code = domCode(event) ?: return super.sendKeyEvent(event)
         if (down) held += code else held -= code
@@ -194,7 +195,7 @@ internal class SoftKeyboard(
 
     /** The undo and redo buttons of some keyboards: a Z that says it is held with Ctrl, which nobody pressed. */
     private fun undoWithoutCtrl(event: KeyEvent) =
-      if (event.keyCode != KeyEvent.KEYCODE_Z || !event.isCtrlPressed || input.holdsCtrl) null
+      if (event.keyCode != KeyEvent.KEYCODE_Z || !event.isCtrlPressed || input.held and Mod.CTRL != 0) null
       else if (event.isShiftPressed) "redo" else "undo"
 
     private fun backspace() {

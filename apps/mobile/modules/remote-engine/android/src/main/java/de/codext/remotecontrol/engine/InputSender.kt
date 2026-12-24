@@ -1,6 +1,7 @@
 package de.codext.remotecontrol.engine
 
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.View
 
 internal object Button {
@@ -11,8 +12,17 @@ internal object Button {
   const val FORWARD = 4
 }
 
-/** Bits of the `modifiers` prop and their keys, in the order they are pressed. */
-private val MODIFIERS = listOf(1 to "ControlLeft", 2 to "AltLeft", 4 to "ShiftLeft", 8 to "MetaLeft")
+/** Bits of the `modifiers` prop. */
+internal object Mod {
+  const val CTRL = 1
+  const val ALT = 2
+  const val SHIFT = 4
+  const val META = 8
+}
+
+/** In the order they are pressed. */
+private val MODIFIERS =
+  listOf(Mod.CTRL to "ControlLeft", Mod.ALT to "AltLeft", Mod.SHIFT to "ShiftLeft", Mod.META to "MetaLeft")
 
 /**
  * Sends input in order. The first motion after a pause leaves at once, further ones at most every [INTERVAL_MS];
@@ -128,13 +138,17 @@ internal class InputSender(
     if (held != 0) onModifiersUsed()
   }
 
-  val holdsCtrl get() = "ControlLeft" in keys || "ControlRight" in keys
+  /** Modifiers that are down on the computer. */
+  val held get() = MODIFIERS.sumOf { (bit, key) -> if (key in keys || key.replace("Left", "Right") in keys) bit else 0 }
 
-  /** A letter with Ctrl from an on-screen keyboard, which presses Ctrl itself or only says so. */
-  fun shortcut(shift: Boolean, letter: String) {
+  /** A letter from an on-screen keyboard with Ctrl or Meta, which it pressed before or only names in `metaState`. */
+  fun shortcut(metaState: Int, letter: String) {
     onClickOrKey()
     flush()
-    session?.shortcut((if (holdsCtrl) 0 else CTRL or (if (shift) SHIFT else 0)) or modifiers, letter)
+    var named = if (metaState and KeyEvent.META_CTRL_ON != 0) Mod.CTRL else 0
+    if (metaState and KeyEvent.META_SHIFT_ON != 0) named = named or Mod.SHIFT
+    if (metaState and KeyEvent.META_META_ON != 0) named = named or Mod.META
+    session?.shortcut(named and held.inv() or modifiers, letter)
     if (modifiers != 0) onModifiersUsed()
   }
 
@@ -167,7 +181,5 @@ internal class InputSender(
 
   private companion object {
     const val INTERVAL_MS = 8L
-    const val CTRL = 1
-    const val SHIFT = 4
   }
 }
