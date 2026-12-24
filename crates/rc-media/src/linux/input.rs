@@ -3,9 +3,10 @@
 //! a few of those, so all sessions share them.
 
 use std::collections::VecDeque;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use parking_lot::{Mutex, MutexGuard};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
     AtomEnum, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, KEY_PRESS_EVENT,
@@ -27,20 +28,11 @@ const REMAP_SETTLE: Duration = Duration::from_millis(30);
 /// that was killed, so the next one finds them.
 const BOUND: &[u8] = b"_REMOTECONTROL_KEYCODES";
 
-/// Held from binding keycodes until they are typed: the next session may bind the same ones.
-static TYPING: Mutex<Typing> = Mutex::new(Typing {
-    sessions: 0,
-    last: None,
-});
-
-pub(super) struct Typing {
-    pub(super) sessions: usize,
-    last: Option<Instant>,
-}
-
-pub(super) fn typing() -> MutexGuard<'static, Typing> {
-    TYPING.lock().unwrap_or_else(|e| e.into_inner())
-}
+/// How many sessions this process has. The last one gives the keycodes back.
+pub(super) static SESSIONS: AtomicUsize = AtomicUsize::new(0);
+/// Held from binding keycodes until they are typed, because the next session may bind the same ones. Holds when that
+/// was last.
+static TYPED: Mutex<Option<Instant>> = Mutex::new(None);
 
 pub struct XTestInjector {
     conn: RustConnection,
@@ -69,7 +61,7 @@ impl XTestInjector {
             .reply()
             .map_err(|e| x_err("InternAtom", e))?
             .atom;
-        typing().sessions += 1;
+        SESSIONS.fetch_add(1, Ordering::Relaxed);
         let inj = Self {
             conn,
             root,
@@ -142,19 +134,22 @@ impl XTestInjector {
             .collect())
     }
 
-    /// Binds `syms` to spare keycodes (reusing ones that already carry a keysym) and returns the keycode per keysym.
+    /// Binds as many of `syms` as there are spare keycodes (reusing ones that already carry a keysym) and returns
+    /// the keycode per keysym.
     fn bind(&self, syms: &[u32], last_typed: Option<Instant>) -> Result<Vec<(u8, u32)>> {
         let (per, map) = self.mapping()?;
-        let (mut out, others): (Vec<_>, Vec<_>) = self
-            .bound(per, &map)?
-            .into_iter()
-            .partition(|b| syms.contains(&b.1));
-        let mut others = VecDeque::from(others);
-        let mut empty = (self.min_keycode..=self.max_keycode)
+        let ours = self.bound(per, &map)?;
+        let empty: Vec<u8> = (self.min_keycode..=self.max_keycode)
             .zip(map.chunks(per))
             .rev()
             .filter(|(_, syms)| syms.iter().all(|&s| s == 0))
-            .map(|(k, _)| k);
+            .map(|(k, _)| k)
+            .collect();
+        let syms = &syms[..syms.len().min(ours.len() + empty.len())];
+        let (mut out, others): (Vec<_>, Vec<_>) =
+            ours.into_iter().partition(|b| syms.contains(&b.1));
+        let mut others = VecDeque::from(others);
+        let mut empty = empty.into_iter();
         let (mut changed, mut taken) = (Vec::new(), false);
         for &sym in syms {
             if out.iter().any(|b| b.1 == sym) {
@@ -171,9 +166,8 @@ impl XTestInjector {
             out.push((k, sym));
             changed.push((k, sym));
         }
-        // Clients look up a key when they get to it; it must still mean what it meant when it was typed.
-        if taken && let Some(last) = last_typed {
-            std::thread::sleep(REMAP_SETTLE.saturating_sub(last.elapsed()));
+        if taken {
+            wait_until_read(last_typed);
         }
         for &(k, sym) in &changed {
             self.conn
@@ -217,12 +211,20 @@ impl XTestInjector {
     }
 }
 
+/// Clients look up a key when they get to it, so it has to keep its meaning a little longer than it is pressed.
+fn wait_until_read(typed: Option<Instant>) {
+    if let Some(typed) = typed {
+        std::thread::sleep(REMAP_SETTLE.saturating_sub(typed.elapsed()));
+    }
+}
+
 impl Drop for XTestInjector {
     fn drop(&mut self) {
         let _ = self.release_all();
-        let mut typing = typing();
-        typing.sessions -= 1;
-        if typing.sessions == 0 {
+        SESSIONS.fetch_sub(1, Ordering::Relaxed);
+        let typed = TYPED.lock();
+        if SESSIONS.load(Ordering::Relaxed) == 0 {
+            wait_until_read(*typed);
             let _ = self.unbind_all();
         }
     }
@@ -308,7 +310,6 @@ impl InputInjector for XTestInjector {
 
     fn text(&mut self, text: &str) -> Result<()> {
         let chars: Vec<char> = text.replace("\r\n", "\n").chars().collect();
-        let mut typing = typing();
         let mut i = 0;
         while i < chars.len() {
             let mut syms: Vec<u32> = Vec::new();
@@ -323,12 +324,8 @@ impl InputInjector for XTestInjector {
                 }
                 end += 1;
             }
-            let bound = self.bind(&syms, typing.last)?;
-            if bound.is_empty() {
-                return Err(MediaError::Other(anyhow::anyhow!(
-                    "no spare keycode to type text"
-                )));
-            }
+            let mut last_typed = TYPED.lock();
+            let bound = self.bind(&syms, *last_typed)?;
             let mut typed = i;
             for &c in &chars[i..end] {
                 let s = keymap::keysym_for_char(c);
@@ -340,7 +337,14 @@ impl InputInjector for XTestInjector {
                 typed += 1;
             }
             self.conn.sync().map_err(|e| x_err("X11 sync", e))?;
-            typing.last = Some(Instant::now());
+            *last_typed = Some(Instant::now());
+            // Without the fair unlock, a long text would keep the other sessions waiting until its end.
+            MutexGuard::unlock_fair(last_typed);
+            if typed == i {
+                return Err(MediaError::Other(anyhow::anyhow!(
+                    "no spare keycode to type text"
+                )));
+            }
             i = typed;
         }
         Ok(())
