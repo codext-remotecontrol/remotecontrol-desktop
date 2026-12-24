@@ -26,6 +26,8 @@ struct Viewport {
     case glide
   }
 
+  /// The size of a whole picture that only counts as zoomed because the keyboard took its room.
+  private var wholeAt: CGFloat?
   /// Where a gesture would put the picture without rubber bands, and the point it scales around.
   private var held: Placement?
   private var anchor: CGPoint?
@@ -66,9 +68,11 @@ struct Viewport {
     let sameShape = picture.height > 0 && abs(size.width / size.height - picture.width / picture.height) < 0.01
     let relative = sameShape ? center(of: target) : nil
     let zoom = sameShape ? self.zoom : 1
+    let staysWhole = sameShape && target.scale == wholeAt
     picture = size
     guard isReady else { return }
     settle(placement(center: relative ?? CGPoint(x: 0.5, y: 0.5), scale: fit * zoom), animated: false)
+    wholeAt = staysWhole ? target.scale : nil
   }
 
   /// Keeps what is in the middle there, and a zoomed picture at its size; with `keepsSize` any picture. The point
@@ -77,7 +81,10 @@ struct Viewport {
     guard new != area || sitsOnTop != self.sitsOnTop else { return }
     let wasReady = isReady
     let center = wasReady ? center(of: target) : CGPoint(x: 0.5, y: 0.5)
-    let scale = isZoomed || keepsSize ? target.scale : 0
+    let whole = !isZoomed || target.scale == wholeAt
+    let turnsUpright = sitsOnTop && !self.sitsOnTop
+    let scale = whole && (turnsUpright || !(isZoomed || keepsSize)) ? 0 : target.scale
+    wholeAt = whole && scale > 0 ? scale : nil
     area = new
     self.sitsOnTop = sitsOnTop
     guard isReady else { return }
