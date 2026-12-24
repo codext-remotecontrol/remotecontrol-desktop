@@ -12,11 +12,21 @@ type Props = { title: string; subtitle?: string; leading?: ReactNode; trailing?:
 
 export function SheetHeader({ title, subtitle, leading, trailing }: Props) {
   const router = useRouter()
+  // The same on both sides, so that the title stays in the middle.
+  const side = [styles.side, { minWidth: trailing ? 82 : 36 }]
   return (
     <View style={styles.header}>
-      <View style={styles.side}>{leading}</View>
+      <View style={side}>{leading}</View>
       <View style={styles.titles}>
-        <Text kind="headline" center numberOfLines={1} accessibilityRole="header" maxFontSizeMultiplier={1.4}>
+        <Text
+          kind="headline"
+          center
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.8}
+          accessibilityRole="header"
+          maxFontSizeMultiplier={1.4}
+        >
           {title}
         </Text>
         {subtitle && (
@@ -25,7 +35,7 @@ export function SheetHeader({ title, subtitle, leading, trailing }: Props) {
           </Text>
         )}
       </View>
-      <View style={[styles.side, styles.trailing]}>
+      <View style={[side, styles.trailing]}>
         {trailing}
         <IconButton icon="close" label={t('common.close')} filled onPress={() => router.back()} testID="close" />
       </View>
@@ -45,7 +55,7 @@ const styles = StyleSheet.create({
     paddingBottom: 10,
     gap: 8,
   },
-  side: { flexBasis: 80, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  side: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   trailing: { justifyContent: 'flex-end' },
   titles: { flex: 1 },
 })

@@ -18,6 +18,8 @@ const PADDING = 7
 /** Keys beside each other on a phone in portrait. */
 const COLUMNS = 8
 const WIDE_KEY = 50
+/** With less left for the shortcuts, all keys scroll in one row. */
+const PAGE_ROOM = 100
 /** The bar reaches under the round corners of the keyboard. */
 const UNDER = 40
 const DOUBLE_TAP_MS = 320
@@ -69,13 +71,16 @@ export function KeyBar({ rows, sticky, onSticky, onHide, inset }: Props) {
   const cap = (key: KeyCap, fixedWidth?: number) => (
     <Cap key={key.id} cap={key} sticky={sticky} width={fixedWidth} onPress={() => press(key)} />
   )
-  const system = keys.system.map((k) => cap(k, keyWidth))
+  const fixed = (keys.system.length + keys.arrows.length + 2) * (WIDE_KEY + GAP)
+  const tight = rows === 1 && width - 2 * padding - fixed < PAGE_ROOM
+  const system = keys.system.map((k) => cap(k, tight ? undefined : keyWidth))
   const paging = (
     <>
       <Tool icon="moreKeys" width={keyWidth} label={t('key.more')} active={more} onPress={() => setMore((on) => !on)} />
       <Tool icon="hideKeyboard" width={keyWidth} label={t('key.hideKeyboard')} onPress={onHide} />
     </>
   )
+  const arrows = keys.arrows.map((k) => cap(k, tight ? undefined : keyWidth))
   const page = (
     <View style={styles.page}>
       <ScrollView
@@ -85,20 +90,25 @@ export function KeyBar({ rows, sticky, onSticky, onHide, inset }: Props) {
         keyboardShouldPersistTaps="always"
         contentContainerStyle={styles.keys}
       >
+        {tight && system}
+        {tight && !more && arrows}
         {(more ? keys.navigation : keys.shortcuts).map((k) => cap(k))}
       </ScrollView>
     </View>
   )
-  const arrows = keys.arrows.map((k) => cap(k, keyWidth))
 
   return (
     <View style={[styles.bar, { height: keyBarHeight(rows) + UNDER, paddingHorizontal: padding }]}>
       {rows === 1 ? (
         <View style={styles.row}>
-          {system}
-          <View style={styles.gap} />
-          {arrows}
-          <View style={styles.gap} />
+          {!tight && (
+            <>
+              {system}
+              <View style={styles.gap} />
+              {arrows}
+              <View style={styles.gap} />
+            </>
+          )}
           {page}
           {paging}
         </View>

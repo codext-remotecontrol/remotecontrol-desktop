@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router'
 import { useEffect, useState } from 'react'
-import { StyleSheet, View } from 'react-native'
+import { StyleSheet, useWindowDimensions, View } from 'react-native'
 
 import { t } from '@/i18n'
 import { formatId, idDigits, idProblem, ID_LENGTH } from '@/lib/id'
@@ -17,6 +17,9 @@ import { Toggle } from '@/ui/Toggle'
 import { SHEET_WIDTH } from '@/ui/theme'
 import { useSheetPadding } from '@/ui/useSheetPadding'
 
+/** The keyboard would cover the buttons on screens lower than this. */
+const LOW_SCREEN = 700
+
 export default function Connect() {
   const router = useRouter()
   const paddingBottom = useSheetPadding()
@@ -24,6 +27,7 @@ export default function Connect() {
   const pending = usePendingLink((s) => s.target)
   const [target, setTarget] = useState<ConnectTarget>(pending ?? { id: '' })
   const [fromLink] = useState(!!pending)
+  const low = useWindowDimensions().height < LOW_SCREEN
   const [remember, setRemember] = useState(true)
   const [typedId, setTypedId] = useState(formatId(target.id))
 
@@ -53,11 +57,11 @@ export default function Connect() {
   return (
     <View style={{ paddingBottom }}>
       <SheetHeader title={t('connect.title')} />
-      <View style={styles.body}>
+      <View style={[styles.body, low && styles.low]}>
         <View style={styles.block}>
           <Field
             large
-            autoFocus={!fromLink}
+            autoFocus={!fromLink && !low}
             value={typedId}
             onChangeText={changeId}
             placeholder="000 000 000"
@@ -120,6 +124,7 @@ export default function Connect() {
 
 const styles = StyleSheet.create({
   body: { paddingHorizontal: 20, paddingTop: 10, gap: 20, width: '100%', maxWidth: SHEET_WIDTH, alignSelf: 'center' },
+  low: { paddingTop: 4, gap: 14 },
   block: { gap: 9 },
   remember: {
     flexDirection: 'row',

@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router'
-import { Share, StyleSheet, View } from 'react-native'
+import { ScrollView, Share, StyleSheet, View } from 'react-native'
 
 import { t } from '@/i18n'
 import { WEBSITE } from '@/lib/website'
@@ -12,7 +12,7 @@ export function EmptyState() {
   const router = useRouter()
   const colors = useColors()
   return (
-    <View style={styles.page}>
+    <ScrollView alwaysBounceVertical={false} contentContainerStyle={styles.page}>
       <View style={styles.text}>
         <Icon name="laptop" size={72} color={colors.primary} weight="light" />
         <Text kind="hero" center accessibilityRole="header" style={styles.title}>
@@ -32,12 +32,12 @@ export function EmptyState() {
         />
         <Button title={t('empty.share')} variant="plain" onPress={() => void Share.share({ message: WEBSITE })} />
       </View>
-    </View>
+    </ScrollView>
   )
 }
 
 const styles = StyleSheet.create({
-  page: { flex: 1, justifyContent: 'center', alignSelf: 'center', width: '100%', maxWidth: 420, padding: 28, gap: 40 },
+  page: { flexGrow: 1, justifyContent: 'center', alignSelf: 'center', width: '100%', maxWidth: 420, padding: 28, gap: 40 },
   text: { alignItems: 'center', gap: 10 },
   title: { marginTop: 14 },
   actions: { gap: 12 },

@@ -6,6 +6,7 @@ type GestureRow = { does: MessageKey; how: MessageKey }
 /** docs/MOBILE.md, the ones that matter first. */
 export const gestures: Record<PointerMode, GestureRow[]> = {
   trackpad: [
+    { does: 'gestures.move', how: 'gestures.oneFinger' },
     { does: 'gestures.click', how: 'gestures.tap' },
     { does: 'gestures.rightClick', how: 'gestures.twoFingerTap' },
     { does: 'gestures.scroll', how: 'gestures.twoFingerMove' },

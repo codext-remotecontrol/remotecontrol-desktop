@@ -10,9 +10,10 @@ import { byRelay } from '@/lib/relay'
 import { useComputers } from './computers'
 import { settings } from './settings'
 
-type State = { presence: Presence; reachable: boolean }
+/** `asked`: the server has answered or could not be reached. */
+type State = { presence: Presence; reachable: boolean; asked: boolean }
 
-export const usePresence = create<State>(() => ({ presence: {}, reachable: true }))
+export const usePresence = create<State>(() => ({ presence: {}, reachable: true, asked: false }))
 
 const POLL_MS = 15_000
 const POLL_WAKING_MS = 3_000
@@ -25,7 +26,7 @@ export async function refreshPresence(): Promise<void> {
   if (groups.length === 0) return
   const results = await Promise.allSettled(groups.map(({ url, ids }) => RemoteEngine.presence(ids, url)))
   const known = results.filter((r) => r.status === 'fulfilled').map((r) => r.value)
-  usePresence.setState({ presence: Object.assign({}, ...known) as Presence, reachable: known.length > 0 })
+  usePresence.setState({ presence: Object.assign({}, ...known) as Presence, reachable: known.length > 0, asked: true })
 }
 
 export async function wakeComputer(macs: string[]): Promise<void> {

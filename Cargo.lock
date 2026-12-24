@@ -4238,6 +4238,7 @@ dependencies = [
  "jni 0.21.1",
  "opus",
  "parking_lot",
+ "png",
  "rc-engine",
  "rc-media",
  "rc-proto",

@@ -13,6 +13,7 @@ const light = {
   separator: 'rgba(0,0,0,0.09)',
   fill: 'rgba(0,0,0,0.055)',
   press: 'rgba(0,0,0,0.07)',
+  selected: '#d6e5fd',
 }
 
 export type Colors = typeof light
@@ -29,6 +30,7 @@ const dark: Colors = {
   separator: 'rgba(255,255,255,0.09)',
   fill: 'rgba(255,255,255,0.08)',
   press: 'rgba(255,255,255,0.1)',
+  selected: '#204873',
 }
 
 /** The session is dark in both appearances, like a video. */

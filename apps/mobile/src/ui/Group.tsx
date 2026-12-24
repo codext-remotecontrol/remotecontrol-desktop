@@ -6,17 +6,21 @@ import type { IconName } from './icons'
 import { Text } from './Text'
 import { type Colors, useColors } from './theme'
 
+export function GroupTitle({ children }: { children: string }) {
+  return (
+    <Text kind="footnote" color="muted" accessibilityRole="header" style={styles.title}>
+      {children}
+    </Text>
+  )
+}
+
 /** A block of rows, as in the system's settings. */
 export function Group({ title, footer, children }: { title?: string; footer?: string; children: ReactNode }) {
   const colors = useColors()
   const rows = Children.toArray(children).filter(isValidElement)
   return (
     <View>
-      {title && (
-        <Text kind="footnote" color="muted" accessibilityRole="header" style={styles.title}>
-          {title}
-        </Text>
-      )}
+      {title && <GroupTitle>{title}</GroupTitle>}
       <View style={[styles.group, { backgroundColor: colors.card }]}>
         {rows.map((row, i) => (
           <Fragment key={row.key}>

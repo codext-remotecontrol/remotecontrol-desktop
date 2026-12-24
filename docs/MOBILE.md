@@ -66,6 +66,7 @@ The patches in `apps/mobile/patches` have to be made again when the package gets
 - `@expo/ui`: menus and dialogs on Android take the blue of the app (`src/ui/NativeTheme.android.tsx`) instead of the
   pink Material picks by itself.
 - `expo-sqlite`: iOS no longer asks for an extension the app doesn't use, which took half a second of every start.
+- `expo-symbols`: icons on Android ignore the text size of the system. Their box doesn't grow, so they were cut off.
 - `react-native-screens`: a sheet on Android whose content grew right before it slid in went back below the edge of the
   screen, in about 1 of 150 openings.
 
@@ -73,5 +74,6 @@ The patches in `apps/mobile/patches` have to be made again when the package gets
 
 - While the screen turns or folds, the system reports the keyboard as gone or takes the focus from the window for a
   moment. `SoftKeyboard.kt` looks again before it believes that somebody closed it.
+- `KeyboardAvoidingView` measures a sheet while it still slides in. `src/ui/AboveKeyboard.android.tsx` does without.
 - The sound buffer starts at 20 ms and grows when the output drops out: some outputs, such as Bluetooth, fetch more than
   that at once.

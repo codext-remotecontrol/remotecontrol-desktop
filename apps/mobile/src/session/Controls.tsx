@@ -14,6 +14,7 @@ import { scheduleOnRN } from 'react-native-worklets'
 
 import { t } from '@/i18n'
 import { tick } from '@/lib/haptics'
+import { toast } from '@/state/toast'
 import { Glass } from '@/ui/Glass'
 import { Icon } from '@/ui/Icon'
 import { IconButton } from '@/ui/IconButton'
@@ -113,6 +114,7 @@ function Buttons({ onKeyboard, onLeave }: { onKeyboard: () => void; onLeave: () 
   const switchMode = () => {
     tick()
     useSession.setState({ pointerMode: trackpad ? 'touch' : 'trackpad' })
+    toast(t(trackpad ? 'bar.touchHint' : 'bar.trackpadHint'))
   }
   return (
     <>

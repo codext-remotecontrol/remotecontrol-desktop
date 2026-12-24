@@ -1,13 +1,13 @@
 import SegmentedControl from '@expo/ui/community/segmented-control'
 
-type Props<T extends string> = {
+export type SegmentedProps<T extends string> = {
   label: string
   value: T
   options: { value: T; label: string }[]
   onChange: (value: T) => void
 }
 
-export function Segmented<T extends string>({ label, value, options, onChange }: Props<T>) {
+export function Segmented<T extends string>({ label, value, options, onChange }: SegmentedProps<T>) {
   return (
     <SegmentedControl
       accessibilityLabel={label}

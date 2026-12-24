@@ -9,7 +9,7 @@ import { Text } from '@/ui/Text'
 import { gestures } from './gestures'
 import { useSession } from './store'
 
-/** Three gestures, once, in the first session. */
+/** The first gestures, once, in the first session. */
 export function FirstGestures({ area }: { area: { top: number; bottom: number } }) {
   const seen = useSettings((s) => s.gesturesSeen)
   const mode = useSession((s) => s.pointerMode)
@@ -27,7 +27,7 @@ export function FirstGestures({ area }: { area: { top: number; bottom: number } 
         testID="gestures-seen"
       >
         <Glass style={styles.card}>
-          {gestures[mode].slice(0, 3).map(({ does, how }) => (
+          {gestures[mode].slice(0, 4).map(({ does, how }) => (
             <View key={does} style={styles.row}>
               <Text kind="callout" color="muted" style={styles.how}>
                 {t(how)}

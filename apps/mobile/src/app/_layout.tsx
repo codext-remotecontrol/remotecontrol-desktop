@@ -58,11 +58,12 @@ export default function Layout() {
   // Opaque: through glass the picture behind would make the text hard to read.
   const contentStyle = { backgroundColor: background }
   const fitted: NativeStackNavigationOptions = { ...sheet, contentStyle, sheetAllowedDetents: 'fitToContents' }
-  // With two heights Android lays the content out for the taller one, so its bottom would be off the screen.
+  // With two heights Android lays the content out for the taller one, so its bottom would be off the screen. A sheet
+  // with room above it moves up with the keyboard, and what stands on the keyboard would be too high.
   const tall: NativeStackNavigationOptions = {
     ...sheet,
     contentStyle,
-    sheetAllowedDetents: Platform.OS === 'android' ? [0.92] : [0.65, 1],
+    sheetAllowedDetents: Platform.OS === 'android' ? [1] : [0.65, 1],
   }
 
   useEffect(() => void SystemUI.setBackgroundColorAsync(background), [background])

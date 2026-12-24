@@ -127,7 +127,7 @@ internal class Pointer(private val view: PointerView, private val settings: Sett
   private fun adoptHost() {
     val c = session?.cursor ?: return
     shownOnHost = c.visible
-    if (c.visible && SystemClock.uptimeMillis() - movedAt >= settleTime()) {
+    if (SystemClock.uptimeMillis() - movedAt >= settleTime()) {
       x = c.x
       y = c.y
     }

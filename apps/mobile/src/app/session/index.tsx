@@ -49,6 +49,7 @@ function LiveSession() {
   const cameraSide = useCameraSide()
   const settings = useSettings()
   const session = useSession()
+  const { zoomed } = session
   const name = useSessionName()
   const savedAspect = useSessionComputer()?.aspect
   const locked = useLock((s) => s.locked)
@@ -60,11 +61,10 @@ function LiveSession() {
   const [keyboard, setKeyboard] = useState(false)
   const [sticky, setSticky] = useState(NO_MODIFIERS)
   const [controls, setControls] = useState(true)
-  const [zoomed, setZoomed] = useState(false)
 
   const orientation = view.width > view.height ? 'landscape' : 'portrait'
   const landscapePhone = orientation === 'landscape' && !isTablet
-  const rows = view.width > 700 ? 1 : 2
+  const rows = view.width > 700 || orientation === 'landscape' ? 1 : 2
   const keyboardHeight = useKeyboardHeight()
   const detached = useDetachedKeyboard(keyboard, keyboardHeight)
   const typing = keyboard && (keyboardHeight > 0 || detached)
@@ -154,7 +154,7 @@ function LiveSession() {
             onZoomChange={({ nativeEvent }) => {
               const next = nativeEvent.scale > 1.01
               if (zoomed && !next) setControls(true)
-              setZoomed(next)
+              useSession.setState({ zoomed: next })
             }}
             onToggleControls={() => setControls((on) => !on)}
             onInteraction={({ nativeEvent }) => nativeEvent.active && coversPicture && setControls(false)}
