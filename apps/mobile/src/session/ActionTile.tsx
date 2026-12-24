@@ -31,7 +31,7 @@ export function ActionTile({ icon, label, badge, active, disabled, onPress, test
       ]}
     >
       <Icon name={icon} size={24} color={active ? colors.destructive : colors.text} />
-      <Text kind="footnote" center numberOfLines={2} maxFontSizeMultiplier={1.4} style={styles.label}>
+      <Text kind="footnote" center numberOfLines={2} maxFontSizeMultiplier={1.25} style={styles.label}>
         {label}
       </Text>
       {badge && (
@@ -55,7 +55,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    padding: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 4,
   },
   label: { fontWeight: '500' },
   badge: { position: 'absolute', top: 8, right: 10, borderRadius: 10, paddingHorizontal: 7, paddingVertical: 2 },
