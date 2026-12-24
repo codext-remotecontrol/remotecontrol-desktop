@@ -9,6 +9,8 @@ export function useKeyboardHeight(): number {
       KeyboardEvents.addListener('keyboardWillShow', (e) => setHeight(e.height)),
       KeyboardEvents.addListener('keyboardDidShow', (e) => setHeight(e.height)),
       KeyboardEvents.addListener('keyboardWillHide', () => setHeight(0)),
+      // The only one Android sends when the screen turns.
+      KeyboardEvents.addListener('keyboardDidHide', () => setHeight(0)),
     ]
     return () => subscriptions.forEach((s) => s.remove())
   }, [])

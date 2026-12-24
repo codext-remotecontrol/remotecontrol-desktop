@@ -31,7 +31,7 @@ const config: ExpoConfig = {
   },
   android: {
     package: 'de.codext.remotecontrol',
-    versionCode: 3,
+    versionCode: 4,
     allowBackup: false,
     adaptiveIcon: {
       foregroundImage: './assets/icon-foreground.png',
