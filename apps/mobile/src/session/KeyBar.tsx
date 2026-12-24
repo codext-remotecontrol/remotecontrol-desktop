@@ -93,6 +93,7 @@ export function KeyBar({ rows, sticky, onSticky, onHide, inset }: Props) {
         {tight && system}
         {tight && !more && arrows}
         {(more ? keys.navigation : keys.shortcuts).map((k) => cap(k))}
+        {tight && more && arrows}
       </ScrollView>
     </View>
   )

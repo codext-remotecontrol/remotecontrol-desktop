@@ -17,7 +17,7 @@ export const de: Record<MessageKey, string> = {
   'home.unreachable': 'Keine Verbindung zum Server',
   'home.online': 'Online',
   'home.offline': 'Offline',
-  'home.lastSeen': 'Zuletzt online {time}',
+  'home.lastSeen': 'Zuletzt {time}',
   'home.woken': 'Weckruf an {name} gesendet',
   'home.wakeFailed': '{name} konnte nicht aufgeweckt werden',
 

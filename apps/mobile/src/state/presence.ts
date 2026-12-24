@@ -24,7 +24,13 @@ let wakingUntil = 0
 export async function refreshPresence(): Promise<void> {
   const groups = byRelay(useComputers.getState().computers, settings().relayUrl)
   if (groups.length === 0) return
-  const results = await Promise.allSettled(groups.map(({ url, ids }) => RemoteEngine.presence(ids, url)))
+  const ask = async ({ url, ids }: (typeof groups)[number]) => {
+    const answer = await RemoteEngine.presence(ids, url)
+    // Another relay may take ten seconds to fail.
+    usePresence.setState((s) => ({ presence: { ...s.presence, ...answer }, reachable: true, asked: true }))
+    return answer
+  }
+  const results = await Promise.allSettled(groups.map(ask))
   const known = results.filter((r) => r.status === 'fulfilled').map((r) => r.value)
   usePresence.setState({ presence: Object.assign({}, ...known) as Presence, reachable: known.length > 0, asked: true })
 }

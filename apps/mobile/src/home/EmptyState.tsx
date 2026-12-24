@@ -1,5 +1,6 @@
 import { useRouter } from 'expo-router'
 import { ScrollView, Share, StyleSheet, View } from 'react-native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { t } from '@/i18n'
 import { WEBSITE } from '@/lib/website'
@@ -11,8 +12,9 @@ import { useColors } from '@/ui/theme'
 export function EmptyState() {
   const router = useRouter()
   const colors = useColors()
+  const { bottom } = useSafeAreaInsets()
   return (
-    <ScrollView alwaysBounceVertical={false} contentContainerStyle={styles.page}>
+    <ScrollView alwaysBounceVertical={false} contentContainerStyle={[styles.page, { paddingBottom: 28 + bottom }]}>
       <View style={styles.text}>
         <Icon name="laptop" size={72} color={colors.primary} weight="light" />
         <Text kind="hero" center accessibilityRole="header" style={styles.title}>

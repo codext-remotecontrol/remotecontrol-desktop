@@ -97,7 +97,7 @@ const config: ExpoConfig = {
     'expo-web-browser',
     './plugins/with-release-signing',
     './plugins/without-mlkit',
-    './plugins/with-keyboard-changes',
+    './plugins/without-restarts',
   ],
   locales: {
     de: {

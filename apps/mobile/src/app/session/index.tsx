@@ -154,7 +154,7 @@ function LiveSession() {
             onZoomChange={({ nativeEvent }) => {
               const next = nativeEvent.scale > 1.01
               if (zoomed && !next) setControls(true)
-              useSession.setState({ zoomed: next })
+              if (next !== zoomed) useSession.setState({ zoomed: next })
             }}
             onToggleControls={() => setControls((on) => !on)}
             onInteraction={({ nativeEvent }) => nativeEvent.active && coversPicture && setControls(false)}
