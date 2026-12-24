@@ -27,7 +27,7 @@ internal class Picture(
       pointer.hasPicture = value
     }
 
-  private val margin = FOLLOW_MARGIN_DP * surface.resources.displayMetrics.density
+  private val margin get() = FOLLOW_MARGIN_DP * surface.resources.displayMetrics.density
   private var viewWidth = 0
   private var viewHeight = 0
   private val obscured = FloatArray(4)

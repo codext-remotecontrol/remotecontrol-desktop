@@ -33,7 +33,7 @@ internal class CursorShape(val image: Bitmap, val hotX: Int, val hotY: Int) {
 /** Laid out at the image's size once; moving and scaling it only changes properties and draws nothing again. */
 internal class PointerView(context: Context) : View(context) {
   private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-  private val smallest = SMALLEST_DP * resources.displayMetrics.density
+  private val smallest get() = SMALLEST_DP * resources.displayMetrics.density
 
   var shape = CursorShape.ARROW
     set(value) {
