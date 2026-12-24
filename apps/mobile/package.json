@@ -69,6 +69,7 @@
   },
   "patchedDependencies": {
     "expo-sqlite@58.0.20": "patches/expo-sqlite@58.0.20.patch",
-    "@expo/ui@58.2.1": "patches/@expo%2Fui@58.2.1.patch"
+    "@expo/ui@58.2.1": "patches/@expo%2Fui@58.2.1.patch",
+    "react-native-screens@4.31.0": "patches/react-native-screens@4.31.0.patch"
   }
 }

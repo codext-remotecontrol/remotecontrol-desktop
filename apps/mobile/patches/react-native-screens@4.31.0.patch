@@ -1,0 +1,59 @@
+diff --git a/android/src/main/java/com/swmansion/rnscreens/bottomsheet/SheetAnimationCoordinator.kt b/android/src/main/java/com/swmansion/rnscreens/bottomsheet/SheetAnimationCoordinator.kt
+index f97d7ba264b692ff214bfcb22d66a922f9a63f41..03b67938f41937767d0ba2c325c2c498ec8f3411 100644
+--- a/android/src/main/java/com/swmansion/rnscreens/bottomsheet/SheetAnimationCoordinator.kt
++++ b/android/src/main/java/com/swmansion/rnscreens/bottomsheet/SheetAnimationCoordinator.kt
+@@ -105,13 +105,14 @@ internal class SheetAnimationCoordinator(
+          * expanding exactly at the maxHeight, preventing from being pushed
+          * off-screen or causing layout synchronization issues with the CoordinatorLayout.
+          */
+-        val clampedNewHeight = screen.resolveClampedHeight(newHeight, originTranslationY)
++        val clampedNewHeight = screen.resolveClampedHeight(newHeight, minOf(originTranslationY, 0f))
+ 
+         // If an entry/exit animation or a keyboard animation is in progress - it owns
+         // translationY writes. Then when the content size is changing, we silently
+         // update behavior metrics and re-layout so the ongoing slide animation
+         // lands at the correct final geometry, without firing a competing animation.
+-        if (isSheetAnimationInProgress || isKeyboardAnimationInProgress) {
++        // Patched: below the edge (> 0) is where a sheet starts to slide in, never where it rests.
++        if (isSheetAnimationInProgress || isKeyboardAnimationInProgress || originTranslationY > 0f) {
+             behavior.updateMetrics(clampedNewHeight)
+             screen.layoutBottomSheetAtHeight(clampedNewHeight)
+             screen.finalizeBottomSheetLayoutUpdates()
+@@ -375,18 +376,7 @@ internal class SheetAnimationCoordinator(
+         isEnter: Boolean,
+         screenStackFragment: ScreenStackFragment,
+     ) {
+-        animatorSet.addListener(
+-            ScreenAnimationDelegate(
+-                screenStackFragment,
+-                ScreenEventEmitter(screen),
+-                if (isEnter) {
+-                    ScreenAnimationDelegate.AnimationType.ENTER
+-                } else {
+-                    ScreenAnimationDelegate.AnimationType.EXIT
+-                },
+-            ),
+-        )
+-
++        // Patched: before ScreenAnimationDelegate, whose events can lay out the content while the flag is still false.
+         animatorSet.addListener(
+             object : AnimatorListenerAdapter() {
+                 override fun onAnimationStart(animation: Animator) {
+@@ -405,5 +395,17 @@ internal class SheetAnimationCoordinator(
+                 }
+             },
+         )
++
++        animatorSet.addListener(
++            ScreenAnimationDelegate(
++                screenStackFragment,
++                ScreenEventEmitter(screen),
++                if (isEnter) {
++                    ScreenAnimationDelegate.AnimationType.ENTER
++                } else {
++                    ScreenAnimationDelegate.AnimationType.EXIT
++                },
++            ),
++        )
+     }
+ }
