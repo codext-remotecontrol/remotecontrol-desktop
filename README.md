@@ -39,7 +39,9 @@ your screen.
 ### On the phone
 
 The app for iPhone, iPad and Android controls the same computers: choose "Connect a phone" next to your ID and scan the
-code, or enter ID and password. It lives in [apps/mobile](apps/mobile) ([how it is built](docs/MOBILE.md)).
+code, or enter ID and password. It is free on
+[Google Play](https://play.google.com/store/apps/details?id=de.codext.remotecontrol); the App Store version is in
+review. It lives in [apps/mobile](apps/mobile) ([how it is built](docs/MOBILE.md)).
 
 <p align="center">
   <img src="docs/screenshots/phone-app.jpg" width="720" alt="The phone app: the list of computers, a session, the keyboard with the computer's keys, and its files">
