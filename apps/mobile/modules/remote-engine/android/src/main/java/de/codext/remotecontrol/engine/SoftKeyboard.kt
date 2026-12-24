@@ -119,7 +119,7 @@ internal class SoftKeyboard(
    */
   private inner class Connection : BaseInputConnection(view, true) {
     private var composing = ""
-    private var ctrlDown = false
+    private val held = HashSet<String>()
 
     override fun setComposingText(text: CharSequence, newCursorPosition: Int): Boolean {
       super.setComposingText(text, newCursorPosition)
@@ -142,6 +142,8 @@ internal class SoftKeyboard(
 
     override fun closeConnection() {
       endComposing()
+      // Some keyboards close without letting go of a Ctrl that was only tapped.
+      held.forEach { input.key(it, false) }
       super.closeConnection()
     }
 
@@ -168,15 +170,11 @@ internal class SoftKeyboard(
     @Suppress("DEPRECATION")
     override fun sendKeyEvent(event: KeyEvent): Boolean {
       val down = event.action == KeyEvent.ACTION_DOWN
-      // Some keyboards send undo as a Z that says it is held with Ctrl, without pressing Ctrl.
-      val edit = EDIT_KEYS[event.keyCode]
-        ?: (if (event.isShiftPressed) CTRL_SHIFT_KEYS else CTRL_KEYS)[event.keyCode]
-          ?.takeIf { event.isCtrlPressed && !ctrlDown }
+      val edit = EDIT_KEYS[event.keyCode] ?: undoWithoutCtrl(event)
       if (edit != null) {
         if (down) onEditAction(edit)
         return true
       }
-      if (event.keyCode == KeyEvent.KEYCODE_CTRL_LEFT || event.keyCode == KeyEvent.KEYCODE_CTRL_RIGHT) ctrlDown = down
       if (event.action == KeyEvent.ACTION_MULTIPLE) {
         event.characters?.let(input::text)
       } else if (event.keyCode == KeyEvent.KEYCODE_DEL) {
@@ -184,11 +182,20 @@ internal class SoftKeyboard(
       } else if (event.unicodeChar and Character.MIN_SUPPLEMENTARY_CODE_POINT.inv() >= ' '.code) {
         // A character, not a position: on the computer's keyboard it may sit elsewhere.
         if (down) input.text(String(Character.toChars(event.unicodeChar)))
+      } else if (event.isCtrlPressed && event.getUnicodeChar(0) >= ' '.code) {
+        if (down) input.shortcut(event.isShiftPressed, String(Character.toChars(event.getUnicodeChar(0))))
       } else {
-        input.key(domCode(event) ?: return super.sendKeyEvent(event), down)
+        val code = domCode(event) ?: return super.sendKeyEvent(event)
+        if (down) held += code else held -= code
+        input.key(code, down)
       }
       return true
     }
+
+    /** The undo and redo buttons of some keyboards: a Z that says it is held with Ctrl, which nobody pressed. */
+    private fun undoWithoutCtrl(event: KeyEvent) =
+      if (event.keyCode != KeyEvent.KEYCODE_Z || !event.isCtrlPressed || input.holdsCtrl) null
+      else if (event.isShiftPressed) "redo" else "undo"
 
     private fun backspace() {
       input.tapKey("Backspace")
@@ -248,17 +255,6 @@ internal class SoftKeyboard(
       KeyEvent.KEYCODE_COPY to "copy",
       KeyEvent.KEYCODE_CUT to "cut",
     )
-    val CTRL_KEYS = mapOf(
-      KeyEvent.KEYCODE_V to "paste",
-      KeyEvent.KEYCODE_C to "copy",
-      KeyEvent.KEYCODE_X to "cut",
-      KeyEvent.KEYCODE_Z to "undo",
-      KeyEvent.KEYCODE_Y to "redo",
-      KeyEvent.KEYCODE_A to "selectAll",
-    )
-
-    val CTRL_SHIFT_KEYS = mapOf(KeyEvent.KEYCODE_Z to "redo", KeyEvent.KEYCODE_V to "paste")
-
     const val APPEAR_MS = 4000L
     const val TURN_MS = 1500L
 

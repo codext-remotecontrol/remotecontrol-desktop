@@ -128,6 +128,16 @@ internal class InputSender(
     if (held != 0) onModifiersUsed()
   }
 
+  val holdsCtrl get() = "ControlLeft" in keys || "ControlRight" in keys
+
+  /** A letter with Ctrl from an on-screen keyboard, which presses Ctrl itself or only says so. */
+  fun shortcut(shift: Boolean, letter: String) {
+    onClickOrKey()
+    flush()
+    session?.shortcut((if (holdsCtrl) 0 else CTRL or (if (shift) SHIFT else 0)) or modifiers, letter)
+    if (modifiers != 0) onModifiersUsed()
+  }
+
   /** True when modifiers turned its first character into a shortcut. */
   fun text(text: String): Boolean {
     if (text.isEmpty()) return false
@@ -157,5 +167,7 @@ internal class InputSender(
 
   private companion object {
     const val INTERVAL_MS = 8L
+    const val CTRL = 1
+    const val SHIFT = 4
   }
 }
