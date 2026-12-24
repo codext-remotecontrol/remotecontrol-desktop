@@ -53,8 +53,8 @@ function LiveSession() {
   const name = useSessionName()
   const savedAspect = useSessionComputer()?.aspect
   const locked = useLock((s) => s.locked)
-  // On Android a text field in a sheet keeps the focus after it closed, unless the picture takes it back.
   const focused = useIsFocused()
+  // On Android a text field in a sheet keeps the focus after it closed, unless the picture takes it back.
   const covered = !focused && Platform.OS === 'android'
 
   const screen = useRef<RemoteScreenRef>(null)
