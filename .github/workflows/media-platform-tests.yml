@@ -1,8 +1,7 @@
 name: Media platform tests
 
 on:
-  push:
-    branches: ["v2-media-winlinux", "v2"]
+  pull_request:
     paths:
       - "crates/rc-media/**"
       - "Cargo.lock"

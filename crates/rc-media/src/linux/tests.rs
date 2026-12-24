@@ -1,6 +1,7 @@
 //! Tests against a real X server (CI: Xvfb at 1920x1080). Skipped when DISPLAY is not set.
 
-use std::sync::Mutex;
+use std::sync::atomic::Ordering;
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use x11rb::connection::Connection;
@@ -11,7 +12,7 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
 use super::capture::X11Capturer;
-use super::input::XTestInjector;
+use super::input::{SESSIONS, XTestInjector};
 use super::{Session, keymap, scale, session_from_env};
 use crate::*;
 
@@ -541,7 +542,7 @@ fn linux_keys_and_text() {
 
     let text = "Hé€😀\n";
     inj.text(text).unwrap();
-    let bound: Vec<(u8, u32)> = inj.scratch().to_vec();
+    let bound: Vec<(u8, u32)> = inj.bound_keys();
     let pressed: Vec<u8> = win
         .events(Duration::from_millis(200))
         .into_iter()
@@ -586,6 +587,138 @@ fn linux_keys_and_text() {
             "spare keycode {k} restored"
         );
     }
+}
+
+/// What an app reads while `typing` runs. Like a toolkit, it keeps its own copy of the keyboard mapping and looks up
+/// each key when it gets to it.
+fn read(typing: impl FnOnce()) -> Vec<u32> {
+    let (ready, wait) = mpsc::channel();
+    let app = std::thread::spawn(move || {
+        let (conn, screen) = super::connect().unwrap();
+        let d = primary();
+        let at = (d.x as i16 + 300, d.y as i16 + 300, 200, 200);
+        let win = Win::new(&conn, screen, at, rgb(80, 80, 80));
+        conn.set_input_focus(InputFocus::PARENT, win.id, x11rb::CURRENT_TIME)
+            .unwrap();
+        let min = conn.setup().min_keycode;
+        let count = conn.setup().max_keycode - min + 1;
+        let mapping = || {
+            let r = conn.get_keyboard_mapping(min, count).unwrap();
+            r.reply().unwrap()
+        };
+        let mut map = mapping();
+        ready.send(()).unwrap();
+        let (mut out, mut last) = (Vec::new(), Instant::now());
+        while last.elapsed() < Duration::from_millis(500) {
+            match conn.poll_for_event().unwrap() {
+                Some(Event::MappingNotify(_)) => map = mapping(),
+                Some(Event::KeyPress(k)) => {
+                    let i = (k.detail - min) as usize * map.keysyms_per_keycode as usize;
+                    out.push(map.keysyms[i]);
+                    last = Instant::now();
+                }
+                Some(_) => {}
+                None => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
+        out
+    });
+    wait.recv().unwrap();
+    typing();
+    app.join().unwrap()
+}
+
+fn keysyms(text: &str) -> Vec<u32> {
+    text.chars().map(keymap::keysym_for_char).collect()
+}
+
+fn spare_keycodes(conn: &RustConnection) -> usize {
+    let (min, max) = (conn.setup().min_keycode, conn.setup().max_keycode);
+    let map = conn.get_keyboard_mapping(min, max - min + 1).unwrap();
+    let map = map.reply().unwrap();
+    map.keysyms
+        .chunks(map.keysyms_per_keycode as usize)
+        .filter(|syms| syms.iter().all(|&s| s == 0))
+        .count()
+}
+
+const LONG_TEXT: &str = "Hi Jane, thanks for your mail! The quick brown fox jumps over the lazy dog, 1234567890 times \
+    (or more?). \"Größe: 5 µm\" & ÄÖÜ ß; QWERTY/ASDFGH - ZXCVBN @ 100 % + 20 € = [ok] {fine} #7 ~ done_^";
+
+#[test]
+fn linux_text_with_more_characters_than_spare_keys() {
+    let _g = lock();
+    let Some((conn, _)) = x() else { return };
+    let spare = spare_keycodes(&conn);
+    let mut different = keysyms(LONG_TEXT);
+    different.sort_unstable();
+    different.dedup();
+    println!("{} characters, {spare} spare keys", different.len());
+    assert!(different.len() > spare);
+    let mut inj = XTestInjector::new().unwrap();
+    let got = read(|| {
+        inj.text(LONG_TEXT).unwrap();
+        inj.text(LONG_TEXT).unwrap();
+    });
+    assert_eq!(got, keysyms(&LONG_TEXT.repeat(2)));
+}
+
+#[test]
+fn linux_two_sessions_type_at_the_same_time() {
+    let _g = lock();
+    if x().is_none() {
+        return;
+    }
+    let korean: String = ('\u{ac00}'..).take(200).collect();
+    let mut first = XTestInjector::new().unwrap();
+    let mut second = XTestInjector::new().unwrap();
+    let got = read(|| {
+        std::thread::scope(|s| {
+            s.spawn(|| first.text(&LONG_TEXT.repeat(3)).unwrap());
+            for c in korean.chars() {
+                second.text(c.encode_utf8(&mut [0; 4])).unwrap();
+            }
+        });
+    });
+    let korean = keysyms(&korean);
+    let (b, a): (Vec<u32>, Vec<u32>) = got.into_iter().partition(|s| korean.contains(s));
+    assert_eq!(a, keysyms(&LONG_TEXT.repeat(3)));
+    assert_eq!(b, korean);
+}
+
+#[test]
+fn linux_sessions_share_the_spare_keys() {
+    let _g = lock();
+    let Some((conn, _)) = x() else { return };
+    let spare = spare_keycodes(&conn);
+    let mut first = XTestInjector::new().unwrap();
+    first.text(LONG_TEXT).unwrap();
+    assert_eq!(spare_keycodes(&conn), 0, "all spare keys are in use");
+    let mut second = XTestInjector::new().unwrap();
+    for text in ["日本", "한글", "né"] {
+        assert_eq!(read(|| second.text(text).unwrap()), keysyms(text));
+        assert_eq!(read(|| first.text(text).unwrap()), keysyms(text));
+    }
+    let kept: Vec<u32> = second.bound_keys().iter().map(|b| b.1).collect();
+    assert!(
+        kept.ends_with(&keysyms("日本한글né")),
+        "the longest unused key goes first: {kept:x?}"
+    );
+    drop(first);
+    assert_eq!(read(|| second.text("日本").unwrap()), keysyms("日本"));
+
+    // As if the host was killed: nobody cleans up.
+    std::mem::forget(second);
+    SESSIONS.fetch_sub(1, Ordering::Relaxed);
+    assert_eq!(spare_keycodes(&conn), 0);
+    let mut next = XTestInjector::new().unwrap();
+    assert_eq!(read(|| next.text("你好").unwrap()), keysyms("你好"));
+    drop(next);
+    assert_eq!(
+        spare_keycodes(&conn),
+        spare,
+        "every spare key is free again"
+    );
 }
 
 #[test]
