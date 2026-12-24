@@ -119,6 +119,7 @@ internal class SoftKeyboard(
    */
   private inner class Connection : BaseInputConnection(view, true) {
     private var composing = ""
+    private var ctrlDown = false
 
     override fun setComposingText(text: CharSequence, newCursorPosition: Int): Boolean {
       super.setComposingText(text, newCursorPosition)
@@ -167,6 +168,15 @@ internal class SoftKeyboard(
     @Suppress("DEPRECATION")
     override fun sendKeyEvent(event: KeyEvent): Boolean {
       val down = event.action == KeyEvent.ACTION_DOWN
+      // Some keyboards send undo as a Z that says it is held with Ctrl, without pressing Ctrl.
+      val edit = EDIT_KEYS[event.keyCode]
+        ?: (if (event.isShiftPressed) CTRL_SHIFT_KEYS else CTRL_KEYS)[event.keyCode]
+          ?.takeIf { event.isCtrlPressed && !ctrlDown }
+      if (edit != null) {
+        if (down) onEditAction(edit)
+        return true
+      }
+      if (event.keyCode == KeyEvent.KEYCODE_CTRL_LEFT || event.keyCode == KeyEvent.KEYCODE_CTRL_RIGHT) ctrlDown = down
       if (event.action == KeyEvent.ACTION_MULTIPLE) {
         event.characters?.let(input::text)
       } else if (event.keyCode == KeyEvent.KEYCODE_DEL) {
@@ -222,15 +232,32 @@ internal class SoftKeyboard(
   }
 
   private companion object {
-    /** Named like the keys in the key bar, which know what the computer calls them. */
+    /** The names of `editAction` in keys.ts, which knows the shortcut on that computer. */
     val EDIT_ACTIONS = mapOf(
       android.R.id.paste to "paste",
       android.R.id.pasteAsPlainText to "paste",
       android.R.id.copy to "copy",
       android.R.id.cut to "cut",
       android.R.id.undo to "undo",
+      android.R.id.redo to "redo",
       android.R.id.selectAll to "selectAll",
     )
+
+    val EDIT_KEYS = mapOf(
+      KeyEvent.KEYCODE_PASTE to "paste",
+      KeyEvent.KEYCODE_COPY to "copy",
+      KeyEvent.KEYCODE_CUT to "cut",
+    )
+    val CTRL_KEYS = mapOf(
+      KeyEvent.KEYCODE_V to "paste",
+      KeyEvent.KEYCODE_C to "copy",
+      KeyEvent.KEYCODE_X to "cut",
+      KeyEvent.KEYCODE_Z to "undo",
+      KeyEvent.KEYCODE_Y to "redo",
+      KeyEvent.KEYCODE_A to "selectAll",
+    )
+
+    val CTRL_SHIFT_KEYS = mapOf(KeyEvent.KEYCODE_Z to "redo", KeyEvent.KEYCODE_V to "paste")
 
     const val APPEAR_MS = 4000L
     const val TURN_MS = 1500L

@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 
 import { Mod } from '@/engine/types'
 
-import { codeForLetter, keyBar, NO_MODIFIERS, pressModifier, usedModifiers } from './keys'
+import { codeForLetter, editAction, keyBar, NO_MODIFIERS, pressModifier, usedModifiers } from './keys'
 
 const texts = (os: 'macos' | 'windows' | 'linux') => keyBar(os, 'us').system.map((k) => k.text)
 const action = (os: 'macos' | 'windows' | 'linux', id: string, layout: 'us' | 'qwertz' | 'azerty' = 'us') =>
@@ -31,6 +31,14 @@ describe('key bar', () => {
     expect(action('macos', 'search')).toEqual({ type: 'tap', code: 'Space', modifiers: Mod.meta })
     expect(action('windows', 'search')).toEqual({ type: 'tap', code: 'MetaLeft', modifiers: 0 })
     expect(action('linux', 'overview')).toBeUndefined()
+  })
+
+  test("the phone keyboard's editing buttons use the shortcuts of the computer", () => {
+    expect(editAction('paste', 'linux', 'us')).toEqual({ type: 'paste' })
+    expect(editAction('undo', 'macos', 'qwertz')).toEqual({ type: 'tap', code: 'KeyY', modifiers: Mod.meta })
+    expect(editAction('redo', 'macos', 'us')).toEqual({ type: 'tap', code: 'KeyZ', modifiers: Mod.meta | Mod.shift })
+    expect(editAction('redo', 'windows', 'qwertz')).toEqual({ type: 'tap', code: 'KeyZ', modifiers: Mod.ctrl })
+    expect(editAction('nothing', null, 'us')).toBeUndefined()
   })
 
   test('letters are positions on the keyboard of the computer', () => {

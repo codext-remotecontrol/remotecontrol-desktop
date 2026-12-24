@@ -8,7 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { RemoteScreen, type RemoteScreenRef } from '@/engine'
 import { t } from '@/i18n'
-import { keyBar, NO_MODIFIERS, usedModifiers } from '@/lib/keys'
+import { editAction, NO_MODIFIERS, usedModifiers } from '@/lib/keys'
 import { Controls, CONTROLS_LENGTH, CONTROLS_SIZE } from '@/session/Controls'
 import { endWithScreen, keepLastPicture, pressKey } from '@/session/controller'
 import { FirstGestures } from '@/session/FirstGestures'
@@ -153,8 +153,10 @@ function LiveSession() {
             onKeyboardClosed={hideKeyboard}
             onEditAction={({ nativeEvent }) => {
               const os = session.host?.os ?? saved?.os ?? null
-              const key = keyBar(os, settings.keyboardLayout).shortcuts.find((k) => k.id === nativeEvent.action)
-              if (key) pressKey(key.action)
+              const action = editAction(nativeEvent.action, os, settings.keyboardLayout)
+              if (!action) return
+              pressKey(action, sticky.armed | sticky.locked)
+              if (action.type === 'tap') setSticky(usedModifiers)
             }}
             onKeyboardOutside={({ nativeEvent }) => setKeyboardOutside(nativeEvent.height)}
             onZoomChange={({ nativeEvent }) => {
