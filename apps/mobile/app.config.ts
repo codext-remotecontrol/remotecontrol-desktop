@@ -13,7 +13,7 @@ const config: ExpoConfig = {
   icon: './assets/icon.png',
   ios: {
     bundleIdentifier: 'de.codext.remotecontrol',
-    buildNumber: '3',
+    buildNumber: '4',
     supportsTablet: true,
     requireFullScreen: false,
     associatedDomains: ['applinks:codext.de'],
