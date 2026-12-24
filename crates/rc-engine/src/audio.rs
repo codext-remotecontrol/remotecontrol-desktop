@@ -70,6 +70,7 @@ pub(crate) fn start(platform: &Platform, outbox: Outbox, epoch: Instant) -> Audi
             let mut pcm: Vec<f32> = Vec::with_capacity(FRAME * 8);
             let mut out = vec![0u8; 4000];
             let mut errors = 0u32;
+            let mut last_us = 0;
             let per_frame_us = FRAME as u64 * 1_000_000 / SAMPLE_RATE as u64;
             while !flag.load(Ordering::Relaxed) && !outbox.is_closed() {
                 if let Err(e) = cap.read(&mut pcm, Duration::from_millis(100)) {
@@ -99,7 +100,9 @@ pub(crate) fn start(platform: &Platform, outbox: Outbox, epoch: Instant) -> Audi
                     let behind =
                         (pcm.len() / CHANNELS as usize) as u64 * 1_000_000 / SAMPLE_RATE as u64;
                     let now_us = epoch.elapsed().as_micros() as u64;
-                    let ts_us = now_us.saturating_sub(behind + per_frame_us);
+                    // A thread that was held up stamped its last frame late: the next ones still come after it.
+                    let ts_us = now_us.saturating_sub(behind + per_frame_us).max(last_us + 1);
+                    last_us = ts_us;
                     // Late audio is useless: drop a frame rather than wait when the control lane is full.
                     let _ = outbox.try_send(Msg::AudioFrame {
                         ts_us,
