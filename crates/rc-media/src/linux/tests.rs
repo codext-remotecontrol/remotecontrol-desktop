@@ -11,7 +11,7 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
 use super::capture::X11Capturer;
-use super::input::XTestInjector;
+use super::input::{XTestInjector, typing};
 use super::{Session, keymap, scale, session_from_env};
 use crate::*;
 
@@ -541,7 +541,7 @@ fn linux_keys_and_text() {
 
     let text = "Hé€😀\n";
     inj.text(text).unwrap();
-    let bound: Vec<(u8, u32)> = inj.scratch().to_vec();
+    let bound: Vec<(u8, u32)> = inj.bound_keys();
     let pressed: Vec<u8> = win
         .events(Duration::from_millis(200))
         .into_iter()
@@ -586,6 +586,76 @@ fn linux_keys_and_text() {
             "spare keycode {k} restored"
         );
     }
+}
+
+/// Types `text` and returns what an app gets that looks up each key when it arrives.
+fn typed(inj: &mut XTestInjector, win: &Win, text: &str) -> Vec<u32> {
+    inj.text(text).unwrap();
+    let bound = inj.bound_keys();
+    win.events(Duration::from_millis(200))
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::KeyPress(k) => bound.iter().find(|b| b.0 == k.detail).map(|b| b.1),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn linux_sessions_share_the_keys_for_text() {
+    let _g = lock();
+    let Some((conn, screen)) = x() else { return };
+    let d = primary();
+    let win = Win::new(
+        &conn,
+        screen,
+        (d.x as i16 + 300, d.y as i16 + 300, 200, 200),
+        rgb(80, 80, 80),
+    );
+    conn.set_input_focus(InputFocus::PARENT, win.id, x11rb::CURRENT_TIME)
+        .unwrap();
+    conn.sync().unwrap();
+    let empty = || {
+        let setup = conn.setup();
+        let map = conn
+            .get_keyboard_mapping(setup.min_keycode, setup.max_keycode - setup.min_keycode + 1)
+            .unwrap()
+            .reply()
+            .unwrap();
+        map.keysyms
+            .chunks(map.keysyms_per_keycode as usize)
+            .filter(|syms| syms.iter().all(|&s| s == 0))
+            .count()
+    };
+    let want = |text: &str| -> Vec<u32> { text.chars().map(keymap::keysym_for_char).collect() };
+    let spare = empty();
+    let all: String = ('\u{ac00}'..).take(300).collect();
+
+    let mut first = XTestInjector::new().unwrap();
+    first.text(&all).unwrap();
+    assert_eq!(empty(), 0, "the first session took every spare key");
+    win.events(Duration::from_millis(200));
+    let mut second = XTestInjector::new().unwrap();
+    for text in ["日本", "한글", "né"] {
+        assert_eq!(typed(&mut second, &win, text), want(text));
+        assert_eq!(typed(&mut first, &win, text), want(text));
+    }
+    let kept: Vec<u32> = second.bound_keys().iter().map(|b| b.1).collect();
+    assert!(
+        kept.ends_with(&want("日本한글né")) || spare < 6,
+        "the longest unused key goes first: {kept:x?}"
+    );
+    drop(first);
+    assert_eq!(typed(&mut second, &win, "日本"), want("日本"));
+
+    // As if the host was killed: nobody cleans up.
+    std::mem::forget(second);
+    typing().sessions -= 1;
+    assert_eq!(empty(), 0);
+    let mut next = XTestInjector::new().unwrap();
+    assert_eq!(typed(&mut next, &win, "你好"), want("你好"));
+    drop(next);
+    assert_eq!(empty(), spare, "every spare key is free again");
 }
 
 #[test]

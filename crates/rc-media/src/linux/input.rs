@@ -1,12 +1,15 @@
 //! Input through XTest. Keys go by evdev keycode, so the X keyboard layout decides the character. Text binds each
-//! character's keysym to a spare keycode (one without symbols) and types that key, like xdotool does.
+//! character's keysym to a spare keycode (one without symbols) and types that key, like xdotool does. There are only
+//! a few of those, so all sessions share them.
 
-use std::time::Duration;
+use std::collections::VecDeque;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
-    BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, KEY_PRESS_EVENT,
-    KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT,
+    AtomEnum, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, KEY_PRESS_EVENT,
+    KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT, PropMode,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
@@ -20,6 +23,24 @@ use crate::*;
 const PIXELS_PER_CLICK: f32 = 40.0;
 /// Time for clients to pick up a changed keyboard mapping before keys that use it arrive.
 const REMAP_SETTLE: Duration = Duration::from_millis(30);
+/// Root window property with the keycodes we bound and their keysyms, the longest unused first. It outlives a host
+/// that was killed, so the next one finds them.
+const BOUND: &[u8] = b"_REMOTECONTROL_KEYCODES";
+
+/// Held from binding keycodes until they are typed: the next session may bind the same ones.
+static TYPING: Mutex<Typing> = Mutex::new(Typing {
+    sessions: 0,
+    last: None,
+});
+
+pub(super) struct Typing {
+    pub(super) sessions: usize,
+    last: Option<Instant>,
+}
+
+pub(super) fn typing() -> MutexGuard<'static, Typing> {
+    TYPING.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 pub struct XTestInjector {
     conn: RustConnection,
@@ -29,8 +50,7 @@ pub struct XTestInjector {
     wheel: (f32, f32),
     min_keycode: u8,
     max_keycode: u8,
-    /// Spare keycodes we bound, with the keysym they currently carry.
-    scratch: Vec<(u8, u32)>,
+    bound: u32,
 }
 
 impl XTestInjector {
@@ -43,6 +63,13 @@ impl XTestInjector {
         }
         let root = root(&conn, screen);
         let (min_keycode, max_keycode) = (conn.setup().min_keycode, conn.setup().max_keycode);
+        let bound = conn
+            .intern_atom(false, BOUND)
+            .map_err(|e| x_err("InternAtom", e))?
+            .reply()
+            .map_err(|e| x_err("InternAtom", e))?
+            .atom;
+        typing().sessions += 1;
         let inj = Self {
             conn,
             root,
@@ -51,7 +78,7 @@ impl XTestInjector {
             wheel: (0.0, 0.0),
             min_keycode,
             max_keycode,
-            scratch: Vec::new(),
+            bound,
         };
         if let Ok((per, syms)) = inj.mapping()
             && syms.get((111 - min_keycode as usize) * per).copied() != Some(0xff52)
@@ -93,65 +120,111 @@ impl XTestInjector {
         Ok(())
     }
 
-    /// Binds `syms` to spare keycodes (reusing ones that already carry a keysym) and returns the keycode per keysym.
-    fn bind(&mut self, syms: &[u32]) -> Result<Vec<(u32, u8)>> {
-        let (per, map) = self.mapping()?;
-        let min = self.min_keycode as usize;
-        let empty = |k: u8| {
-            let i = (k as usize - min) * per;
-            map[i..i + per].iter().all(|&s| s == 0)
-        };
-        // Pop order: never used spare keycodes first (highest first), then ours that carry keysyms not needed now.
-        let mut free: Vec<u8> = self
-            .scratch
+    /// The spare keycodes we bound that still carry their keysym, the longest unused first. A new keyboard layout
+    /// takes them away.
+    fn bound(&self, per: usize, map: &[u32]) -> Result<Vec<(u8, u32)>> {
+        let r = self
+            .conn
+            .get_property(false, self.root, self.bound, AtomEnum::CARDINAL, 0, 512)
+            .map_err(|e| x_err("GetProperty", e))?
+            .reply()
+            .map_err(|e| x_err("GetProperty", e))?;
+        let values: Vec<u32> = r.value32().map(Iterator::collect).unwrap_or_default();
+        Ok(values
+            .as_chunks::<2>()
+            .0
             .iter()
-            .filter(|s| !syms.contains(&s.1))
-            .map(|s| s.0)
-            .collect();
-        free.extend(
-            (self.min_keycode..=self.max_keycode)
-                .filter(|&k| empty(k) && !self.scratch.iter().any(|s| s.0 == k)),
-        );
-        let mut out = Vec::with_capacity(syms.len());
-        let mut changed = false;
+            .filter_map(|&[k, sym]| {
+                let k = u8::try_from(k).ok()?;
+                let i = k.checked_sub(self.min_keycode)? as usize * per;
+                (sym != 0 && map.get(i) == Some(&sym)).then_some((k, sym))
+            })
+            .collect())
+    }
+
+    /// Binds `syms` to spare keycodes (reusing ones that already carry a keysym) and returns the keycode per keysym.
+    fn bind(&self, syms: &[u32], last_typed: Option<Instant>) -> Result<Vec<(u8, u32)>> {
+        let (per, map) = self.mapping()?;
+        let (mut out, others): (Vec<_>, Vec<_>) = self
+            .bound(per, &map)?
+            .into_iter()
+            .partition(|b| syms.contains(&b.1));
+        let mut others = VecDeque::from(others);
+        let mut empty = (self.min_keycode..=self.max_keycode)
+            .zip(map.chunks(per))
+            .rev()
+            .filter(|(_, syms)| syms.iter().all(|&s| s == 0))
+            .map(|(k, _)| k);
+        let (mut changed, mut taken) = (Vec::new(), false);
         for &sym in syms {
-            if let Some(&(k, _)) = self.scratch.iter().find(|s| s.1 == sym) {
-                out.push((sym, k));
+            if out.iter().any(|b| b.1 == sym) {
                 continue;
             }
-            let Some(k) = free.pop() else { break };
+            let k = if let Some(k) = empty.next() {
+                k
+            } else if let Some((k, _)) = others.pop_front() {
+                taken = true;
+                k
+            } else {
+                break;
+            };
+            out.push((k, sym));
+            changed.push((k, sym));
+        }
+        // Clients look up a key when they get to it; it must still mean what it meant when it was typed.
+        if taken && let Some(last) = last_typed {
+            std::thread::sleep(REMAP_SETTLE.saturating_sub(last.elapsed()));
+        }
+        for &(k, sym) in &changed {
             self.conn
                 .change_keyboard_mapping(1, k, 2, &[sym, sym])
                 .map_err(|e| x_err("ChangeKeyboardMapping", e))?;
-            self.scratch.retain(|s| s.0 != k);
-            self.scratch.push((k, sym));
-            out.push((sym, k));
-            changed = true;
         }
-        if changed {
+        let all: Vec<u32> = others
+            .iter()
+            .chain(&out)
+            .flat_map(|&(k, sym)| [k as u32, sym])
+            .collect();
+        self.conn
+            .change_property32(
+                PropMode::REPLACE,
+                self.root,
+                self.bound,
+                AtomEnum::CARDINAL,
+                &all,
+            )
+            .map_err(|e| x_err("ChangeProperty", e))?;
+        if !changed.is_empty() {
             self.conn.sync().map_err(|e| x_err("X11 sync", e))?;
             std::thread::sleep(REMAP_SETTLE);
         }
         Ok(out)
     }
 
-    fn unbind_all(&mut self) {
-        for (k, _) in std::mem::take(&mut self.scratch) {
+    fn unbind_all(&self) -> Result<()> {
+        let (per, map) = self.mapping()?;
+        for (k, _) in self.bound(per, &map)? {
             let _ = self.conn.change_keyboard_mapping(1, k, 2, &[0, 0]);
         }
-        let _ = self.conn.sync();
+        let _ = self.conn.delete_property(self.root, self.bound);
+        self.conn.sync().map_err(|e| x_err("X11 sync", e))
     }
 
     #[cfg(test)]
-    pub fn scratch(&self) -> &[(u8, u32)] {
-        &self.scratch
+    pub fn bound_keys(&self) -> Vec<(u8, u32)> {
+        let (per, map) = self.mapping().unwrap();
+        self.bound(per, &map).unwrap()
     }
 }
 
 impl Drop for XTestInjector {
     fn drop(&mut self) {
         let _ = self.release_all();
-        self.unbind_all();
+        let mut typing = typing();
+        typing.sessions -= 1;
+        if typing.sessions == 0 {
+            let _ = self.unbind_all();
+        }
     }
 }
 
@@ -235,6 +308,7 @@ impl InputInjector for XTestInjector {
 
     fn text(&mut self, text: &str) -> Result<()> {
         let chars: Vec<char> = text.replace("\r\n", "\n").chars().collect();
+        let mut typing = typing();
         let mut i = 0;
         while i < chars.len() {
             let mut syms: Vec<u32> = Vec::new();
@@ -249,7 +323,7 @@ impl InputInjector for XTestInjector {
                 }
                 end += 1;
             }
-            let bound = self.bind(&syms)?;
+            let bound = self.bind(&syms, typing.last)?;
             if bound.is_empty() {
                 return Err(MediaError::Other(anyhow::anyhow!(
                     "no spare keycode to type text"
@@ -258,7 +332,7 @@ impl InputInjector for XTestInjector {
             let mut typed = i;
             for &c in &chars[i..end] {
                 let s = keymap::keysym_for_char(c);
-                let Some(&(_, k)) = bound.iter().find(|b| b.0 == s) else {
+                let Some(&(k, _)) = bound.iter().find(|b| b.1 == s) else {
                     break;
                 };
                 self.fake(KEY_PRESS_EVENT, k, 0, 0)?;
@@ -266,6 +340,7 @@ impl InputInjector for XTestInjector {
                 typed += 1;
             }
             self.conn.sync().map_err(|e| x_err("X11 sync", e))?;
+            typing.last = Some(Instant::now());
             i = typed;
         }
         Ok(())
