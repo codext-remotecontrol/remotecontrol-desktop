@@ -54,7 +54,8 @@ function LiveSession() {
   const savedAspect = useSessionComputer()?.aspect
   const locked = useLock((s) => s.locked)
   // On Android a text field in a sheet keeps the focus after it closed, unless the picture takes it back.
-  const covered = !useIsFocused() && Platform.OS === 'android'
+  const focused = useIsFocused()
+  const covered = !focused && Platform.OS === 'android'
 
   const screen = useRef<RemoteScreenRef>(null)
   const leaving = useRef(false)
@@ -198,7 +199,8 @@ function LiveSession() {
         )}
         {working && (
           <KeyboardStickyView
-            style={styles.keys}
+            // Beside a sheet on the iPad it would come up with the keyboard of the chat.
+            style={[styles.keys, !focused && styles.hidden]}
             offset={{
               closed: detached ? -insets.bottom : keyBarHeight(rows),
               opened: keyboardOutside - (keyboardBelow ? insets.bottom : 0),
@@ -225,4 +227,5 @@ function LiveSession() {
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: '#000000', overflow: 'hidden' },
   keys: { position: 'absolute', left: 0, right: 0, bottom: 0 },
+  hidden: { opacity: 0 },
 })
