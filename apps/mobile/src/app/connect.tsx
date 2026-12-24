@@ -25,16 +25,21 @@ export default function Connect() {
   const [target, setTarget] = useState<ConnectTarget>(pending ?? { id: '' })
   const [fromLink] = useState(!!pending)
   const [remember, setRemember] = useState(true)
+  const [typedId, setTypedId] = useState(formatId(target.id))
 
   useEffect(() => {
     if (!pending) return
     setTarget(pending)
+    setTypedId(formatId(pending.id))
     usePendingLink.setState({ target: null })
   }, [pending])
 
   const changeId = (text: string) => {
     const pasted = /[^\d\s-]/.test(text) ? parsePasted(text) : null
-    setTarget((old) => pasted ?? { ...old, id: idDigits(text).slice(0, ID_LENGTH) })
+    const id = pasted?.id ?? idDigits(text).slice(0, ID_LENGTH)
+    setTarget((old) => pasted ?? { ...old, id })
+    // iOS drops a key that arrives while the text is being replaced, so the spaces come with the last digit.
+    setTypedId(id.length === ID_LENGTH ? formatId(id) : text.replace(/[^\d\s-]/g, ''))
   }
 
   const problem = idProblem(target.id)
@@ -53,7 +58,7 @@ export default function Connect() {
           <Field
             large
             autoFocus={!fromLink}
-            value={formatId(target.id)}
+            value={typedId}
             onChangeText={changeId}
             placeholder="000 000 000"
             keyboardType={digits}

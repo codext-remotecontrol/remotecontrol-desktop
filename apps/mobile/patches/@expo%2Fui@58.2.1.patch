@@ -1,0 +1,34 @@
+diff --git a/build/jetpack-compose/Host/index.d.ts b/build/jetpack-compose/Host/index.d.ts
+index c12c3a73df7989a2a7b1b2941d6b1720c689efc9..e59820b4a798ddf59994e5f801bf8844449c5e62 100644
+--- a/build/jetpack-compose/Host/index.d.ts
++++ b/build/jetpack-compose/Host/index.d.ts
+@@ -84,4 +84,5 @@ export interface HostProps extends PrimitiveBaseProps {
+     /** @hidden */
+     ref?: Ref<any>;
+ }
++export declare const HostDefaults: import("react").Context<Pick<HostProps, 'seedColor' | 'colorOverrides'> | null>;
+ export declare function Host(props: HostProps): import("react").JSX.Element;
+diff --git a/build/jetpack-compose/Host/index.js b/build/jetpack-compose/Host/index.js
+index c3c12658889e2a5a9eee62bd80ada7d4050096d0..72468dbaac863e62fe1553f3eaa5a094f6945fda 100644
+--- a/build/jetpack-compose/Host/index.js
++++ b/build/jetpack-compose/Host/index.js
+@@ -1,6 +1,6 @@
+ import { jsx as _jsx } from "react/jsx-runtime";
+ import { requireNativeView } from 'expo';
+-import { useMemo } from 'react';
++import { createContext, useContext, useMemo } from 'react';
+ import { I18nManager, processColor, useColorScheme as useRNColorScheme } from 'react-native';
+ import { NativeTreeContext, useWarnIfNestedHost } from '../../NativeTreeContext';
+ import { TextInputHostProvider, useTextInputHostRef } from '../../keyboard';
+@@ -8,7 +8,10 @@ import { resolveFitContents } from '../../utils/matchContents';
+ import { useMergeRefs } from '../../utils/useMergeRefs';
+ import { getMaterialColors, HostPaletteContext } from '../colors';
+ const HostNativeView = requireNativeView('ExpoUI', 'HostView');
+-export function Host(props) {
++/** Theme for every host below it, also those inside the community components. */
++export const HostDefaults = createContext(null);
++export function Host(given) {
++    const props = { ...useContext(HostDefaults), ...given };
+     const { matchContents, fitContents, modifiers, onLayoutContent, layoutDirection, colorScheme, seedColor, contrastLevel, colorOverrides, ref, children, ...restProps } = props;
+     const schemeString = colorScheme === 'light' || colorScheme === 'dark' ? colorScheme : undefined;
+     const systemScheme = useRNColorScheme();

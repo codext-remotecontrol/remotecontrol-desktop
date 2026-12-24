@@ -13,7 +13,7 @@ const config: ExpoConfig = {
   icon: './assets/icon.png',
   ios: {
     bundleIdentifier: 'de.codext.remotecontrol',
-    buildNumber: '1',
+    buildNumber: '2',
     supportsTablet: true,
     requireFullScreen: false,
     associatedDomains: ['applinks:codext.de'],
@@ -31,7 +31,7 @@ const config: ExpoConfig = {
   },
   android: {
     package: 'de.codext.remotecontrol',
-    versionCode: 1,
+    versionCode: 2,
     allowBackup: false,
     adaptiveIcon: {
       foregroundImage: './assets/icon-foreground.png',
