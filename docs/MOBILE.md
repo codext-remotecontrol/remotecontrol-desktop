@@ -60,3 +60,9 @@ bunx expo prebuild -p ios && bunx expo run:ios
 ```
 
 `rc-cli host --synthetic --password test1234` is a host with a moving test pattern (real H.264, no input injected).
+
+Two patches in `apps/mobile/patches` have to be made again when the package gets a new version:
+
+- `@expo/ui`: menus and dialogs on Android take the blue of the app (`src/ui/NativeTheme.android.tsx`) instead of the
+  pink Material picks by itself.
+- `expo-sqlite`: iOS no longer asks for an extension the app doesn't use, which took half a second of every start.

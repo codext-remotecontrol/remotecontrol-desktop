@@ -17,6 +17,7 @@ import { KeyboardProvider } from 'react-native-keyboard-controller'
 
 import { AppLock } from '@/home/AppLock'
 import { t } from '@/i18n'
+import { NativeTheme } from '@/ui/NativeTheme'
 import { type Colors, systemColors } from '@/ui/theme'
 import { Toast } from '@/ui/Toast'
 
@@ -71,35 +72,37 @@ export default function Layout() {
       <KeyboardProvider>
         <ThemeProvider value={themes[scheme]}>
           <StatusBar style="auto" />
-          <Stack>
-            <Stack.Screen
-              name="index"
-              options={{ title: t('home.title'), headerLargeTitleEnabled: true, headerShadowVisible: false }}
-            />
-            <Stack.Screen name="connect" options={fitted} />
-            <Stack.Screen
-              name="scan"
-              options={{ presentation: 'fullScreenModal', headerShown: false, ...statusBar({ statusBarStyle: 'light' }) }}
-            />
-            <Stack.Screen name="edit" options={fitted} />
-            <Stack.Screen
-              name="session/index"
-              options={{
-                headerShown: false,
-                gestureEnabled: false,
-                autoHideHomeIndicator: true,
-                navigationBarHidden: true,
-                animation: Platform.OS === 'android' ? 'fade' : undefined,
-                contentStyle: { backgroundColor: '#000000' },
-                ...statusBar({ statusBarHidden: true }),
-              }}
-            />
-            <Stack.Screen name="session/more" options={fitted} />
-            <Stack.Screen name="session/files" options={tall} />
-            <Stack.Screen name="session/chat" options={tall} />
-            <Stack.Screen name="session/gestures" options={fitted} />
-            <Stack.Screen name="settings" options={{ presentation: 'modal', headerShown: false }} />
-          </Stack>
+          <NativeTheme>
+            <Stack>
+              <Stack.Screen
+                name="index"
+                options={{ title: t('home.title'), headerLargeTitleEnabled: true, headerShadowVisible: false }}
+              />
+              <Stack.Screen name="connect" options={fitted} />
+              <Stack.Screen
+                name="scan"
+                options={{ presentation: 'fullScreenModal', headerShown: false, ...statusBar({ statusBarStyle: 'light' }) }}
+              />
+              <Stack.Screen name="edit" options={fitted} />
+              <Stack.Screen
+                name="session/index"
+                options={{
+                  headerShown: false,
+                  gestureEnabled: false,
+                  autoHideHomeIndicator: true,
+                  navigationBarHidden: true,
+                  animation: Platform.OS === 'android' ? 'fade' : undefined,
+                  contentStyle: { backgroundColor: '#000000' },
+                  ...statusBar({ statusBarHidden: true }),
+                }}
+              />
+              <Stack.Screen name="session/more" options={fitted} />
+              <Stack.Screen name="session/files" options={tall} />
+              <Stack.Screen name="session/chat" options={tall} />
+              <Stack.Screen name="session/gestures" options={fitted} />
+              <Stack.Screen name="settings" options={{ presentation: 'modal', headerShown: false }} />
+            </Stack>
+          </NativeTheme>
           <Toast />
           <AppLock />
         </ThemeProvider>
