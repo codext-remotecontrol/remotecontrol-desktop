@@ -67,7 +67,7 @@ internal class AudioPlayer(context: Context) {
       if ((0 until n).any { abs(samples.get(it)) > SILENCE }) heardAt = now
       if (now - heardAt > SILENT_MS) return
 
-      if (size + n > MAX) skip(size + n - TARGET)
+      if (size + n > MAX) skip(size + n - MAX / 2)
       val at = (start + size) % ring.size
       val first = minOf(n, ring.size - at)
       samples.get(ring, at, first)
@@ -163,7 +163,10 @@ internal class AudioPlayer(context: Context) {
     true
   }
 
-  /** After a burst the buffer would stay long for good: what was never needed for a while is delay, not safety. */
+  /**
+   * After a pause in the network the buffer stays as long as that pause, so the next one is not heard. What was not
+   * needed for [CATCH_UP_MS] is only delay.
+   */
   private fun catchUp() {
     val now = SystemClock.uptimeMillis()
     if (lowestSince == 0L || size < lowest) lowest = size
@@ -198,12 +201,12 @@ internal class AudioPlayer(context: Context) {
     const val TARGET = 40 * PER_MS
     const val TRACK_FRAMES = 20 * RATE / 1000
     const val MOST = 100 * PER_MS
-    const val MAX = 200 * PER_MS
+    const val MAX = 300 * PER_MS
     const val MAX_PACKET = 120 * PER_MS
     const val UNDERRUN_MS = 30L
     const val SETTLE_MS = 60L
     const val IDLE_MS = 1500L
-    const val CATCH_UP_MS = 3000L
+    const val CATCH_UP_MS = 20_000L
     const val MUTE_MS = 5000L
     const val SILENT_MS = 2000L
     const val SILENCE = 1e-4f

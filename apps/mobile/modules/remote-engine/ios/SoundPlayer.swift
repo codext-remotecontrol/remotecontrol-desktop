@@ -108,14 +108,20 @@ final class SoundPlayer {
 /// Between the engine's thread and the audio thread. The lock is only held to copy a few milliseconds of samples.
 private final class SoundRing: @unchecked Sendable {
   private static let capacity = 48_000
-  /// Frames to collect before playing starts, and to go back to when too many have piled up.
+  /// Frames to collect before playing starts.
   private static let target = 48 * 60
-  private static let limit = 48 * 200
+  /// More than this is cut to half. Up to here a pause in the network leaves the buffer as long as the pause was, so the
+  /// next one is not heard.
+  private static let limit = 48 * 300
+  /// What was not needed for so many frames is only delay.
+  private static let remembered = 48_000 * 20
 
   private struct State {
     var start = 0
     var count = 0
     var playing = false
+    var lowest = 0
+    var played = 0
     var open = false
     var blocked: SoundPlayer.Block = []
     var wroteAt = DispatchTime.now()
@@ -142,9 +148,7 @@ private final class SoundRing: @unchecked Sendable {
       let now = DispatchTime.now()
       s.wroteAt = now
       if s.count + frames > Self.limit {
-        let drop = min(s.count, max(0, s.count + frames - Self.target))
-        s.start = (s.start + drop) % Self.capacity
-        s.count -= drop
+        Self.skip(min(s.count, s.count + frames - Self.limit / 2), &s)
       }
       let at = (s.start + s.count) % Self.capacity
       let first = min(frames, Self.capacity - at)
@@ -163,16 +167,20 @@ private final class SoundRing: @unchecked Sendable {
       let right = buffers[1].mData?.assumingMemoryBound(to: Float.self)
     else { return false }
     let got = lock.withLockUnchecked { s -> Int in
-      if !s.playing { s.playing = s.count >= Self.target }
+      if !s.playing {
+        s.playing = s.count >= Self.target
+        s.lowest = s.count
+        s.played = 0
+      }
       guard s.playing else { return 0 }
+      Self.catchUp(&s)
       let n = min(frames, s.count)
       for i in 0..<n {
         let at = (s.start + i) % Self.capacity * 2
         left[i] = samples[at]
         right[i] = samples[at + 1]
       }
-      s.start = (s.start + n) % Self.capacity
-      s.count -= n
+      Self.skip(n, &s)
       if n < frames { s.playing = false }
       return n
     }
@@ -181,6 +189,20 @@ private final class SoundRing: @unchecked Sendable {
       (right + got).update(repeating: 0, count: frames - got)
     }
     return got > 0
+  }
+
+  private static func skip(_ frames: Int, _ s: inout State) {
+    s.start = (s.start + frames) % capacity
+    s.count -= frames
+    s.played += frames
+    s.lowest = min(s.lowest, s.count)
+  }
+
+  private static func catchUp(_ s: inout State) {
+    guard s.played >= remembered else { return }
+    if s.lowest > target { skip(s.lowest - target / 3, &s) }
+    s.lowest = s.count
+    s.played = 0
   }
 
   func blocked(_ change: (inout SoundPlayer.Block) -> Void) {
