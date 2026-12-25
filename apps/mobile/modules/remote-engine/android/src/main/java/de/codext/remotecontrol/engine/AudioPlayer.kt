@@ -111,6 +111,11 @@ internal class AudioPlayer(context: Context) {
       if (manager.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return mute()
       track = createTrack()
       track.play()
+      lock.withLock {
+        // What piled up while the output opened is only delay.
+        skip(maxOf(0, size - TARGET - extra))
+        lowestSince = 0
+      }
       val chunk = FloatArray(CHUNK)
       var primed = false
       var dropouts = 0

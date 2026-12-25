@@ -123,6 +123,7 @@ private final class SoundRing: @unchecked Sendable {
     var lowest = 0
     var played = 0
     var open = false
+    var opening = false
     var blocked: SoundPlayer.Block = []
     var wroteAt = DispatchTime.now()
     var openAgainAt = DispatchTime(uptimeNanoseconds: 0)
@@ -157,6 +158,7 @@ private final class SoundRing: @unchecked Sendable {
       s.count += frames
       guard !s.open, now >= s.openAgainAt else { return false }
       s.open = true
+      s.opening = true
       return true
     }
   }
@@ -169,6 +171,11 @@ private final class SoundRing: @unchecked Sendable {
     let got = lock.withLockUnchecked { s -> Int in
       if !s.playing {
         s.playing = s.count >= Self.target
+        if s.playing, s.opening {
+          // What piled up while the output opened is only delay.
+          Self.skip(s.count - Self.target, &s)
+          s.opening = false
+        }
         s.lowest = s.count
         s.played = 0
       }
