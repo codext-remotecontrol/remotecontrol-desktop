@@ -48,6 +48,14 @@ fn permission_state(kind: rc_media::PermissionKind) -> PermissionState {
     }
 }
 
+fn accessibility_pane() -> AccessibilityPane {
+    match rc_media::accessibility_pane() {
+        rc_media::AccessibilityPane::Accessibility => AccessibilityPane::Accessibility,
+        rc_media::AccessibilityPane::DeviceControl => AccessibilityPane::DeviceControl,
+        rc_media::AccessibilityPane::ProtectionOverride => AccessibilityPane::ProtectionOverride,
+    }
+}
+
 fn media_kind(kind: PermissionKind) -> rc_media::PermissionKind {
     match kind {
         PermissionKind::ScreenRecording => rc_media::PermissionKind::ScreenRecording,
@@ -386,6 +394,7 @@ impl Inner {
             permissions: SystemPermissions {
                 screen_recording: permission_state(rc_media::PermissionKind::ScreenRecording),
                 accessibility: permission_state(rc_media::PermissionKind::Accessibility),
+                accessibility_pane: accessibility_pane(),
             },
             host_sessions,
             viewer_sessions,

@@ -54,6 +54,7 @@ await shot('connect-phone', {
 })
 await shot('main-dark', { url: '?mock=instant,dark', scheme: 'dark', run: revealOtp })
 await shot('main-permissions', { url: '?mock=instant,light,permissions', run: revealOtp })
+await shot('main-permissions-german', { url: '?mock=instant,light,permissions&lang=de', run: revealOtp })
 await shot('main-update', { url: '?mock=instant,light,update', wait: 1500, run: revealOtp })
 await shot('main-german', { url: '?mock=instant,light&lang=de', run: revealOtp })
 await shot('main-empty', { url: '?mock=instant,light,empty', run: revealOtp })

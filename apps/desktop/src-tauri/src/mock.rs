@@ -117,11 +117,13 @@ impl MockBackend {
             SystemPermissions {
                 screen_recording: PermissionState::Denied,
                 accessibility: PermissionState::Unknown,
+                accessibility_pane: AccessibilityPane::ProtectionOverride,
             }
         } else {
             SystemPermissions {
                 screen_recording: PermissionState::NotNeeded,
                 accessibility: PermissionState::NotNeeded,
+                accessibility_pane: AccessibilityPane::ProtectionOverride,
             }
         };
         let inner = Arc::new(Inner {
@@ -1220,6 +1222,7 @@ impl Backend for MockBackend {
                 self.inner.st.lock().permissions = SystemPermissions {
                     screen_recording: PermissionState::Denied,
                     accessibility: PermissionState::Denied,
+                    accessibility_pane: AccessibilityPane::ProtectionOverride,
                 };
                 self.inner.emit_app_state();
                 Ok(())

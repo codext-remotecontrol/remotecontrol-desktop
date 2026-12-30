@@ -3,6 +3,7 @@ import { buildH264Packet, buildI420Packet, buildOpusPacket } from '../video/head
 import { formatId, normalizeId } from '../id'
 import { browserFileSizes } from '../platform'
 import type {
+  AccessibilityPane,
   AppEvents,
   AppState,
   ApprovedDevice,
@@ -983,6 +984,7 @@ export class MockBackend {
       permissions: {
         screenRecording: os !== 'macos' ? 'not-needed' : needsPerms ? 'denied' : 'granted',
         accessibility: os !== 'macos' ? 'not-needed' : needsPerms ? 'unknown' : 'granted',
+        accessibilityPane: (flags.get('pane') as AccessibilityPane | null) ?? 'protectionOverride',
       },
       hostSessions: [],
       viewerSessions: [],
@@ -1471,7 +1473,7 @@ export class MockBackend {
         this.publish()
         return null
       case 'permissions-denied':
-        this.state.permissions = { screenRecording: 'denied', accessibility: 'denied' }
+        this.state.permissions = { ...this.state.permissions, screenRecording: 'denied', accessibility: 'denied' }
         this.publish()
         return null
       case 'host-session':

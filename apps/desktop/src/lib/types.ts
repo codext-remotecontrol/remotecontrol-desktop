@@ -6,6 +6,8 @@ export type PathKind = 'relay' | 'lan' | 'tailscale' | 'direct'
 export type AuthMode = 'one-time-password' | 'permanent-password' | 'approved'
 export type RelayStatus = 'connecting' | 'online' | 'offline' | 'error'
 export type PermissionKind = 'screenRecording' | 'accessibility'
+/** The list in System Settings that `accessibility` is granted in; Apple renamed it in macOS 27.0 and 27.3. */
+export type AccessibilityPane = 'accessibility' | 'deviceControl' | 'protectionOverride'
 
 export type HostSession = {
   sessionId: string
@@ -39,7 +41,11 @@ export type AppState = {
   relay: { url: string; custom: boolean; status: RelayStatus; error?: string }
   oneTimePassword: string | null
   permanentPasswordSet: boolean
-  permissions: { screenRecording: PermissionState; accessibility: PermissionState }
+  permissions: {
+    screenRecording: PermissionState
+    accessibility: PermissionState
+    accessibilityPane: AccessibilityPane
+  }
   hostSessions: HostSession[]
   viewerSessions: ViewerSessionInfo[]
   /** A host session that just failed, shown by the overlay for a few seconds. */

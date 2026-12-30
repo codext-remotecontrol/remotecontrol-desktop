@@ -105,6 +105,16 @@ pub struct RelayInfo {
 pub struct SystemPermissions {
     pub screen_recording: PermissionState,
     pub accessibility: PermissionState,
+    pub accessibility_pane: AccessibilityPane,
+}
+
+/// The list in System Settings that `accessibility` is granted in; its name depends on the macOS version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccessibilityPane {
+    Accessibility,
+    DeviceControl,
+    ProtectionOverride,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

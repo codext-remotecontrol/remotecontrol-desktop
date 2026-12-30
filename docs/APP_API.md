@@ -34,7 +34,11 @@ type AppState = {
   relay: { url: string; custom: boolean; status: 'connecting' | 'online' | 'offline' | 'error'; error?: string }
   oneTimePassword: string | null   // null when disabled in settings
   permanentPasswordSet: boolean
-  permissions: { screenRecording: PermissionState; accessibility: PermissionState }
+  permissions: {
+    screenRecording: PermissionState
+    accessibility: PermissionState
+    accessibilityPane: 'accessibility' | 'deviceControl' | 'protectionOverride'  // its name in System Settings: macOS 26, 27.0, 27.3
+  }
   hostSessions: HostSession[]      // people connected to THIS computer
   viewerSessions: { sessionId: string; deviceId: string; name: string }[]
   hostError?: { sessionId: string | null; message: string }  // last host-side error (screen can't be shared), shown for ~10 s
