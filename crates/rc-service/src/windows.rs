@@ -25,7 +25,7 @@ use ::windows::Win32::System::Registry::{
 };
 use ::windows::Win32::System::RemoteDesktop::{
     ProcessIdToSessionId, WTS_SESSIONSTATE_LOCK, WTSFreeMemory, WTSGetActiveConsoleSessionId,
-    WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
+    WTSINFOEXW, WTSQuerySessionInformationW, WTSQueryUserToken, WTSSessionInfoEx,
 };
 use ::windows::Win32::System::Shutdown::{InitiateSystemShutdownExW, SHTDN_REASON_FLAG_PLANNED};
 use ::windows::Win32::System::Threading::{
@@ -135,6 +135,16 @@ pub fn session() -> Session {
 
 pub fn at_login_screen() -> bool {
     session() == Session::LoginScreen
+}
+
+/// Only the system may ask.
+pub fn on_console(user: &str) -> bool {
+    let mut token = HANDLE::default();
+    let sid = unsafe {
+        WTSQueryUserToken(WTSGetActiveConsoleSessionId(), &mut token)
+            .and_then(|()| security::sid_of(HANDLE(own(token).as_raw_handle())))
+    };
+    sid.is_ok_and(|sid| sid == user)
 }
 
 // ------------------------------------------------------------------------------------------------ installation
@@ -263,6 +273,9 @@ pub fn uninstall() -> Result<()> {
 
 fn remove_service(layout: &Layout) -> Result<()> {
     service::stop(&layout.base)?;
+    if let Err(e) = crate::awake::release(&layout.base) {
+        tracing::warn!("{e}");
+    }
     service::delete()?;
     forbid_secure_attention(layout)?;
     // A virus scanner may still look at what just ended.

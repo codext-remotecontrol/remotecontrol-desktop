@@ -35,5 +35,8 @@
   ${If} ${FileExists} "$PLUGINSDIR\let-sleep.exe"
     nsExec::Exec '"$PLUGINSDIR\let-sleep.exe" --let-sleep "$PLUGINSDIR"'
     Pop $0
+    ${If} $0 = 0
+      Delete "$APPDATA\${BUNDLEID}\awake"
+    ${EndIf}
   ${EndIf}
 !macroend

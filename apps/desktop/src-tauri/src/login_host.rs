@@ -50,7 +50,10 @@ async fn host(stop: Stop) {
             if let Ok(h) = &handoff {
                 match &awake {
                     Some(awake) => awake.set(h.keep_awake),
-                    None => awake = Some(KeepAwake::for_service(h.keep_awake)),
+                    None => {
+                        let before = h.lid_before.as_deref();
+                        awake = Some(KeepAwake::for_service(h.keep_awake, before));
+                    }
                 }
             }
             let wanted = handoff.and_then(usable);
@@ -68,15 +71,18 @@ async fn host(stop: Stop) {
                 }
             }
         }
+        if let (Some(awake), Some((_, service))) = (&awake, &current) {
+            awake.set_in_use(!service.sessions().is_empty());
+        }
         ticks += 1;
         tokio::time::sleep(TICK).await;
     }
     if let Some((_, service)) = current {
         service.hand_over().await;
     }
-    // The app takes over.
     if let Some(awake) = awake {
-        awake.stop(true);
+        // Still the login screen: the computer or the service restarts.
+        awake.stop(rc_service::at_login_screen() || rc_service::owner_logged_in());
     }
 }
 

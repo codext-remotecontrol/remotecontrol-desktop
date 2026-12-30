@@ -159,7 +159,7 @@ struct Inner {
     /// Secret of an authenticator setup that waits for its first code.
     pending_second_factor: Mutex<Option<Vec<u8>>>,
     login_screen: Arc<LoginScreenService>,
-    keep_awake: KeepAwake,
+    keep_awake: Arc<KeepAwake>,
 }
 
 pub struct EngineBackend {
@@ -205,7 +205,8 @@ impl EngineBackend {
         let keep_awake = KeepAwake::for_app(&data_dir, settings.keep_awake, move || {
             let _ = awake_tx.send(Internal::State);
         });
-        let login_screen = Arc::<LoginScreenService>::default();
+        let keep_awake = Arc::new(keep_awake);
+        let login_screen = Arc::new(LoginScreenService::new(keep_awake.clone()));
         login_screen.set_keep_awake(settings.keep_awake);
         let inner = Arc::new(Inner {
             shell,
@@ -1283,6 +1284,8 @@ impl Backend for EngineBackend {
         let is =
             |flag: &std::sync::atomic::AtomicBool| flag.load(std::sync::atomic::Ordering::Relaxed);
         let hands_over = login_screen::is_on() && !is(&crate::QUIT);
+        // With the lid closed, the computer would be asleep before the next host is there.
+        let stay = hands_over || is(&crate::RESTARTING);
         let _ = tokio::time::timeout(Duration::from_secs(4), async {
             let host = async {
                 if hands_over {
@@ -1291,13 +1294,14 @@ impl Backend for EngineBackend {
                     self.inner.host.shutdown().await;
                 }
             };
-            // With the lid closed, the computer would be asleep before the next host is there.
-            let stay = hands_over || is(&crate::RESTARTING);
             let inner = self.inner.clone();
             let awake = tokio::task::spawn_blocking(move || inner.keep_awake.stop(stay));
             let _ = tokio::join!(host, viewers_ended, awake);
         })
         .await;
+        if !stay && login_screen::is_on() {
+            self.inner.login_screen.app_quit(&self.inner.host);
+        }
         self.inner.history.lock().finish_open(now_ms());
     }
 }

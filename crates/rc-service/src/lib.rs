@@ -41,6 +41,8 @@ pub const INSTALL_ARG: &str = "--service-install";
 pub const UNINSTALL_ARG: &str = "--service-uninstall";
 /// Run with administrator rights by [`awake::KeepAwake::allow`].
 pub const ALLOW_AWAKE_ARG: &str = "--allow-awake";
+/// Started by the app when it ends for another process to follow (macOS).
+pub const LET_SLEEP_UNLESS_USED_ARG: &str = "--let-sleep-unless-used";
 /// The app is being removed: closing the lid does again what it did before (the folder with the marker follows).
 pub const LET_SLEEP_ARG: &str = "--let-sleep";
 
@@ -85,6 +87,8 @@ pub struct Handoff {
     pub viewer_files: Vec<(String, String)>,
     /// The computer must not go to sleep.
     pub keep_awake: bool,
+    /// What closing the lid did before the app changed it.
+    pub lid_before: Option<String>,
     /// Where the app is installed; the service updates its copy from there.
     pub app: PathBuf,
 }
@@ -184,6 +188,12 @@ pub fn at_login_screen() -> bool {
     os::at_login_screen()
 }
 
+/// For the login screen host when it ends: whether the user who logged in is the one whose app takes over.
+pub fn owner_logged_in() -> bool {
+    let installed = Layout::system().installed();
+    installed.is_some_and(|i| os::on_console(&i.owner))
+}
+
 /// Asks for administrator rights and installs the service for the current user. `prompt` explains why in the
 /// system's dialog where it has room for it. Blocks until done.
 pub fn install(prompt: &str) -> Result<()> {
@@ -248,6 +258,12 @@ pub fn handle_args(version: &str, login_host: fn(Stop) -> ExitCode) -> Option<Ex
         ALLOW_AWAKE_ARG => Some(done(match args.get(1) {
             Some(user) => awake::install_permission(user),
             None => Err(failed("user missing")),
+        })),
+        LET_SLEEP_UNLESS_USED_ARG => Some(done(match (args.get(1), args.get(2)) {
+            (Some(folder), Some(written)) => {
+                awake::let_sleep_unless_used(Path::new(folder), written)
+            }
+            _ => Err(failed("arguments missing")),
         })),
         LET_SLEEP_ARG => Some(done(match args.get(1) {
             Some(folder) => awake::release(Path::new(folder)),

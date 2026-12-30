@@ -29,9 +29,20 @@ writes what it was into the file `awake` in its data folder first, and puts it b
 when the app quits, and at the next start after a crash. The Windows uninstaller does it, too. When closing the lid
 already did nothing, someone else wants that, and it stays that way.
 
-It stays changed on purpose when an update restarts the app, or when the login screen host ([SERVICE.md](SERVICE.md))
-takes over at logout: with the lid closed, the computer would be asleep before the next process is there. That host
-keeps the computer awake at the login screen.
+With the lid closed, a computer would be asleep before the next process is there. So it stays awake on purpose when an
+update restarts the app, and when the login screen host ([SERVICE.md](SERVICE.md)) takes over at logout:
+
+- The host gets the contents of the app's file (`Handoff::lid_before`) and keeps its own in the service's folder. It
+  puts the lid back when someone other than the owner logs in, and leaves it for the owner's app, which takes the file
+  over at its start. The older of that file and the app's last settings doesn't count.
+- After the app was quit by its user, the host doesn't keep the computer awake.
+- If nobody follows within a minute (the logout was cancelled, the update doesn't start), a process the app left
+  behind puts the lid back on macOS; on Linux it only holds the inhibitor for that long.
+
+## Locking
+
+Windows and Linux lock a computer when it goes to sleep, so with this setting closing the lid no longer does. The
+settings say so.
 
 ## Battery
 

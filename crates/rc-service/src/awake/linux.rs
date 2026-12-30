@@ -1,7 +1,9 @@
 //! Linux: an inhibitor of systemd-logind against sleep and the lid switch, and one of the desktop, which has a timer
 //! of its own. Both end with this process, so there is nothing to put back.
 
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use zbus::blocking::Connection;
@@ -23,7 +25,7 @@ pub struct Os {
 struct Held {
     hold: Hold,
     lid: bool,
-    _logind: OwnedFd,
+    logind: OwnedFd,
     /// Its inhibitors end with the connection.
     _desktop: Option<Connection>,
 }
@@ -37,7 +39,7 @@ impl System for Os {
             self.held = Some(Held {
                 hold,
                 lid,
-                _logind: logind,
+                logind,
                 _desktop: desktop(hold)
                     .inspect_err(|e| tracing::debug!("desktop inhibitor: {e}"))
                     .ok(),
@@ -62,6 +64,24 @@ impl System for Os {
 
     fn restore_lid(&mut self, _before: &str) -> Result<()> {
         Ok(())
+    }
+
+    /// With the lid closed, logind suspends as soon as nobody blocks it any more: a process that only waits keeps the
+    /// inhibitor open.
+    fn hand_over(&mut self, _marker: Option<&Path>) -> Result<()> {
+        let Some(held) = self.held.take() else {
+            return Ok(());
+        };
+        let logind: std::os::fd::OwnedFd = held.logind.into();
+        Command::new("sleep")
+            .arg(super::FOLLOWS_WITHIN.as_secs().to_string())
+            .process_group(0)
+            .stdin(Stdio::from(logind))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(drop)
+            .map_err(|e| crate::Error::Io("sleep".into(), e))
     }
 
     fn on_battery(&mut self) -> Option<u8> {
@@ -151,6 +171,10 @@ fn charge(supplies: &Path) -> Option<u8> {
     charges.max().filter(|_| in_use)
 }
 
+pub fn let_sleep_unless_used(_folder: &Path, _written: &str) -> Result<()> {
+    Ok(())
+}
+
 pub fn allow(_prompt: &str) -> Result<()> {
     Ok(())
 }
@@ -226,5 +250,9 @@ mod tests {
         assert_eq!(mine(), 1);
         os.hold(Hold::Nothing).unwrap();
         assert_eq!(mine(), 0);
+        os.hold(Hold::System).unwrap();
+        os.hand_over(None).unwrap();
+        drop(os);
+        assert_eq!(mine(), 1, "held for the process that follows");
     }
 }

@@ -1,6 +1,8 @@
 //! Windows: a power request against idle sleep (`powercfg /requests` lists it), and "when I close the lid: do
 //! nothing" in the power plan. Neither needs an administrator.
 
+use std::path::Path;
+
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_SUCCESS, HANDLE, HLOCAL, LocalFree, WIN32_ERROR,
 };
@@ -114,6 +116,11 @@ impl System for Os {
         apply(&active_plan()?)
     }
 
+    /// The power plan stays as it is.
+    fn hand_over(&mut self, _marker: Option<&Path>) -> Result<()> {
+        Ok(())
+    }
+
     fn on_battery(&mut self) -> Option<u8> {
         let mut now = SYSTEM_POWER_STATUS::default();
         // SAFETY: fills the struct.
@@ -191,6 +198,10 @@ fn set_lid_action(plan: &GUID, mains: u32, battery: u32) -> Result<()> {
 fn apply(plan: &GUID) -> Result<()> {
     // SAFETY: a valid GUID.
     done(unsafe { PowerSetActiveScheme(None, Some(plan)) })
+}
+
+pub fn let_sleep_unless_used(_folder: &Path, _written: &str) -> Result<()> {
+    Ok(())
 }
 
 pub fn allow(_prompt: &str) -> Result<()> {

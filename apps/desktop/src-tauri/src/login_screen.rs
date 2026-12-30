@@ -9,6 +9,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use parking_lot::Mutex;
 use rc_engine as engine;
+use rc_service::awake::KeepAwake;
 use rc_service::{Handoff, Note, Session, Status};
 
 use crate::backend::{BackendError, BackendResult};
@@ -17,10 +18,10 @@ use crate::types::{Language, LoginScreen, LoginScreenNote, LoginScreenState};
 
 const TICK: Duration = Duration::from_secs(1);
 
-#[derive(Default)]
 pub struct LoginScreenService {
     notes: Mutex<Vec<Note>>,
     keep_awake: AtomicBool,
+    awake: Arc<KeepAwake>,
     /// What the service has; compared before writing again.
     published: Mutex<Option<Handoff>>,
 }
@@ -44,6 +45,15 @@ fn is_guest(s: &engine::HostSession) -> bool {
 }
 
 impl LoginScreenService {
+    pub fn new(awake: Arc<KeepAwake>) -> Self {
+        Self {
+            notes: Mutex::default(),
+            keep_awake: AtomicBool::default(),
+            awake,
+            published: Mutex::default(),
+        }
+    }
+
     pub fn state(&self) -> LoginScreen {
         let (state, reason, error) = match rc_service::status() {
             Status::Unsupported(why) => (LoginScreenState::Unsupported, Some(why.into()), None),
@@ -128,9 +138,19 @@ impl LoginScreenService {
         self.keep_awake.store(on, Ordering::Relaxed);
     }
 
+    /// The user quit the app, so the computer may sleep, at the login screen, too.
+    pub fn app_quit(&self, host: &engine::HostService) {
+        self.set_keep_awake(false);
+        self.publish(host);
+    }
+
     /// Returns whether the service can host with what it has.
     fn publish(&self, host: &engine::HostService) -> bool {
-        let handoff = handoff(host, self.keep_awake.load(Ordering::Relaxed));
+        let handoff = Handoff {
+            keep_awake: self.keep_awake.load(Ordering::Relaxed),
+            lid_before: self.awake.lid_before(),
+            ..handoff(host)
+        };
         let ready = handoff.accept && handoff.permanent_password.is_some();
         let mut published = self.published.lock();
         if published.as_ref() == Some(&handoff) {
@@ -189,7 +209,7 @@ pub fn to_backend(e: rc_service::Error) -> BackendError {
     }
 }
 
-fn handoff(host: &engine::HostService, keep_awake: bool) -> Handoff {
+fn handoff(host: &engine::HostService) -> Handoff {
     let cfg = host.config();
     let identity = host.identity();
     let dir = identity.data_dir().map(Path::to_path_buf);
@@ -211,8 +231,8 @@ fn handoff(host: &engine::HostService, keep_awake: bool) -> Handoff {
         approved_devices_only: cfg.approved_only,
         accept: cfg.accept_mode != engine::AcceptMode::Off,
         viewer_files: VIEWER_FILES.iter().filter_map(|n| read(n)).collect(),
-        keep_awake,
         app: app_path(),
+        ..Default::default()
     }
 }
 

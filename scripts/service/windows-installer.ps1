@@ -38,7 +38,8 @@ Assert 'uninstalling removes the service' ((Uninstall '') -eq 0 -and -not (Servi
 Assert 'and the app' (-not (Test-Path "$app\remotecontrol.exe"))
 
 # "Prevent sleep" was on when the app was uninstalled.
-function Lid { (powercfg /q SCHEME_CURRENT SUB_BUTTONS LIDACTION | Select-String '0x([0-9a-f]{8})' | Select-Object -Last 2 | ForEach-Object { [int]$_.Matches[0].Groups[1].Value }) -join ' ' }
+# /qh: computers without a lid hide the setting.
+function Lid { (powercfg /qh SCHEME_CURRENT SUB_BUTTONS LIDACTION | Select-String '0x([0-9a-f]{8})' | Select-Object -Last 2 | ForEach-Object { [int]$_.Matches[0].Groups[1].Value }) -join ' ' }
 function SetLid($mains, $battery) {
   powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION $mains
   powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION $battery

@@ -28,6 +28,9 @@ const CHECK_EVERY: Duration = Duration::from_secs(10);
 const LOW_BATTERY: u8 = 10;
 const ENOUGH_BATTERY: u8 = 15;
 
+#[cfg_attr(windows, allow(dead_code))]
+const FOLLOWS_WITHIN: Duration = Duration::from_secs(60);
+
 /// What the system shows as the reason.
 const REASON: &str = "Reachable through RemoteControl";
 
@@ -71,21 +74,30 @@ trait System {
     /// `None` without a lid.
     fn lid(&mut self) -> Option<Lid>;
     fn ignore_lid(&mut self) -> Result<()>;
-    /// `before` has one [`Lid::setting`] per line.
+    /// `before` has one [`Lid::setting`] per line. What is not ours any more stays.
     fn restore_lid(&mut self, before: &str) -> Result<()>;
     /// Charge in percent while it runs on battery.
     fn on_battery(&mut self) -> Option<u8>;
+    /// This process ends and another one follows: the computer stays awake for [`FOLLOWS_WITHIN`], and longer only
+    /// if one came. `marker` is that of the app, `None` for the service.
+    fn hand_over(&mut self, marker: Option<&Path>) -> Result<()>;
 }
 
 struct Keeper<S> {
     system: S,
     marker: PathBuf,
-    /// The service's marker: what it changed at the login screen is the app's to give back.
-    others: Option<PathBuf>,
     low: bool,
 }
 
 impl<S: System> Keeper<S> {
+    fn new(system: S, marker: PathBuf) -> Self {
+        Self {
+            system,
+            marker,
+            low: false,
+        }
+    }
+
     fn apply(&mut self, on: bool, in_use: bool) -> Status {
         let enough = if self.low {
             ENOUGH_BATTERY
@@ -107,7 +119,7 @@ impl<S: System> Keeper<S> {
         let lid_set = match &lid {
             Some(lid) if awake => self.take_lid(lid),
             None if awake => Ok(()),
-            lid => self.give_back_lid(lid.as_ref().is_none_or(|l| l.ignored)),
+            _ => self.give_back_lid(),
         };
         let (state, error) = match (held, lid_set) {
             (Err(e), _) => (State::Failed, Some(e)),
@@ -125,36 +137,22 @@ impl<S: System> Keeper<S> {
     }
 
     fn take_lid(&mut self, lid: &Lid) -> Result<()> {
-        let mine = read(&self.marker);
         if lid.ignored {
-            if mine.is_none()
-                && let Some(theirs) = self.others.as_deref().and_then(read)
-            {
-                store::write_file(&self.marker, theirs.as_bytes(), 0o644)?;
-            }
             return Ok(());
         }
-        if lid.setting.is_empty() {
-            return self.system.ignore_lid();
+        if !lid.setting.is_empty() {
+            // Stays when this fails: the system may have changed it all the same, or do so a moment later.
+            let before = remember(read(&self.marker).unwrap_or_default(), &lid.setting);
+            store::write_file(&self.marker, before.as_bytes(), 0o644)?;
         }
-        let had = mine.is_some();
-        let before = remember(mine.unwrap_or_default(), &lid.setting);
-        store::write_file(&self.marker, before.as_bytes(), 0o644)?;
-        let done = self.system.ignore_lid();
-        if done.is_err() && !had {
-            let _ = std::fs::remove_file(&self.marker);
-        }
-        done
+        self.system.ignore_lid()
     }
 
-    fn give_back_lid(&mut self, ignored: bool) -> Result<()> {
+    fn give_back_lid(&mut self) -> Result<()> {
         let Some(before) = read(&self.marker) else {
             return Ok(());
         };
-        // Windows has one setting per power plan, and the one in use may not be the only one we changed.
-        if ignored || before.lines().count() > 1 {
-            self.system.restore_lid(&before)?;
-        }
+        self.system.restore_lid(&before)?;
         std::fs::remove_file(&self.marker)
             .map_err(|e| crate::Error::Io(self.marker.display().to_string(), e))
     }
@@ -202,38 +200,45 @@ pub struct KeepAwake {
 }
 
 impl KeepAwake {
-    /// For the app; `folder` keeps the marker. `changed` runs when the status is a different one.
+    /// For the app; `folder` keeps the marker. `changed` runs when the status is a different one. Call it before the
+    /// app publishes its [`crate::Handoff`].
     pub fn for_app(folder: &Path, on: bool, changed: impl Fn() + Send + 'static) -> Self {
-        Self::start(folder.join(MARKER), Some(service_marker()), on, changed)
+        let marker = folder.join(MARKER);
+        // Written again even if nothing changes: that tells `let_sleep_unless_used` that the app is back.
+        if let Some(before) = read(&marker).or_else(|| Layout::system().lid_from_service()) {
+            write_marker(&marker, &before);
+        }
+        Self::start(marker, true, on, changed)
     }
 
-    /// For the host at the login screen.
-    pub fn for_service(on: bool) -> Self {
-        Self::start(service_marker(), None, on, || {})
+    /// For the host at the login screen; `before` is [`crate::Handoff::lid_before`].
+    pub fn for_service(on: bool, before: Option<&str>) -> Self {
+        let layout = Layout::system();
+        let marker = layout.base.join(MARKER);
+        // Older than the app's last word: the app has dealt with it.
+        if layout.lid_from_service().is_none() {
+            let _ = std::fs::remove_file(&marker);
+        }
+        if let Some(before) = before
+            && !marker.exists()
+        {
+            write_marker(&marker, before);
+        }
+        Self::start(marker, false, on, || {})
     }
 
-    fn start(
-        marker: PathBuf,
-        others: Option<PathBuf>,
-        on: bool,
-        changed: impl Fn() + Send + 'static,
-    ) -> Self {
+    fn start(marker: PathBuf, app: bool, on: bool, changed: impl Fn() + Send + 'static) -> Self {
         let shared = Arc::new(Shared::default());
         *lock(&shared.want) = Want {
             on,
             changed: true,
             ..Default::default()
         };
-        let keeper = Keeper {
-            system: imp::Os::default(),
-            marker: marker.clone(),
-            others,
-            low: false,
-        };
+        let keeper = Keeper::new(imp::Os::default(), marker.clone());
         let me = shared.clone();
         let thread = std::thread::Builder::new()
             .name("keep-awake".into())
-            .spawn(move || run(&me, keeper, changed))
+            .spawn(move || run(&me, keeper, app, changed))
             .inspect_err(|e| tracing::error!("keep awake: {e}"))
             .ok();
         Self {
@@ -241,6 +246,11 @@ impl KeepAwake {
             marker,
             thread: Mutex::new(thread),
         }
+    }
+
+    /// What closing the lid did before this process changed it.
+    pub fn lid_before(&self) -> Option<String> {
+        read(&self.marker)
     }
 
     fn change(&self, f: impl FnOnce(&mut Want)) {
@@ -276,7 +286,7 @@ impl KeepAwake {
         imp::allow(prompt)
     }
 
-    /// `stay`: this process ends, but the computer has to stay awake for the one that follows.
+    /// `stay`: another process follows, and the computer has to be awake until it is there.
     pub fn stop(&self, stay: bool) {
         self.change(|w| w.stop = Some(stay));
         if let Some(thread) = lock(&self.thread).take() {
@@ -285,7 +295,7 @@ impl KeepAwake {
     }
 }
 
-fn run<S: System>(shared: &Shared, mut keeper: Keeper<S>, changed: impl Fn()) {
+fn run<S: System>(shared: &Shared, mut keeper: Keeper<S>, app: bool, changed: impl Fn()) {
     loop {
         let (on, in_use, stop) = {
             let mut want = lock(&shared.want);
@@ -299,8 +309,15 @@ fn run<S: System>(shared: &Shared, mut keeper: Keeper<S>, changed: impl Fn()) {
             (want.on, want.in_use, want.stop)
         };
         if let Some(stay) = stop {
-            if !stay && let Some(e) = keeper.apply(false, false).error {
-                tracing::warn!("closing the lid keeps doing nothing: {e}");
+            let ended = match stay && on {
+                true => keeper.system.hand_over(app.then_some(&keeper.marker)),
+                false => keeper
+                    .apply(false, false)
+                    .error
+                    .map_or(Ok(()), |e| Err(failed(e))),
+            };
+            if let Err(e) = ended {
+                tracing::warn!("keep awake: {e}");
             }
             return;
         }
@@ -315,20 +332,30 @@ fn run<S: System>(shared: &Shared, mut keeper: Keeper<S>, changed: impl Fn()) {
     }
 }
 
-fn service_marker() -> PathBuf {
-    Layout::system().base.join(MARKER)
+fn write_marker(marker: &Path, before: &str) {
+    if let Err(e) = store::write_file(marker, before.as_bytes(), 0o644) {
+        tracing::warn!("{e}");
+    }
+}
+
+impl Layout {
+    /// The marker of the host at the login screen, unless the app was there since: that one took it over.
+    fn lid_from_service(&self) -> Option<String> {
+        let changed = |path: PathBuf| std::fs::metadata(path)?.modified();
+        let marker = self.base.join(MARKER);
+        let theirs = changed(marker.clone()).ok()?;
+        let newer = changed(self.config_file()).is_ok_and(|app| app > theirs);
+        if newer { None } else { read(&marker) }
+    }
+}
+
+pub(crate) fn let_sleep_unless_used(folder: &Path, written: &str) -> Result<()> {
+    imp::let_sleep_unless_used(folder, written)
 }
 
 /// The app or the service is removed: closing the lid does again what it did before.
 pub(crate) fn release(folder: &Path) -> Result<()> {
-    let status = Keeper {
-        system: imp::Os::default(),
-        marker: folder.join(MARKER),
-        others: None,
-        low: false,
-    }
-    .apply(false, false);
-    status.error.map_or(Ok(()), |e| Err(failed(e)))
+    Keeper::new(imp::Os::default(), folder.join(MARKER)).give_back_lid()
 }
 
 /// Run with administrator rights by [`KeepAwake::allow`].
@@ -380,6 +407,10 @@ mod tests {
         fn on_battery(&mut self) -> Option<u8> {
             self.battery
         }
+
+        fn hand_over(&mut self, _marker: Option<&Path>) -> Result<()> {
+            Ok(())
+        }
     }
 
     fn laptop(dir: &Path) -> Keeper<Fake> {
@@ -392,7 +423,6 @@ mod tests {
                 ..Default::default()
             },
             marker: dir.join("awake"),
-            others: Some(dir.join("service")),
             low: false,
         }
     }
@@ -455,14 +485,24 @@ mod tests {
     }
 
     #[test]
-    fn what_the_service_changed_is_given_back() {
+    fn the_service_marker_counts_until_the_app_was_there() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("service"), "plan-a 1 1\n").unwrap();
-        let mut k = laptop(dir.path());
-        lid(&mut k).ignored = true;
-        k.apply(true, false);
-        k.apply(false, false);
-        assert_eq!(k.system.restored, ["plan-a 1 1\n"]);
+        let layout = Layout {
+            base: dir.path().to_path_buf(),
+        };
+        std::fs::create_dir(layout.inbox()).unwrap();
+        assert_eq!(layout.lid_from_service(), None);
+        let at = |path: PathBuf, seconds: u64| {
+            let file = std::fs::File::create(&path).unwrap();
+            let time = std::time::UNIX_EPOCH + Duration::from_secs(seconds);
+            file.set_modified(time).unwrap();
+        };
+        at(layout.base.join(MARKER), 2000);
+        assert!(layout.lid_from_service().is_some());
+        at(layout.config_file(), 1000);
+        assert!(layout.lid_from_service().is_some());
+        at(layout.config_file(), 3000);
+        assert_eq!(layout.lid_from_service(), None);
     }
 
     #[test]
@@ -492,7 +532,7 @@ mod tests {
         let status = k.apply(true, false);
         assert_eq!(status.state, State::LidSleeps);
         assert_eq!(k.system.hold, Some(Hold::System));
-        assert!(status.error.is_some() && !k.marker.exists());
+        assert!(status.error.is_some());
 
         k.system.refuse = false;
         k.apply(true, false);

@@ -98,6 +98,11 @@ pub fn running() -> bool {
 
 // --------------------------------------------------------------------------------------------- install, uninstall
 
+/// Nothing depends on it: what keeps this computer awake ends by itself.
+pub fn on_console(_user: &str) -> bool {
+    true
+}
+
 pub fn install(owner: &str, version: &str) -> Result<()> {
     become_root()?;
     let done = put_in_place(owner, version);

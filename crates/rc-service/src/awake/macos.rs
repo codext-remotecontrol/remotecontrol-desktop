@@ -3,9 +3,11 @@
 //! No assertion open to apps keeps a MacBook awake once its lid closes; only `disablesleep` does, and it needs root.
 //! The administrator allows this user exactly that command, once, with a sudoers rule.
 
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::ptr::NonNull;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType,
@@ -129,11 +131,56 @@ impl System for Os {
     }
 
     fn restore_lid(&mut self, _before: &str) -> Result<()> {
-        disable_sleep(false)
+        match sleep_disabled() {
+            true => disable_sleep(false),
+            false => Ok(()),
+        }
+    }
+
+    /// `disablesleep` stays by itself. Should nobody follow (the logout was cancelled, the update does not start), a
+    /// copy of this app puts it back.
+    fn hand_over(&mut self, marker: Option<&Path>) -> Result<()> {
+        let Some((marker, written)) = marker.and_then(|m| Some((m, modified(m)?))) else {
+            return Ok(());
+        };
+        let exe = std::env::current_exe().map_err(|e| Error::Io("this app".into(), e))?;
+        Command::new(&exe)
+            .arg(crate::LET_SLEEP_UNLESS_USED_ARG)
+            .arg(marker.parent().unwrap_or(marker))
+            .arg(written.to_string())
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(drop)
+            .map_err(|e| Error::Io(exe.display().to_string(), e))
     }
 
     fn on_battery(&mut self) -> Option<u8> {
         battery().filter(|b| b.in_use).map(|b| b.charge)
+    }
+}
+
+/// When the marker was written, in nanoseconds.
+fn modified(marker: &Path) -> Option<u128> {
+    let time = std::fs::metadata(marker).ok()?.modified().ok()?;
+    Some(time.duration_since(UNIX_EPOCH).ok()?.as_nanos())
+}
+
+/// Every start of the app writes the marker again; at the login screen, the service is in charge.
+pub fn let_sleep_unless_used(folder: &Path, written: &str) -> Result<()> {
+    let marker = folder.join(super::MARKER);
+    let start = Instant::now();
+    while start.elapsed() < super::FOLLOWS_WITHIN {
+        if modified(&marker).is_none_or(|now| now.to_string() != written) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    match os::at_login_screen() {
+        true => Ok(()),
+        false => super::release(folder),
     }
 }
 

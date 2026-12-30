@@ -9,11 +9,11 @@ import { Row, RowNote } from './primitives'
 
 export function KeepAwakeRow() {
   const t = useT()
-  const status = useApp((s) => s.state?.keepAwake)
+  const state = useApp((s) => s.state)
   const on = useApp((s) => s.settings?.keepAwake ?? false)
   const patchSettings = useApp((s) => s.patchSettings)
   const [pending, setPending] = useState(false)
-  if (!status) return null
+  if (!state) return null
 
   const turn = async (keepAwake: boolean) => {
     setPending(true)
@@ -27,14 +27,14 @@ export function KeepAwakeRow() {
     }
   }
 
-  const note = pending ? undefined : keepAwakeNote(status, on, t)
+  const note = pending ? undefined : keepAwakeNote(state, on, t)
   return (
     <Row
       label={t('awake.title')}
       hint={
         <>
-          {t(pending ? 'awake.waiting' : status.hasLid ? 'awake.hintLid' : 'awake.hint')}
-          {note && <RowNote tone="warning">{note}</RowNote>}
+          {t(pending ? 'awake.waiting' : state.keepAwake.hasLid ? 'awake.hintLid' : 'awake.hint')}
+          {note && <RowNote tone={note.tone}>{note.text}</RowNote>}
         </>
       }
     >

@@ -47,7 +47,7 @@ impl Layout {
         self.base.join("inbox")
     }
 
-    fn config_file(&self) -> PathBuf {
+    pub(crate) fn config_file(&self) -> PathBuf {
         self.inbox().join("config.sealed")
     }
 
