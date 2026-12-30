@@ -10,9 +10,9 @@ $app = Join-Path $Bin 'remotecontrol.exe'
 $relay = 'ws://127.0.0.1:8080'
 New-Item -ItemType Directory -Force $Out | Out-Null
 
-# Runs one of the app's commands like its window does.
+# Runs one of the app's commands like its main window does; the overlay may close before it has answered.
 function App($command, $arguments = @{}) {
-  $page = Invoke-RestMethod http://127.0.0.1:9333/json | ForEach-Object { $_ } | Where-Object { $_.type -eq 'page' -and $_.url -match 'tauri\.localhost' } | Select-Object -First 1
+  $page = Invoke-RestMethod http://127.0.0.1:9333/json | ForEach-Object { $_ } | Where-Object { $_.type -eq 'page' -and $_.url -match 'tauri\.localhost' -and $_.url -notmatch 'host-overlay' } | Select-Object -First 1
   $call = "window.__TAURI_INTERNALS__.invoke('$command', $($arguments | ConvertTo-Json -Compress)).then(v => JSON.stringify({ value: v ?? null }), e => JSON.stringify({ error: e }))"
   $request = @{ id = 1; method = 'Runtime.evaluate'; params = @{ expression = $call; awaitPromise = $true } } | ConvertTo-Json -Compress -Depth 5
   $socket = [Net.WebSockets.ClientWebSocket]::new()
