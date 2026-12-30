@@ -42,6 +42,10 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p rc-service --locked
+      - name: Sleep and the lid are blocked in logind
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo
+        run: cargo test -p rc-service --lib --locked -- --ignored --nocapture logind
       - run: cargo clippy -p rc-service --all-targets --locked -- -D warnings
       - uses: pnpm/action-setup@v6
         with:

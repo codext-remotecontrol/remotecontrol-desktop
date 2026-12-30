@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use rc_engine as engine;
 use rc_media::{Captured, Capturer, DisplayInfo, InputInjector, MediaError, MouseButton};
+use rc_service::awake::KeepAwake;
 use rc_service::{Handoff, Layout, Stop};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -41,10 +42,27 @@ pub fn run(stop: Stop) -> ExitCode {
 
 async fn host(stop: Stop) {
     let mut current: Option<(Handoff, engine::HostService)> = None;
+    let mut awake: Option<KeepAwake> = None;
     let mut ticks = 0;
     while !stop.requested() {
         if ticks % TICKS_PER_CHECK == 0 {
-            let wanted = rc_service::read_handoff().and_then(usable);
+            let handoff = rc_service::read_handoff();
+            if let Ok(h) = &handoff {
+                match &awake {
+                    Some(awake) => awake.set(h.keep_awake),
+                    None => {
+                        let before = h.lid_before.as_deref();
+                        awake = Some(KeepAwake::for_service(h.keep_awake, before));
+                    }
+                }
+            }
+            // A change to these is no reason to end sessions.
+            let handoff = handoff.map(|h| Handoff {
+                keep_awake: false,
+                lid_before: None,
+                ..h
+            });
+            let wanted = handoff.and_then(usable);
             let unchanged = matches!((&current, &wanted), (Some((a, _)), Ok(b)) if a == b);
             if !unchanged {
                 if let Some((_, service)) = current.take() {
@@ -59,11 +77,17 @@ async fn host(stop: Stop) {
                 }
             }
         }
+        if let (Some(awake), Some((_, service))) = (&awake, &current) {
+            awake.set_in_use(!service.sessions().is_empty());
+        }
         ticks += 1;
         tokio::time::sleep(TICK).await;
     }
     if let Some((_, service)) = current {
         service.hand_over().await;
+    }
+    if let Some(awake) = awake {
+        awake.stop(rc_service::owner_follows());
     }
 }
 

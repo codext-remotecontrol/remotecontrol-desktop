@@ -93,6 +93,12 @@ pub fn session() -> Session {
     }
 }
 
+pub fn owner_follows(owner: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let console = std::fs::metadata("/dev/console");
+    at_login_screen() || console.is_ok_and(|m| m.uid().to_string() == owner)
+}
+
 /// The console belongs to whoever is logged in on the screen, and to root at the login window.
 pub fn at_login_screen() -> bool {
     use std::os::unix::fs::MetadataExt;
@@ -113,6 +119,7 @@ pub fn install(owner: &str, version: &str) -> Result<()> {
 
 pub fn uninstall() -> Result<()> {
     become_root()?;
+    crate::awake::release_service();
     remove()
 }
 
@@ -216,6 +223,7 @@ pub fn update_from(app: &Path, version: &str) -> bool {
     }
     if !app.exists() && app.parent().is_some_and(Path::is_dir) {
         tracing::info!("the app was removed, removing the service too");
+        crate::awake::release_service();
         if let Err(e) = remove() {
             tracing::warn!("{e}");
         }

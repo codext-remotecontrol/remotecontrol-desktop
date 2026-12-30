@@ -25,7 +25,7 @@ use ::windows::Win32::System::Registry::{
 };
 use ::windows::Win32::System::RemoteDesktop::{
     ProcessIdToSessionId, WTS_SESSIONSTATE_LOCK, WTSFreeMemory, WTSGetActiveConsoleSessionId,
-    WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
+    WTSINFOEXW, WTSQuerySessionInformationW, WTSQueryUserToken, WTSSessionInfoEx,
 };
 use ::windows::Win32::System::Shutdown::{InitiateSystemShutdownExW, SHTDN_REASON_FLAG_PLANNED};
 use ::windows::Win32::System::Threading::{
@@ -135,6 +135,20 @@ pub fn session() -> Session {
 
 pub fn at_login_screen() -> bool {
     session() == Session::LoginScreen
+}
+
+/// Only the system may ask. The session of the host itself says nothing: another one may be on the screen by now.
+pub fn owner_follows(owner: &str) -> bool {
+    let console = unsafe { WTSGetActiveConsoleSessionId() };
+    if at_login(console) == Some(true) {
+        return true;
+    }
+    let mut token = HANDLE::default();
+    let sid = unsafe {
+        WTSQueryUserToken(console, &mut token)
+            .and_then(|()| security::sid_of(HANDLE(own(token).as_raw_handle())))
+    };
+    sid.is_ok_and(|sid| sid == owner)
 }
 
 // ------------------------------------------------------------------------------------------------ installation
@@ -263,6 +277,7 @@ pub fn uninstall() -> Result<()> {
 
 fn remove_service(layout: &Layout) -> Result<()> {
     service::stop(&layout.base)?;
+    crate::awake::release_service();
     service::delete()?;
     forbid_secure_attention(layout)?;
     // A virus scanner may still look at what just ended.

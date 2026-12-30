@@ -64,6 +64,7 @@ RemoteControl switches to a direct connection by itself. You can run your own re
 - Approve requests with a matching 6-digit code, or connect with a one-time or permanent password
 - Unattended access, launch at login, tray app
 - Reachable before anyone logs in, for example after a restart (system service, off by default, [how it works](docs/SERVICE.md))
+- Prevents sleep while you are away, also with the lid of a laptop closed (off by default, [how it works](docs/KEEP_AWAKE.md))
 - Optional code from an authenticator app (2FA) and "approved devices only" for unattended access
 - Restart the remote computer and reconnect automatically; lock it now or whenever a session ends
 - Wake saved computers on your network (Wake-on-LAN)

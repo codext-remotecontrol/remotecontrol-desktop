@@ -6,7 +6,10 @@
 //!
 //! [`Handoff`] carries what that host needs. The app writes it sealed for the service's key into a folder only the
 //! owner can write to; the key is readable by the service alone.
+//!
+//! [`awake`] keeps the computer from going to sleep, for the app and for that host.
 
+pub mod awake;
 pub mod seal;
 mod store;
 #[cfg(unix)]
@@ -36,6 +39,12 @@ pub const SERVICE_ARG: &str = "--service";
 /// Run with administrator rights by [`install`] and [`uninstall`].
 pub const INSTALL_ARG: &str = "--service-install";
 pub const UNINSTALL_ARG: &str = "--service-uninstall";
+/// Run with administrator rights by [`awake::KeepAwake::allow`].
+pub const ALLOW_AWAKE_ARG: &str = "--allow-awake";
+/// Started by the app when it ends for another process to follow (macOS).
+pub const LET_SLEEP_UNLESS_USED_ARG: &str = "--let-sleep-unless-used";
+/// The app is being removed: closing the lid does again what it did before (the folder with the marker follows).
+pub const LET_SLEEP_ARG: &str = "--let-sleep";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -76,6 +85,10 @@ pub struct Handoff {
     pub accept: bool,
     /// Contents of the app's `known_viewers.json`, `trusted_viewers.json` and `last_code_step`.
     pub viewer_files: Vec<(String, String)>,
+    /// The computer must not go to sleep.
+    pub keep_awake: bool,
+    /// What closing the lid did before the app changed it.
+    pub lid_before: Option<String>,
     /// Where the app is installed; the service updates its copy from there.
     pub app: PathBuf,
 }
@@ -175,6 +188,13 @@ pub fn at_login_screen() -> bool {
     os::at_login_screen()
 }
 
+/// For the login screen host when it ends: whether the owner logged in, whose app takes over, or it is still the login
+/// screen, because the computer or the service restarts.
+pub fn owner_follows() -> bool {
+    let installed = Layout::system().installed();
+    installed.is_some_and(|i| os::owner_follows(&i.owner))
+}
+
 /// Asks for administrator rights and installs the service for the current user. `prompt` explains why in the
 /// system's dialog where it has room for it. Blocks until done.
 pub fn install(prompt: &str) -> Result<()> {
@@ -236,6 +256,20 @@ pub fn handle_args(version: &str, login_host: fn(Stop) -> ExitCode) -> Option<Ex
             None => Err(failed("owner missing")),
         })),
         UNINSTALL_ARG => Some(done(os::uninstall())),
+        ALLOW_AWAKE_ARG => Some(done(match args.get(1) {
+            Some(user) => awake::install_permission(user),
+            None => Err(failed("user missing")),
+        })),
+        LET_SLEEP_UNLESS_USED_ARG => Some(done(match (args.get(1), args.get(2)) {
+            (Some(folder), Some(written)) => {
+                awake::let_sleep_unless_used(Path::new(folder), written)
+            }
+            _ => Err(failed("arguments missing")),
+        })),
+        LET_SLEEP_ARG => Some(done(match args.get(1) {
+            Some(folder) => awake::release(Path::new(folder)),
+            None => Err(failed("folder missing")),
+        })),
         _ => None,
     }
 }

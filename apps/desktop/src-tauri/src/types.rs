@@ -169,6 +169,31 @@ pub struct AppState {
     pub trusted_devices: usize,
     #[serde(default)]
     pub login_screen: LoginScreen,
+    #[serde(default)]
+    pub keep_awake: KeepAwake,
+}
+
+/// What came of `Settings::keep_awake` (docs/KEEP_AWAKE.md).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeepAwake {
+    pub state: KeepAwakeState,
+    pub has_lid: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum KeepAwakeState {
+    #[default]
+    Off,
+    On,
+    /// Paused until the battery is charged.
+    LowBattery,
+    /// Awake, but closing the lid still puts it to sleep.
+    LidSleeps,
+    Failed,
 }
 
 /// Whether this computer can be reached before anyone logs in (docs/SERVICE.md).
@@ -259,6 +284,8 @@ pub struct Settings {
     pub device_name: String,
     pub relay_url: Option<String>,
     pub launch_at_login: bool,
+    /// This computer doesn't go to sleep while the app runs, also with its lid closed.
+    pub keep_awake: bool,
     pub accept_incoming: AcceptIncoming,
     pub one_time_password: bool,
     pub direct_connections: bool,
@@ -282,6 +309,7 @@ impl Default for Settings {
             device_name: String::new(),
             relay_url: None,
             launch_at_login: false,
+            keep_awake: false,
             accept_incoming: AcceptIncoming::Ask,
             one_time_password: true,
             direct_connections: true,
@@ -323,6 +351,9 @@ impl Settings {
         }
         if let Some(v) = patch.launch_at_login {
             self.launch_at_login = v;
+        }
+        if let Some(v) = patch.keep_awake {
+            self.keep_awake = v;
         }
         if let Some(v) = patch.accept_incoming {
             self.accept_incoming = v;
@@ -373,6 +404,8 @@ pub struct SettingsPatch {
     pub relay_url: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub launch_at_login: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_awake: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accept_incoming: Option<AcceptIncoming>,
     #[serde(skip_serializing_if = "Option::is_none")]

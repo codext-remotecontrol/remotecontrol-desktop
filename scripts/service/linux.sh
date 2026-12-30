@@ -427,6 +427,7 @@ login() {
   probe_says '^uid=0$' || fail "not root"
   probe_says '^XAUTHORITY=/' || fail "no X authority"
   expect "notes" "[]" "$APP" notes
+  wait_for 10 "the answer to restart" sudo test -s "$BASE/state/restart.txt"
   expect "restart" ok sudo cat "$BASE/state/restart.txt"
   systemctl is-active reboot.target
 
@@ -510,6 +511,11 @@ in_session() { # runs in the desktop session of the test user
   sudo mv "$LAB/user/do.new" "$LAB/user/do"
 }
 
+# At least so many processes of ours block sleep and the lid.
+inhibitors() {
+  [ "$(systemd-inhibit --list --no-legend | grep RemoteControl | grep -c handle-lid-switch)" -ge "$1" ]
+}
+
 app() {
   local password data=/home/rctest/.local/share/de.codext.remotecontrol
   password="$(openssl rand -hex 8)"
@@ -535,7 +541,7 @@ SESSION
   apt install -y --no-install-recommends "$OUT"/*.deb pkexec || { tail -30 "$OUT/apt.log"; fail "the app"; }
   allow_pkexec
   as_user mkdir -p "$data"
-  echo "{\"relayUrl\":\"$RC_RELAY\",\"deviceName\":\"rctest\",\"language\":\"en\",\"autoUpdate\":false}" |
+  echo "{\"relayUrl\":\"$RC_RELAY\",\"deviceName\":\"rctest\",\"language\":\"en\",\"autoUpdate\":false,\"keepAwake\":true}" |
     as_user tee "$data/settings.json" >/dev/null
   echo "{\"permanent-password\":\"$RC_PASSWORD\"}" | as_user tee "$data/secrets.json" >/dev/null
   "$RELAY" --bind 127.0.0.1:8080 --ephemeral >"$OUT/relay.log" 2>&1 &
@@ -555,6 +561,13 @@ SESSION
   in_session 'pkexec --disable-internal-agent /usr/bin/remotecontrol --service-install $(id -u)'
   wait_for 20 "the app's settings for the service" sudo test -s "$BASE/inbox/config.sealed"
   systemctl is-active remotecontrol
+
+  # A closed lid would suspend the computer in the first moment without an inhibitor.
+  wait_for 20 "sleep blocked by app and service" inhibitors 2
+  (while [ ! -e "$OUT/awake.stop" ]; do
+    inhibitors 1 || date +%T.%N >>"$OUT/awake.gaps"
+    sleep 0.1
+  done) &
 
   step "logging out"
   sudo touch "$LAB/user/logout"
@@ -584,6 +597,10 @@ SESSION
   FRAMES=200 viewer app-unlock --reconnect --type "$password"$'\n'
   wait_for 40 "the viewer on the desktop" followed 5 3
   ! sudo journalctl -b -u remotecontrol | grep "did not end in time" || fail "the host had to be killed"
+
+  inhibitors 2 || fail "sleep is not blocked any more"
+  touch "$OUT/awake.stop"
+  [ ! -e "$OUT/awake.gaps" ] || fail "sleep was not blocked at $(head -3 "$OUT/awake.gaps")"
 
   step "removing the package"
   apt remove -y remote-control || fail "removing"

@@ -8,6 +8,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use parking_lot::Mutex;
 use rc_engine as engine;
+use rc_service::awake::KeepAwake;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::mpsc;
@@ -166,6 +167,7 @@ struct Inner {
     /// Secret of an authenticator setup that waits for its first code.
     pending_second_factor: Mutex<Option<Vec<u8>>>,
     login_screen: Arc<LoginScreenService>,
+    keep_awake: Arc<KeepAwake>,
 }
 
 pub struct EngineBackend {
@@ -207,6 +209,13 @@ impl EngineBackend {
                 let _ = host_tx.send(Internal::Host(e));
             }),
         );
+        let awake_tx = tx.clone();
+        let keep_awake = KeepAwake::for_app(&data_dir, settings.keep_awake, move || {
+            let _ = awake_tx.send(Internal::State);
+        });
+        let keep_awake = Arc::new(keep_awake);
+        let login_screen = Arc::new(LoginScreenService::new(keep_awake.clone()));
+        login_screen.set_keep_awake(settings.keep_awake);
         let inner = Arc::new(Inner {
             shell,
             data_dir,
@@ -221,7 +230,8 @@ impl EngineBackend {
             history: Mutex::new(history),
             tx,
             pending_second_factor: Mutex::new(None),
-            login_screen: Arc::default(),
+            login_screen,
+            keep_awake,
         });
         inner.save_settings();
         let state_tx = inner.tx.clone();
@@ -295,6 +305,21 @@ fn host_config(
         second_factor,
         approved_only: settings.approved_devices_only,
         ..Default::default()
+    }
+}
+
+fn keep_awake_state(status: rc_service::awake::Status) -> crate::types::KeepAwake {
+    use rc_service::awake::State;
+    crate::types::KeepAwake {
+        state: match status.state {
+            State::Off => KeepAwakeState::Off,
+            State::On => KeepAwakeState::On,
+            State::LowBattery => KeepAwakeState::LowBattery,
+            State::LidSleeps => KeepAwakeState::LidSleeps,
+            State::Failed => KeepAwakeState::Failed,
+        },
+        has_lid: status.has_lid,
+        error: status.error,
     }
 }
 
@@ -377,10 +402,13 @@ impl Inner {
             second_factor: hs.second_factor,
             trusted_devices: hs.trusted_devices,
             login_screen: self.login_screen.state(),
+            keep_awake: keep_awake_state(self.keep_awake.status()),
         }
     }
 
     fn emit_state(&self) {
+        let sessions = &self.host.state().sessions;
+        self.keep_awake.set_in_use(!sessions.is_empty());
         self.shell
             .emit(AppEvent::AppState(Box::new(self.app_state())));
     }
@@ -715,6 +743,8 @@ impl Backend for EngineBackend {
             st.settings.clone()
         };
         self.inner.save_settings();
+        self.inner.keep_awake.set(settings.keep_awake);
+        self.inner.login_screen.set_keep_awake(settings.keep_awake);
         self.inner.apply_host_config();
         self.inner.emit_state();
         Ok(settings)
@@ -1215,6 +1245,20 @@ impl Backend for EngineBackend {
         }
     }
 
+    async fn allow_keep_awake(&self, on: bool, language: Language) -> BackendResult<()> {
+        let inner = self.inner.clone();
+        let prompt = match language {
+            Language::De => {
+                "RemoteControl möchte verhindern, dass dieser Mac beim Zuklappen in den Ruhezustand geht."
+            }
+            _ => "RemoteControl wants to keep this Mac awake while its lid is closed.",
+        };
+        tokio::task::spawn_blocking(move || inner.keep_awake.allow(on, prompt))
+            .await
+            .map_err(|e| BackendError::internal(e.to_string()))?
+            .map_err(login_screen::to_backend)
+    }
+
     async fn set_login_screen(&self, on: bool, language: Language) -> BackendResult<()> {
         let inner = self.inner.clone();
         tokio::task::spawn_blocking(move || match on {
@@ -1246,18 +1290,27 @@ impl Backend for EngineBackend {
                 v.wait_ended().await;
             }
         };
+        let is =
+            |flag: &std::sync::atomic::AtomicBool| flag.load(std::sync::atomic::Ordering::Relaxed);
+        let hands_over = login_screen::is_on() && !is(&crate::QUIT);
+        // With the lid closed, the computer would be asleep before the next host is there.
+        let stay = hands_over || is(&crate::RESTARTING);
         let _ = tokio::time::timeout(Duration::from_secs(4), async {
             let host = async {
-                if login_screen::is_on() && !crate::QUIT.load(std::sync::atomic::Ordering::Relaxed)
-                {
+                if hands_over {
                     self.inner.host.hand_over().await;
                 } else {
                     self.inner.host.shutdown().await;
                 }
             };
-            tokio::join!(host, viewers_ended)
+            let inner = self.inner.clone();
+            let awake = tokio::task::spawn_blocking(move || inner.keep_awake.stop(stay));
+            let _ = tokio::join!(host, viewers_ended, awake);
         })
         .await;
+        if !stay && login_screen::is_on() {
+            self.inner.login_screen.app_quit(&self.inner.host);
+        }
         self.inner.history.lock().finish_open(now_ms());
     }
 }

@@ -6,6 +6,7 @@ Unicode true
 !include x64.nsh
 !include "${HOOKS}"
 !define MAINBINARYNAME "remotecontrol"
+!define BUNDLEID "RemoteControlHooks.test"
 Name "Hooks"
 OutFile "${OUT}"
 InstallDir "$LOCALAPPDATA\RemoteControlHooks"
@@ -37,4 +38,8 @@ Section Uninstall
   Delete "$INSTDIR\uninstall.exe"
   SetOutPath $TEMP
   RMDir "$INSTDIR"
+  RMDir /r "$APPDATA\${BUNDLEID}"
+  !ifmacrodef NSIS_HOOK_POSTUNINSTALL
+    !insertmacro NSIS_HOOK_POSTUNINSTALL
+  !endif
 SectionEnd

@@ -16,6 +16,7 @@ import type {
   HostSession,
   IncomingRequest,
   InputEvent,
+  KeepAwake,
   LoginScreen,
   Os,
   PathKind,
@@ -905,6 +906,15 @@ function arrowCursorPng(): Promise<string> {
   return cursorPng
 }
 
+function keepAwake(on: boolean): KeepAwake {
+  const flag = flags.get('awake') as KeepAwake['state'] | null
+  return {
+    state: on ? flag || 'on' : 'off',
+    hasLid: !flags.has('desktop'),
+    error: flag === 'failed' ? 'systemd-logind: Access denied' : undefined,
+  }
+}
+
 function loginScreen(): LoginScreen {
   const notes: LoginScreen['notes'] = []
   if (flags.has('filevault')) notes.push('disk-encryption')
@@ -945,6 +955,7 @@ export class MockBackend {
       deviceName: "Anna's MacBook Pro",
       relayUrl: null,
       launchAtLogin: true,
+      keepAwake: flags.has('awake'),
       acceptIncoming: 'ask',
       oneTimePassword: true,
       directConnections: true,
@@ -980,6 +991,7 @@ export class MockBackend {
       secondFactor: flags.has('2fa'),
       trustedDevices: flags.has('2fa') ? 2 : 0,
       loginScreen: loginScreen(),
+      keepAwake: keepAwake(this.settings.keepAwake),
     }
     const offline = flags.has('offline')
     setTimeout(
@@ -1141,6 +1153,12 @@ export class MockBackend {
         return structuredClone(this.settings)
       case 'update_settings': {
         const patch = a.patch as Partial<Settings>
+        if (patch.keepAwake !== undefined) {
+          await sleep(1000)
+          if (flags.has('awake-cancel')) throw err('cancelled', 'Cancelled')
+          this.state.keepAwake = keepAwake(patch.keepAwake)
+          this.publish()
+        }
         this.settings = { ...this.settings, ...patch }
         if (patch.deviceName !== undefined) this.state.deviceName = patch.deviceName
         if (patch.oneTimePassword !== undefined) this.state.oneTimePassword = patch.oneTimePassword ? otp() : null

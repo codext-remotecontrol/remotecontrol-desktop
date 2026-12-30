@@ -4318,6 +4318,7 @@ dependencies = [
  "tracing-subscriber",
  "windows 0.101.0",
  "x25519-dalek",
+ "zbus 5.19.0",
 ]
 
 [[package]]

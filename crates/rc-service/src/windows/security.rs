@@ -164,11 +164,16 @@ unsafe fn sid_string(sid: PSID) -> Result<String> {
 
 /// SID of the user this process runs as.
 pub fn user_sid() -> Result<String> {
+    sid_of(*token(TOKEN_QUERY)?)
+}
+
+/// The user a token stands for.
+pub fn sid_of(token: HANDLE) -> Result<String> {
     let mut buf = [0u64; 32];
     let mut len = 0;
     unsafe {
         GetTokenInformation(
-            *token(TOKEN_QUERY)?,
+            token,
             TokenUser,
             Some(buf.as_mut_ptr().cast()),
             size_of_val(&buf) as u32,

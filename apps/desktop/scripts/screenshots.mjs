@@ -122,6 +122,24 @@ await shot('two-factor-setup', {
 })
 await shot('settings-security-dark', { url: '?mock=instant,dark&settings=security', scheme: 'dark', wait: 1000 })
 
+for (const [suffix, look, lang] of [
+  ['', 'light', 'en'],
+  ['-dark', 'dark', 'en'],
+  ['-german', 'light', 'de'],
+]) {
+  const page = (query) => ({ url: `?mock=instant,${look},awake&lang=${lang}&settings=general${query}`, scheme: look })
+  await shot(`settings-prevent-sleep${suffix}`, { ...page(''), wait: 1000 })
+  await shot(`settings-prevent-sleep-battery${suffix}`, { ...page('&awake=low-battery'), wait: 1000 })
+}
+await shot('settings-prevent-sleep-prompt', {
+  url: '?mock=instant,light&settings=general',
+  wait: 1000,
+  run: async (page) => {
+    await page.getByRole('switch', { name: 'Prevent sleep' }).click()
+    await page.waitForTimeout(300)
+  },
+})
+
 // "Available before login": the setting, the suggestion in the main window and the way through the password dialog.
 for (const [suffix, look, lang] of [
   ['', 'light', 'en'],

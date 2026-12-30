@@ -55,6 +55,14 @@ export type AppState = {
   /** Viewer devices that skip the code for now. */
   trustedDevices: number
   loginScreen: LoginScreen
+  keepAwake: KeepAwake
+}
+
+/** What came of `Settings.keepAwake`. 'lid-sleeps': awake, but closing the lid still puts it to sleep. */
+export type KeepAwake = {
+  state: 'off' | 'on' | 'low-battery' | 'lid-sleeps' | 'failed'
+  hasLid: boolean
+  error?: string
 }
 
 export type SecondFactorSetup = { secret: string; uri: string; qrSvg: string }
@@ -67,6 +75,8 @@ export type Settings = {
   deviceName: string
   relayUrl: string | null
   launchAtLogin: boolean
+  /** Changing it may ask for the administrator ('cancelled' when the prompt was closed). */
+  keepAwake: boolean
   acceptIncoming: AcceptIncoming
   oneTimePassword: boolean
   directConnections: boolean

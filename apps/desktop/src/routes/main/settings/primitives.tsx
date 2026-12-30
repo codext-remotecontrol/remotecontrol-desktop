@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { Info, TriangleAlert } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 export function Group({
@@ -18,6 +19,21 @@ export function Group({
       <div className="rounded-[10px] bg-card hairline [&>*+*]:border-t [&>*+*]:border-separator">{children}</div>
       {footer && <p className="px-1 pt-1.5 text-xs leading-[16px] text-muted-foreground">{footer}</p>}
     </div>
+  )
+}
+
+/** Something to know, below the hint of a row. */
+export function RowNote({ tone, children }: { tone: 'info' | 'warning'; children: ReactNode }) {
+  const Icon = tone === 'warning' ? TriangleAlert : Info
+  return (
+    <span className="mt-1.5 flex gap-1.5">
+      <Icon
+        className={cn('mt-px size-3.5 shrink-0', tone === 'warning' && 'text-warning')}
+        strokeWidth={1.75}
+        aria-hidden
+      />
+      {children}
+    </span>
   )
 }
 

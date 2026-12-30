@@ -1,6 +1,7 @@
 //! The app's side of the login screen service: hands it the settings and steps back while it hosts.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -8,6 +9,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use parking_lot::Mutex;
 use rc_engine as engine;
+use rc_service::awake::KeepAwake;
 use rc_service::{Handoff, Note, Session, Status};
 
 use crate::backend::{BackendError, BackendResult};
@@ -16,9 +18,10 @@ use crate::types::{Language, LoginScreen, LoginScreenNote, LoginScreenState};
 
 const TICK: Duration = Duration::from_secs(1);
 
-#[derive(Default)]
 pub struct LoginScreenService {
     notes: Mutex<Vec<Note>>,
+    keep_awake: AtomicBool,
+    awake: Arc<KeepAwake>,
     /// What the service has; compared before writing again.
     published: Mutex<Option<Handoff>>,
 }
@@ -42,6 +45,15 @@ fn is_guest(s: &engine::HostSession) -> bool {
 }
 
 impl LoginScreenService {
+    pub fn new(awake: Arc<KeepAwake>) -> Self {
+        Self {
+            notes: Mutex::default(),
+            keep_awake: AtomicBool::default(),
+            awake,
+            published: Mutex::default(),
+        }
+    }
+
     pub fn state(&self) -> LoginScreen {
         let (state, reason, error) = match rc_service::status() {
             Status::Unsupported(why) => (LoginScreenState::Unsupported, Some(why.into()), None),
@@ -121,9 +133,24 @@ impl LoginScreenService {
         }
     }
 
+    /// The host at the login screen keeps the computer awake, too.
+    pub fn set_keep_awake(&self, on: bool) {
+        self.keep_awake.store(on, Ordering::Relaxed);
+    }
+
+    /// The user quit the app, so the computer may sleep, at the login screen, too.
+    pub fn app_quit(&self, host: &engine::HostService) {
+        self.set_keep_awake(false);
+        self.publish(host);
+    }
+
     /// Returns whether the service can host with what it has.
     fn publish(&self, host: &engine::HostService) -> bool {
-        let handoff = handoff(host);
+        let handoff = Handoff {
+            keep_awake: self.keep_awake.load(Ordering::Relaxed),
+            lid_before: self.awake.lid_before(),
+            ..handoff(host)
+        };
         let ready = handoff.accept && handoff.permanent_password.is_some();
         let mut published = self.published.lock();
         if published.as_ref() == Some(&handoff) {
@@ -174,7 +201,7 @@ impl LoginScreenService {
     }
 }
 
-fn to_backend(e: rc_service::Error) -> BackendError {
+pub fn to_backend(e: rc_service::Error) -> BackendError {
     match e {
         rc_service::Error::Cancelled => BackendError::new(BackendError::CANCELLED, "Cancelled"),
         rc_service::Error::Unsupported(why) => BackendError::unsupported(why),
@@ -205,6 +232,7 @@ fn handoff(host: &engine::HostService) -> Handoff {
         accept: cfg.accept_mode != engine::AcceptMode::Off,
         viewer_files: VIEWER_FILES.iter().filter_map(|n| read(n)).collect(),
         app: app_path(),
+        ..Default::default()
     }
 }
 
