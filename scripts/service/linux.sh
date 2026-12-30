@@ -472,13 +472,6 @@ login() {
     wait_for 5 "Active on the desktop" desktop_says Active
   fi
 
-  # A closed lid would suspend the computer in the first moment without an inhibitor.
-  wait_for 20 "sleep blocked by app and service" inhibitors 2
-  (while [ ! -e "$OUT/awake.stop" ]; do
-    inhibitors 1 || date +%T.%N >>"$OUT/awake.gaps"
-    sleep 0.1
-  done) &
-
   step "logging out"
   sudo touch "$LAB/user/logout"
   wait_for 25 "the login screen" greeter_on_screen
@@ -568,6 +561,13 @@ SESSION
   wait_for 20 "the app's settings for the service" sudo test -s "$BASE/inbox/config.sealed"
   systemctl is-active remotecontrol
 
+  # A closed lid would suspend the computer in the first moment without an inhibitor.
+  wait_for 20 "sleep blocked by app and service" inhibitors 2
+  (while [ ! -e "$OUT/awake.stop" ]; do
+    inhibitors 1 || date +%T.%N >>"$OUT/awake.gaps"
+    sleep 0.1
+  done) &
+
   step "logging out"
   sudo touch "$LAB/user/logout"
   wait_for 25 "the login screen" greeter_on_screen
@@ -597,6 +597,7 @@ SESSION
   wait_for 40 "the viewer on the desktop" followed 5 3
   ! sudo journalctl -b -u remotecontrol | grep "did not end in time" || fail "the host had to be killed"
 
+  inhibitors 2 || fail "sleep is not blocked any more"
   touch "$OUT/awake.stop"
   [ ! -e "$OUT/awake.gaps" ] || fail "sleep was not blocked at $(head -3 "$OUT/awake.gaps")"
 
