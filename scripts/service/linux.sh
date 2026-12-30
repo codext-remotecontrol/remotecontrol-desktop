@@ -427,6 +427,7 @@ login() {
   probe_says '^uid=0$' || fail "not root"
   probe_says '^XAUTHORITY=/' || fail "no X authority"
   expect "notes" "[]" "$APP" notes
+  wait_for 10 "the answer to restart" sudo test -s "$BASE/state/restart.txt"
   expect "restart" ok sudo cat "$BASE/state/restart.txt"
   systemctl is-active reboot.target
 
