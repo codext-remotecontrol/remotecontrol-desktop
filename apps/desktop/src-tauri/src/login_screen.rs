@@ -1,6 +1,7 @@
 //! The app's side of the login screen service: hands it the settings and steps back while it hosts.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -19,6 +20,7 @@ const TICK: Duration = Duration::from_secs(1);
 #[derive(Default)]
 pub struct LoginScreenService {
     notes: Mutex<Vec<Note>>,
+    keep_awake: AtomicBool,
     /// What the service has; compared before writing again.
     published: Mutex<Option<Handoff>>,
 }
@@ -121,9 +123,14 @@ impl LoginScreenService {
         }
     }
 
+    /// The host at the login screen keeps the computer awake, too.
+    pub fn set_keep_awake(&self, on: bool) {
+        self.keep_awake.store(on, Ordering::Relaxed);
+    }
+
     /// Returns whether the service can host with what it has.
     fn publish(&self, host: &engine::HostService) -> bool {
-        let handoff = handoff(host);
+        let handoff = handoff(host, self.keep_awake.load(Ordering::Relaxed));
         let ready = handoff.accept && handoff.permanent_password.is_some();
         let mut published = self.published.lock();
         if published.as_ref() == Some(&handoff) {
@@ -174,7 +181,7 @@ impl LoginScreenService {
     }
 }
 
-fn to_backend(e: rc_service::Error) -> BackendError {
+pub fn to_backend(e: rc_service::Error) -> BackendError {
     match e {
         rc_service::Error::Cancelled => BackendError::new(BackendError::CANCELLED, "Cancelled"),
         rc_service::Error::Unsupported(why) => BackendError::unsupported(why),
@@ -182,7 +189,7 @@ fn to_backend(e: rc_service::Error) -> BackendError {
     }
 }
 
-fn handoff(host: &engine::HostService) -> Handoff {
+fn handoff(host: &engine::HostService, keep_awake: bool) -> Handoff {
     let cfg = host.config();
     let identity = host.identity();
     let dir = identity.data_dir().map(Path::to_path_buf);
@@ -204,6 +211,7 @@ fn handoff(host: &engine::HostService) -> Handoff {
         approved_devices_only: cfg.approved_only,
         accept: cfg.accept_mode != engine::AcceptMode::Off,
         viewer_files: VIEWER_FILES.iter().filter_map(|n| read(n)).collect(),
+        keep_awake,
         app: app_path(),
     }
 }

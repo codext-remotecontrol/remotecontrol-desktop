@@ -6,7 +6,10 @@
 //!
 //! [`Handoff`] carries what that host needs. The app writes it sealed for the service's key into a folder only the
 //! owner can write to; the key is readable by the service alone.
+//!
+//! [`awake`] keeps the computer from going to sleep, for the app and for that host.
 
+pub mod awake;
 pub mod seal;
 mod store;
 #[cfg(unix)]
@@ -36,6 +39,10 @@ pub const SERVICE_ARG: &str = "--service";
 /// Run with administrator rights by [`install`] and [`uninstall`].
 pub const INSTALL_ARG: &str = "--service-install";
 pub const UNINSTALL_ARG: &str = "--service-uninstall";
+/// Run with administrator rights by [`awake::KeepAwake::allow`].
+pub const ALLOW_AWAKE_ARG: &str = "--allow-awake";
+/// The app is being removed: closing the lid does again what it did before (the folder with the marker follows).
+pub const LET_SLEEP_ARG: &str = "--let-sleep";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -76,6 +83,8 @@ pub struct Handoff {
     pub accept: bool,
     /// Contents of the app's `known_viewers.json`, `trusted_viewers.json` and `last_code_step`.
     pub viewer_files: Vec<(String, String)>,
+    /// The computer must not go to sleep.
+    pub keep_awake: bool,
     /// Where the app is installed; the service updates its copy from there.
     pub app: PathBuf,
 }
@@ -236,6 +245,14 @@ pub fn handle_args(version: &str, login_host: fn(Stop) -> ExitCode) -> Option<Ex
             None => Err(failed("owner missing")),
         })),
         UNINSTALL_ARG => Some(done(os::uninstall())),
+        ALLOW_AWAKE_ARG => Some(done(match args.get(1) {
+            Some(user) => awake::install_permission(user),
+            None => Err(failed("user missing")),
+        })),
+        LET_SLEEP_ARG => Some(done(match args.get(1) {
+            Some(folder) => awake::release(Path::new(folder)),
+            None => Err(failed("folder missing")),
+        })),
         _ => None,
     }
 }

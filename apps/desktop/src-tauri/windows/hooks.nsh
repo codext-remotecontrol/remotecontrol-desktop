@@ -2,6 +2,13 @@
 ; needs the administrator.
 !macro NSIS_HOOK_PREUNINSTALL
   ${If} $UpdateMode <> 1
+    ; "Prevent sleep" (docs/KEEP_AWAKE.md) changed what closing the lid does. The app may still run and hold it, so it
+    ; is put back once the app is gone, with copies: its files and data go, too.
+    ${If} ${FileExists} "$APPDATA\${BUNDLEID}\awake"
+      InitPluginsDir
+      CopyFiles /SILENT "$APPDATA\${BUNDLEID}\awake" "$PLUGINSDIR\awake"
+      CopyFiles /SILENT "$INSTDIR\${MAINBINARYNAME}.exe" "$PLUGINSDIR\let-sleep.exe"
+    ${EndIf}
     ; Only the user whose app the service belongs to can write here: another user's service stays.
     ClearErrors
     FileOpen $0 "$PROGRAMFILES64\RemoteControl Service\inbox\uninstall" w
@@ -21,5 +28,12 @@
         Abort "$0"
       ${EndIf}
     ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  ${If} ${FileExists} "$PLUGINSDIR\let-sleep.exe"
+    nsExec::Exec '"$PLUGINSDIR\let-sleep.exe" --let-sleep "$PLUGINSDIR"'
+    Pop $0
   ${EndIf}
 !macroend

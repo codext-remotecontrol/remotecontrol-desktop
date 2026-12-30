@@ -39,6 +39,9 @@ static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::n
 /// The user quit the app; otherwise it ends with the login session and the login screen host takes over.
 pub static QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// An update is installed and the app comes right back.
+pub static RESTARTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Time since the process started (startup measurements).
 pub fn uptime() -> std::time::Duration {
     STARTED.get_or_init(std::time::Instant::now).elapsed()
@@ -254,6 +257,10 @@ fn watch_logout() {
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 fn on_run_event(app: &tauri::AppHandle, event: RunEvent) {
     match event {
+        RunEvent::ExitRequested {
+            code: Some(tauri::RESTART_EXIT_CODE),
+            ..
+        } => RESTARTING.store(true, std::sync::atomic::Ordering::Relaxed),
         RunEvent::Exit => {
             if let Some(backend) = app.try_state::<BackendState>() {
                 let backend = backend.inner().clone();

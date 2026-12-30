@@ -214,6 +214,14 @@ impl Inner {
                 second_factor: st.data.second_factor.is_some(),
                 trusted_devices: 0,
                 login_screen: st.login_screen.clone(),
+                keep_awake: KeepAwake {
+                    state: match st.data.settings.keep_awake {
+                        true => KeepAwakeState::On,
+                        false => KeepAwakeState::Off,
+                    },
+                    has_lid: true,
+                    error: None,
+                },
             };
             let names: HashMap<String, String> = st
                 .data
@@ -575,6 +583,9 @@ impl Backend for MockBackend {
             }
             if let Some(v) = patch.launch_at_login {
                 s.launch_at_login = v;
+            }
+            if let Some(v) = patch.keep_awake {
+                s.keep_awake = v;
             }
             if let Some(v) = patch.accept_incoming {
                 s.accept_incoming = v;
@@ -1091,6 +1102,11 @@ impl Backend for MockBackend {
         self.inner.st.lock().data.second_factor = None;
         self.inner.persist();
         self.inner.emit_app_state();
+        Ok(())
+    }
+
+    async fn allow_keep_awake(&self, _on: bool, _language: Language) -> BackendResult<()> {
+        sleep(1_000).await;
         Ok(())
     }
 

@@ -208,6 +208,9 @@ pub trait Backend: Send + Sync + 'static {
     async fn list_approved_devices(&self) -> BackendResult<Vec<ApprovedDevice>>;
     async fn forget_approved_device(&self, fingerprint: String) -> BackendResult<()>;
 
+    /// Before `keep_awake` changes: asks for the administrator where that is needed.
+    async fn allow_keep_awake(&self, on: bool, language: Language) -> BackendResult<()>;
+
     /// Installs or removes the login screen service; returns when the administrator prompt was answered.
     async fn set_login_screen(&self, on: bool, language: Language) -> BackendResult<()>;
 

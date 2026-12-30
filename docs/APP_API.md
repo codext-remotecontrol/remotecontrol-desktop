@@ -41,6 +41,7 @@ type AppState = {
   secondFactor: boolean            // the permanent password also needs a code from an authenticator app
   trustedDevices: number           // viewer devices that skip that code for now ("don't ask again for 30 days")
   loginScreen: LoginScreen         // reachable before anyone logs in (docs/SERVICE.md)
+  keepAwake: { state: 'off' | 'on' | 'low-battery' | 'lid-sleeps' | 'failed'; hasLid: boolean; error?: string }
 }
 
 type LoginScreen = {
@@ -67,6 +68,7 @@ type Settings = {
   deviceName: string
   relayUrl: string | null          // null = default Codext relay
   launchAtLogin: boolean
+  keepAwake: boolean                // no sleep, also with the lid closed (docs/KEEP_AWAKE.md)
   acceptIncoming: 'ask' | 'password-only' | 'off'
   oneTimePassword: boolean         // show/enable the one-time password
   directConnections: boolean       // LAN / Tailscale shortcut (default true)

@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { Info, TriangleAlert } from 'lucide-react'
 import { Switch } from '@/components/ui/switch'
 import { Spinner } from '@/components/common'
 import { toast } from '@/components/toast'
@@ -8,7 +7,7 @@ import { loginScreenNotes } from '@/lib/login-screen'
 import { switchLoginScreen, useLoginScreenSwitch } from '@/lib/login-screen-switch'
 import { useApp, useT } from '@/lib/store'
 import { PermanentPasswordDialog } from './PermanentPasswordDialog'
-import { Row } from './primitives'
+import { Row, RowNote } from './primitives'
 
 export function LoginScreenRow({ locked }: { locked: boolean }) {
   const t = useT()
@@ -37,14 +36,9 @@ export function LoginScreenRow({ locked }: { locked: boolean }) {
           <>
             {t(pending === null ? 'beforeLogin.hint' : 'beforeLogin.waiting')}
             {loginScreenNotes(state, t).map(({ tone, text }) => (
-              <span key={text} className="mt-1.5 flex gap-1.5">
-                {tone === 'warning' ? (
-                  <TriangleAlert className="mt-px size-3.5 shrink-0 text-warning" strokeWidth={1.75} aria-hidden />
-                ) : (
-                  <Info className="mt-px size-3.5 shrink-0" strokeWidth={1.75} aria-hidden />
-                )}
+              <RowNote key={text} tone={tone}>
                 {text}
-              </span>
+              </RowNote>
             ))}
           </>
         }

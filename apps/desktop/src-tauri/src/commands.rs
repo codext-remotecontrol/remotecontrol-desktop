@@ -52,6 +52,10 @@ pub async fn update_settings(
     if patch.touches_security() {
         refuse_while_shared(&**backend).await?;
     }
+    if let Some(on) = patch.keep_awake {
+        let language = tray::current_language(&app);
+        backend.allow_keep_awake(on, language).await?;
+    }
     let launch = match patch.launch_at_login {
         Some(enabled) => Some((enabled, backend.get_settings().await?.launch_at_login)),
         None => None,

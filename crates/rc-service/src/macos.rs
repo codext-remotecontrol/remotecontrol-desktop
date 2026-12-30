@@ -216,6 +216,9 @@ pub fn update_from(app: &Path, version: &str) -> bool {
     }
     if !app.exists() && app.parent().is_some_and(Path::is_dir) {
         tracing::info!("the app was removed, removing the service too");
+        if let Err(e) = crate::awake::release(Path::new(BASE)) {
+            tracing::warn!("{e}");
+        }
         if let Err(e) = remove() {
             tracing::warn!("{e}");
         }

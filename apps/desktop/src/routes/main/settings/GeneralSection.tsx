@@ -4,6 +4,7 @@ import { Switch } from '@/components/ui/switch'
 import { Segmented } from '@/components/common'
 import { useApp, useT } from '@/lib/store'
 import type { Language, Theme } from '@/lib/types'
+import { KeepAwakeRow } from './KeepAwakeRow'
 import { LoginScreenRow } from './LoginScreenRow'
 import { Group, Row } from './primitives'
 import { useSettings } from './useSetting'
@@ -58,6 +59,7 @@ export function GeneralSection() {
           />
         </Row>
         <LoginScreenRow locked={locked} />
+        <KeepAwakeRow />
         <Row label={t('general.autoUpdate')} hint={t('general.autoUpdateHint')}>
           <Switch
             disabled={locked}
