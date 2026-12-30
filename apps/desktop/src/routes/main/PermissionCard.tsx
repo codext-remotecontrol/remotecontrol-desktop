@@ -6,7 +6,14 @@ import { Spinner } from '@/components/common'
 import { toast } from '@/components/toast'
 import { api } from '@/lib/api'
 import { useApp, useT } from '@/lib/store'
-import type { PermissionKind, PermissionState } from '@/lib/types'
+import type { MessageKey } from '@/lib/i18n'
+import type { AccessibilityPane, PermissionKind, PermissionState } from '@/lib/types'
+
+const paneTitle = {
+  accessibility: 'perm.accessibility',
+  deviceControl: 'perm.deviceControl',
+  protectionOverride: 'perm.protectionOverride',
+} as const satisfies Record<AccessibilityPane, MessageKey>
 
 const needs = (s: PermissionState) => s === 'denied' || s === 'unknown'
 
@@ -21,6 +28,7 @@ export function PermissionCard({ visible, onDismiss }: { visible: boolean; onDis
   const perms = useApp((s) => s.state?.permissions)
   const setState = useApp((s) => s.setState)
   const [pending, setPending] = useState<PermissionKind | null>(null)
+  const [lastRequested, setLastRequested] = useState<PermissionKind | null>(null)
 
   useEffect(() => {
     if (!visible) return
@@ -44,8 +52,16 @@ export function PermissionCard({ visible, onDismiss }: { visible: boolean; onDis
     if (pending && perms && perms[pending] === 'granted') setPending(null)
   }, [pending, perms])
 
+  // Closing the macOS prompt reports nothing, so the button comes back by itself.
+  useEffect(() => {
+    if (!pending) return
+    const id = setTimeout(() => setPending(null), 6000)
+    return () => clearTimeout(id)
+  }, [pending])
+
   const request = async (kind: PermissionKind) => {
     setPending(kind)
+    setLastRequested(kind)
     try {
       await api.requestPermission(kind)
     } catch (e) {
@@ -54,9 +70,16 @@ export function PermissionCard({ visible, onDismiss }: { visible: boolean; onDis
     }
   }
 
-  const rows: { kind: PermissionKind; icon: typeof MonitorUp; title: string; why: string }[] = [
+  const pane = perms?.accessibilityPane ?? 'accessibility'
+  const rows: { kind: PermissionKind; icon: typeof MonitorUp; title: string; why: string; how?: string }[] = [
     { kind: 'screenRecording', icon: MonitorUp, title: t('perm.screenRecording'), why: t('perm.screenRecordingWhy') },
-    { kind: 'accessibility', icon: Keyboard, title: t('perm.accessibility'), why: t('perm.accessibilityWhy') },
+    {
+      kind: 'accessibility',
+      icon: Keyboard,
+      title: t(paneTitle[pane]),
+      why: t('perm.accessibilityWhy'),
+      how: pane === 'protectionOverride' ? t('perm.protectionOverrideHow') : undefined,
+    },
   ]
 
   return (
@@ -77,16 +100,18 @@ export function PermissionCard({ visible, onDismiss }: { visible: boolean; onDis
             </h2>
             <p className="mt-0.5 text-xs leading-[16px] text-muted-foreground">{t('perm.body')}</p>
           </div>
-          {rows.map(({ kind, icon: Icon, title, why }) => {
+          {rows.map(({ kind, icon: Icon, title, why, how }) => {
             const granted = perms[kind] === 'granted' || perms[kind] === 'not-needed'
             return (
-              <div key={kind} className="flex items-center gap-3 border-t border-separator px-4 py-2">
+              <div key={kind} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-separator px-4 py-2">
                 <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-[8px] bg-fill-strong">
                   <Icon className="size-4 text-foreground/75" strokeWidth={1.75} />
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="text-sm font-medium">{title}</div>
-                  <div className="text-xs leading-[15px] text-muted-foreground">{why}</div>
+                  {how && !granted ? null : (
+                    <div className="text-xs leading-[15px] text-muted-foreground">{why}</div>
+                  )}
                 </div>
                 {granted ? (
                   <span className="inline-flex items-center gap-1 text-xs font-medium text-success">
@@ -99,6 +124,9 @@ export function PermissionCard({ visible, onDismiss }: { visible: boolean; onDis
                     {t('perm.request')}
                   </Button>
                 )}
+                {how && !granted ? (
+                  <p className="basis-full text-xs leading-[15px] text-muted-foreground">{how}</p>
+                ) : null}
               </div>
             )
           })}
@@ -107,8 +135,9 @@ export function PermissionCard({ visible, onDismiss }: { visible: boolean; onDis
               variant="quiet"
               size="xs"
               onClick={() => {
-                const missing = rows.find((r) => needs(perms[r.kind]))
-                if (missing) void api.openPermissionSettings(missing.kind).catch(() => {})
+                const missing = rows.map((r) => r.kind).filter((kind) => needs(perms[kind]))
+                const kind = lastRequested && missing.includes(lastRequested) ? lastRequested : missing[0]
+                if (kind) void api.openPermissionSettings(kind).catch(() => {})
               }}
             >
               {t('perm.openSettings')}

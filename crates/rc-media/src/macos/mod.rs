@@ -241,6 +241,11 @@ pub fn request_permission(kind: PermissionKind) {
     }
 }
 
+pub fn accessibility_pane() -> crate::AccessibilityPane {
+    let v = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
+    crate::AccessibilityPane::for_macos(v.majorVersion as i64, v.minorVersion as i64)
+}
+
 /// System Settings URL of the privacy pane for a permission.
 pub fn settings_url(kind: PermissionKind) -> &'static str {
     match kind {

@@ -185,6 +185,28 @@ pub enum PermissionKind {
     Accessibility,
 }
 
+/// What System Settings calls the list behind [`PermissionKind::Accessibility`]: Apple renamed it twice in macOS 27,
+/// and since 27.3 a separate "Accessibility" list exists that only takes assistive apps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccessibilityPane {
+    /// macOS 26 and older: "Accessibility".
+    Accessibility,
+    /// macOS 27.0 to 27.2: "Device Control and Data Access".
+    DeviceControl,
+    /// macOS 27.3 and newer: "System & App Protection Override".
+    ProtectionOverride,
+}
+
+impl AccessibilityPane {
+    pub fn for_macos(major: i64, minor: i64) -> Self {
+        match (major, minor) {
+            (..=26, _) => Self::Accessibility,
+            (27, ..=2) => Self::DeviceControl,
+            _ => Self::ProtectionOverride,
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------- functions
 // Implemented per platform in `macos`, `windows`, `linux`. Each platform module provides exactly these
 // functions; `synthetic` provides the test doubles.
@@ -278,6 +300,17 @@ pub fn permission(kind: PermissionKind) -> PermissionState {
     platform::permission(kind)
 }
 
+pub fn accessibility_pane() -> AccessibilityPane {
+    #[cfg(target_os = "macos")]
+    {
+        macos::accessibility_pane()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        AccessibilityPane::Accessibility
+    }
+}
+
 /// Shows the OS prompt for a permission (macOS) where one exists.
 pub fn request_permission(kind: PermissionKind) {
     platform::request_permission(kind)
@@ -316,5 +349,19 @@ pub fn prioritize_current_thread() {
     unsafe {
         const URGENT_DISPLAY: libc::c_int = -8;
         libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as _, URGENT_DISPLAY);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AccessibilityPane as P;
+
+    #[test]
+    fn accessibility_pane_follows_the_macos_version() {
+        assert_eq!(P::for_macos(15, 6), P::Accessibility);
+        assert_eq!(P::for_macos(26, 6), P::Accessibility);
+        assert_eq!(P::for_macos(27, 2), P::DeviceControl);
+        assert_eq!(P::for_macos(27, 3), P::ProtectionOverride);
+        assert_eq!(P::for_macos(28, 0), P::ProtectionOverride);
     }
 }
