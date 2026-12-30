@@ -188,10 +188,11 @@ pub fn at_login_screen() -> bool {
     os::at_login_screen()
 }
 
-/// For the login screen host when it ends: whether the user who logged in is the one whose app takes over.
-pub fn owner_logged_in() -> bool {
+/// For the login screen host when it ends: whether the owner logged in, whose app takes over, or it is still the login
+/// screen, because the computer or the service restarts.
+pub fn owner_follows() -> bool {
     let installed = Layout::system().installed();
-    installed.is_some_and(|i| os::on_console(&i.owner))
+    installed.is_some_and(|i| os::owner_follows(&i.owner))
 }
 
 /// Asks for administrator rights and installs the service for the current user. `prompt` explains why in the

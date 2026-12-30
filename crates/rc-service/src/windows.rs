@@ -137,14 +137,18 @@ pub fn at_login_screen() -> bool {
     session() == Session::LoginScreen
 }
 
-/// Only the system may ask.
-pub fn on_console(user: &str) -> bool {
+/// Only the system may ask. The session of the host itself says nothing: another one may be on the screen by now.
+pub fn owner_follows(owner: &str) -> bool {
+    let console = unsafe { WTSGetActiveConsoleSessionId() };
+    if at_login(console) == Some(true) {
+        return true;
+    }
     let mut token = HANDLE::default();
     let sid = unsafe {
-        WTSQueryUserToken(WTSGetActiveConsoleSessionId(), &mut token)
+        WTSQueryUserToken(console, &mut token)
             .and_then(|()| security::sid_of(HANDLE(own(token).as_raw_handle())))
     };
-    sid.is_ok_and(|sid| sid == user)
+    sid.is_ok_and(|sid| sid == owner)
 }
 
 // ------------------------------------------------------------------------------------------------ installation
@@ -273,9 +277,7 @@ pub fn uninstall() -> Result<()> {
 
 fn remove_service(layout: &Layout) -> Result<()> {
     service::stop(&layout.base)?;
-    if let Err(e) = crate::awake::release(&layout.base) {
-        tracing::warn!("{e}");
-    }
+    crate::awake::release_service();
     service::delete()?;
     forbid_secure_attention(layout)?;
     // A virus scanner may still look at what just ended.

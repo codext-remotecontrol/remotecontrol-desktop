@@ -358,6 +358,17 @@ pub(crate) fn release(folder: &Path) -> Result<()> {
     Keeper::new(imp::Os::default(), folder.join(MARKER)).give_back_lid()
 }
 
+/// The service is removed. What the app has taken over is the app's to give back.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub(crate) fn release_service() {
+    let layout = Layout::system();
+    if layout.lid_from_service().is_some()
+        && let Err(e) = release(&layout.base)
+    {
+        tracing::warn!("{e}");
+    }
+}
+
 /// Run with administrator rights by [`KeepAwake::allow`].
 pub(crate) fn install_permission(user: &str) -> Result<()> {
     let user: u32 = user.parse().map_err(|_| failed("unknown user"))?;

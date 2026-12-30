@@ -1,6 +1,7 @@
 //! Linux: an inhibitor of systemd-logind against sleep and the lid switch, and one of the desktop, which has a timer
 //! of its own. Both end with this process, so there is nothing to put back.
 
+use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -15,6 +16,8 @@ use crate::{Result, failed};
 
 const APP: &str = "RemoteControl";
 const APP_ID: &str = "de.codext.remotecontrol";
+const WITH_LID: &str = "sleep:idle:handle-lid-switch";
+const WITHOUT_LID: &str = "sleep:idle";
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
@@ -25,7 +28,7 @@ pub struct Os {
 struct Held {
     hold: Hold,
     lid: bool,
-    logind: OwnedFd,
+    _logind: OwnedFd,
     /// Its inhibitors end with the connection.
     _desktop: Option<Connection>,
 }
@@ -39,7 +42,7 @@ impl System for Os {
             self.held = Some(Held {
                 hold,
                 lid,
-                logind,
+                _logind: logind,
                 _desktop: desktop(hold)
                     .inspect_err(|e| tracing::debug!("desktop inhibitor: {e}"))
                     .ok(),
@@ -66,22 +69,39 @@ impl System for Os {
         Ok(())
     }
 
-    /// With the lid closed, logind suspends as soon as nobody blocks it any more: a process that only waits keeps the
-    /// inhibitor open.
+    /// With the lid closed, logind suspends as soon as nobody blocks it any more. Passing our inhibitor on is not
+    /// enough: some versions of logind ignore it once the process that asked for it is gone.
     fn hand_over(&mut self, _marker: Option<&Path>) -> Result<()> {
-        let Some(held) = self.held.take() else {
+        let Some(held) = &self.held else {
             return Ok(());
         };
-        let logind: std::os::fd::OwnedFd = held.logind.into();
-        Command::new("sleep")
-            .arg(super::FOLLOWS_WITHIN.as_secs().to_string())
+        let io = |e| crate::Error::Io("systemd-inhibit".into(), e);
+        let mut child = Command::new("systemd-inhibit")
+            .arg(format!(
+                "--what={}",
+                if held.lid { WITH_LID } else { WITHOUT_LID }
+            ))
+            .args([
+                "--mode=block",
+                &format!("--who={APP}"),
+                &format!("--why={REASON}"),
+            ])
+            .args(["sh", "-c"])
+            .arg(format!(
+                "echo; exec sleep {} >&-",
+                super::FOLLOWS_WITHIN.as_secs()
+            ))
             .process_group(0)
-            .stdin(Stdio::from(logind))
-            .stdout(Stdio::null())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map(drop)
-            .map_err(|e| crate::Error::Io("sleep".into(), e))
+            .map_err(io)?;
+        // The command runs once the inhibitor is there; an error closes the pipe.
+        match child.stdout.take().map(|mut out| out.read(&mut [0])) {
+            Some(Ok(1)) => Ok(()),
+            _ => Err(failed("systemd-inhibit failed")),
+        }
     }
 
     fn on_battery(&mut self) -> Option<u8> {
@@ -103,9 +123,9 @@ fn logind() -> zbus::Result<(OwnedFd, bool)> {
         .body()
         .deserialize()
     };
-    match inhibit("sleep:idle:handle-lid-switch") {
+    match inhibit(WITH_LID) {
         Ok(fd) => Ok((fd, true)),
-        Err(_) => Ok((inhibit("sleep:idle")?, false)),
+        Err(_) => Ok((inhibit(WITHOUT_LID)?, false)),
     }
 }
 

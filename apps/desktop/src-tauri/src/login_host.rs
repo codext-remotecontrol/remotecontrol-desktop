@@ -56,6 +56,12 @@ async fn host(stop: Stop) {
                     }
                 }
             }
+            // A change to these is no reason to end sessions.
+            let handoff = handoff.map(|h| Handoff {
+                keep_awake: false,
+                lid_before: None,
+                ..h
+            });
             let wanted = handoff.and_then(usable);
             let unchanged = matches!((&current, &wanted), (Some((a, _)), Ok(b)) if a == b);
             if !unchanged {
@@ -81,8 +87,7 @@ async fn host(stop: Stop) {
         service.hand_over().await;
     }
     if let Some(awake) = awake {
-        // Still the login screen: the computer or the service restarts.
-        awake.stop(rc_service::at_login_screen() || rc_service::owner_logged_in());
+        awake.stop(rc_service::owner_follows());
     }
 }
 

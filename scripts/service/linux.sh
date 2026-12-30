@@ -472,6 +472,13 @@ login() {
     wait_for 5 "Active on the desktop" desktop_says Active
   fi
 
+  # A closed lid would suspend the computer in the first moment without an inhibitor.
+  wait_for 20 "sleep blocked by app and service" inhibitors 2
+  (while [ ! -e "$OUT/awake.stop" ]; do
+    inhibitors 1 || date +%T.%N >>"$OUT/awake.gaps"
+    sleep 0.1
+  done) &
+
   step "logging out"
   sudo touch "$LAB/user/logout"
   wait_for 25 "the login screen" greeter_on_screen
@@ -510,6 +517,11 @@ in_session() { # runs in the desktop session of the test user
   sudo mv "$LAB/user/do.new" "$LAB/user/do"
 }
 
+# At least so many processes of ours block sleep and the lid.
+inhibitors() {
+  [ "$(systemd-inhibit --list --no-legend | grep RemoteControl | grep -c handle-lid-switch)" -ge "$1" ]
+}
+
 app() {
   local password data=/home/rctest/.local/share/de.codext.remotecontrol
   password="$(openssl rand -hex 8)"
@@ -535,7 +547,7 @@ SESSION
   apt install -y --no-install-recommends "$OUT"/*.deb pkexec || { tail -30 "$OUT/apt.log"; fail "the app"; }
   allow_pkexec
   as_user mkdir -p "$data"
-  echo "{\"relayUrl\":\"$RC_RELAY\",\"deviceName\":\"rctest\",\"language\":\"en\",\"autoUpdate\":false}" |
+  echo "{\"relayUrl\":\"$RC_RELAY\",\"deviceName\":\"rctest\",\"language\":\"en\",\"autoUpdate\":false,\"keepAwake\":true}" |
     as_user tee "$data/settings.json" >/dev/null
   echo "{\"permanent-password\":\"$RC_PASSWORD\"}" | as_user tee "$data/secrets.json" >/dev/null
   "$RELAY" --bind 127.0.0.1:8080 --ephemeral >"$OUT/relay.log" 2>&1 &
@@ -584,6 +596,9 @@ SESSION
   FRAMES=200 viewer app-unlock --reconnect --type "$password"$'\n'
   wait_for 40 "the viewer on the desktop" followed 5 3
   ! sudo journalctl -b -u remotecontrol | grep "did not end in time" || fail "the host had to be killed"
+
+  touch "$OUT/awake.stop"
+  [ ! -e "$OUT/awake.gaps" ] || fail "sleep was not blocked at $(head -3 "$OUT/awake.gaps")"
 
   step "removing the package"
   apt remove -y remote-control || fail "removing"

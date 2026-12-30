@@ -36,8 +36,13 @@ update restarts the app, and when the login screen host ([SERVICE.md](SERVICE.md
   puts the lid back when someone other than the owner logs in, and leaves it for the owner's app, which takes the file
   over at its start. The older of that file and the app's last settings doesn't count.
 - After the app was quit by its user, the host doesn't keep the computer awake.
-- If nobody follows within a minute (the logout was cancelled, the update doesn't start), a process the app left
-  behind puts the lid back on macOS; on Linux it only holds the inhibitor for that long.
+- If nobody follows within a minute (the logout was cancelled, the update does not start), a process the app left
+  behind puts the lid back on macOS; on Linux it only holds an inhibitor for that long.
+- On Linux a logout ends the app without a word, so the service holds an inhibitor of its own all along, except while
+  another user is on the screen.
+
+Known gap: after a restart with FileVault on, whoever unlocks the disk is logged straight in. When that is another user
+of the Mac, it stays awake until the owner logs in again.
 
 ## Locking
 

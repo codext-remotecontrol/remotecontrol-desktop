@@ -12,6 +12,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use crate::awake::KeepAwake;
 use crate::unix::{become_root, folders, run};
 use crate::{Error, Layout, Note, Result, Session, failed, store};
 
@@ -98,9 +99,32 @@ pub fn running() -> bool {
 
 // --------------------------------------------------------------------------------------------- install, uninstall
 
-/// Nothing depends on it: what keeps this computer awake ends by itself.
-pub fn on_console(_user: &str) -> bool {
+/// Nothing is left behind here: what keeps this computer awake ends by itself.
+pub fn owner_follows(_owner: &str) -> bool {
     true
+}
+
+/// A logout ends the app without a word, and with the lid closed logind would suspend before the login screen is
+/// there. So the service keeps the computer awake all along, unless someone else is using it.
+fn keep_awake(awake: &mut Option<KeepAwake>) {
+    let layout = Layout::system();
+    let owner = layout.installed().map(|i| i.owner);
+    let on = store::read_handoff().is_ok_and(|h| h.keep_awake)
+        && other_user(Path::new(LOGIND), &owner.unwrap_or_default()).is_none();
+    match awake {
+        Some(awake) => awake.set(on),
+        None if on => *awake = Some(KeepAwake::for_service(true, None)),
+        None => {}
+    }
+}
+
+/// Who is on the screen, if that is neither the owner nor a login screen.
+fn other_user(logind: &Path, owner: &str) -> Option<String> {
+    let seat = std::fs::read_to_string(logind.join("seats/seat0")).ok()?;
+    let id = field(&seat, "ACTIVE")?;
+    let session = std::fs::read_to_string(logind.join("sessions").join(id)).ok()?;
+    let user = field(&session, "UID")?;
+    (field(&session, "CLASS") == Some("user") && user != owner).then(|| user.to_string())
 }
 
 pub fn install(owner: &str, version: &str) -> Result<()> {
@@ -621,8 +645,14 @@ pub fn run_service() -> Result<()> {
     let mut seen = String::new();
     let (mut since, mut next, mut pause) = (Instant::now(), Instant::now(), MIN_PAUSE);
     let mut told = false;
+    let mut awake: Option<KeepAwake> = None;
+    let mut settings_read: Option<Instant> = None;
 
     while !stop.requested() {
+        if settings_read.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+            settings_read = Some(Instant::now());
+            keep_awake(&mut awake);
+        }
         let greeter = greeter(Path::new(LOGIND));
         let current = greeter.as_ref().map(|g| g.session.as_str());
         if let Some(h) = host.take_if(|h| current != Some(&h.session)) {
@@ -650,6 +680,9 @@ pub fn run_service() -> Result<()> {
             if host.is_none() && Instant::now() >= next {
                 if stamp(&exe) != started_as {
                     tracing::info!("the app was updated, starting again");
+                    if let Some(awake) = &awake {
+                        awake.stop(true);
+                    }
                     // In place: seen from the app, the service is there all the time.
                     let e = Command::new(&exe).arg(crate::SERVICE_ARG).exec();
                     return Err(Error::Io(exe.display().to_string(), e));
@@ -685,6 +718,9 @@ pub fn run_service() -> Result<()> {
     }
     if let Some(h) = host {
         end(h.child);
+    }
+    if let Some(awake) = awake {
+        awake.stop(false);
     }
     Ok(())
 }
